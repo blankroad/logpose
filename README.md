@@ -6,7 +6,8 @@
 테스트·린트는 앱이 직접 실행해서 판정한다. 에이전트에게는 "다음 단계로", "완료", "승인" 기능이 아예 없다.
 사용자는 웹 UI에서 진행 상황을 보고, 의도와 계획을 승인하고, 피드백을 남긴다.
 
-hook·스킬·CLAUDE.md 같은 얇은 층은 누락이 많아서 쓰지 않는다. 강제는 전부 이 앱의 코드에 있다.
+hook·스킬·CLAUDE.md 같은 얇은 층은 누락이 많아서 강제에 쓰지 않는다. 강제는 전부 이 앱의 코드에 있다.
+에이전트(Claude Code·Codex 세션)가 이 앱을 대신 다루게 할 때는 운전 스킬 `skills/logpose`를 쓴다 — 서버·작업 생성·승인 중계·가져오기 절차만 담고, 판정과 승인 관문은 그대로 앱에 있다(아래 "에이전트에서 쓰기").
 
 ## 실행
 
@@ -301,6 +302,20 @@ npm test                          # 테스트 (가짜 에이전트 + 임시 git 
 
 저장소 표는 **설정 묶음**(구현 모델 · 검토 백엔드:모델(필수/선택) · 제약 세트 해시 — 프로필·보호/테스트 glob·우회 표시·실패/린트 수정 횟수·**검사 명령과 실행 경로**(전체 테스트·`testDir`·린트·자동 수정·타입 검사 명령과 켜짐)·문서 양식·사유 있는 검사 예외·수락 방식)별 한 행이다. 린트 명령만 달라도 다른 행이다. 모델을 바꾸거나 제약을 바꾸면 새 행이 생겨 같은 열(작업·수락·누락·대기·위반·판정 실패·검토·재시도·비용·고정 회귀 사례)로 전후를 비교한다. M5 전 작업은 남은 기록(위반 목록·항목 실패 수)에서 다시 센다.
 
+## 에이전트에서 쓰기 (skills/logpose)
+
+`skills/logpose/SKILL.md`는 에이전트가 이 앱을 다루는 절차다. 도우미 `skills/logpose/scripts/lp.mjs`(의존성 없음)가 API를 감싼다.
+
+```bash
+ln -s "$(pwd)/skills/logpose" ~/.claude/skills/logpose   # Claude Code 개인 스킬로 설치 (Codex는 ~/.codex/skills)
+node skills/logpose/scripts/lp.mjs status                  # 서버 확인·작업 목록
+node skills/logpose/scripts/lp.mjs wait <id>               # 결정 대기·막힘·끝까지 기다린 뒤 결정할 내용 출력
+node skills/logpose/scripts/lp.mjs act <id> plan-approve '{"plan":"P1"}'
+```
+
+- 상태를 바꾸는 요청(작업 생성·승인·수락·예외·가져오기 등)은 사용자가 그 건을 결정했을 때만 보낸다. 서버는 에이전트와 사용자를 구분하지 못하므로(헤더는 인증이 아님) 이 규칙은 스킬이 지킨다. 승인을 앱 밖으로 강제하려면 화면에서 직접 결정한다.
+- task-team 스킬의 코딩 작업에서 구현 엔진으로 고를 수 있다(구현 = 앱의 `claude -p`, 검증 = 앱 관문, 독립 검토 = 교차 검토).
+
 ## 구조
 
 ```
@@ -322,6 +337,7 @@ src/prompts.js     에이전트 지시문과 출력 스키마 — 모델이 좋�
 src/store.js       작업 상태 저장 (data/tasks/<id>.json, 관문 로그, 시도 번호, 승인·늦은 응답 기록, 앱 상태 변조 검사)
 src/server.js      127.0.0.1 전용 HTTP API + UI 제공 (검증본·미완료 패치 열기·내려받기)
 ui/                사용자 UI (바닐라 JS). review.js = 의도 확인 승인 판단·입력 보존 (테스트가 vm으로 같이 읽음)
+skills/logpose/    에이전트용 운전 스킬 (SKILL.md, scripts/lp.mjs — API 도우미)
 templates/docs/    문서 양식: <이름>/manifest.json + 양식 파일 (html-tech-doc, aspice-sads-suds), 예전 단일 *.md
 ```
 
