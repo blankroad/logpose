@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { UserError, VERIFY_LIMIT, progress } from './runner.js';
+import { UserError, evidenceTally, limitText, progress } from './runner.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 
@@ -58,7 +58,9 @@ function detail(t, runner) {
     // 늦게 도착해 상태에 반영하지 않은 응답 (재시작 전 프로세스의 응답 포함)
     late: runner.store.readLate(t.id).slice(-50),
     lateProblems: runner.store.lateProblems(t.id).map((p) => ({ name: path.basename(p.file), message: p.message })),
-    verifyLimit: VERIFY_LIMIT,
+    // M1b: 검증 제한은 작업마다 다르다 (예전 작업·검증 명령만으로 판정한 항목·사유를 적은 예외). 없으면 null
+    verifyLimit: limitText(t),
+    evidence: evidenceTally(t),
   };
 }
 

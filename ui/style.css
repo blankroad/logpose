@@ -41,6 +41,8 @@ form#form-new { max-width: 760px; }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 32px; }
 ul.plain { list-style: none; padding: 0; margin: 8px 0; }
 ul.plain li { padding: 4px 0; border-bottom: 1px dashed var(--line); }
+ul.plain.diag { margin: 4px 0; font-size: 12px; }
+ul.plain.diag li { border-bottom: 0; padding: 1px 0; }
 
 #task-list { list-style: none; padding: 0; margin: 16px 0 0; }
 #task-list li { padding: 8px; border-radius: 6px; cursor: pointer; margin-bottom: 4px; }

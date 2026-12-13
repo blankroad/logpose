@@ -1,5 +1,5 @@
 // 결정론적 검사: 에이전트가 무엇을 말했든, 코드(diff)와 계획 데이터만 보고 판정한다.
-import { isNodeTest, repoPath } from './testreport.js';
+import { isNodeTest, missingValues, nameParts, repoPath, reporterConflicts } from './testreport.js';
 
 export const DEFAULT_TEST_GLOBS = [
   '**/test/**',
@@ -68,9 +68,18 @@ export const DEFAULT_SUPPRESSIONS = [
   '@Disabled',
 ];
 
-/** 계획 항목 유형. feature·fix는 저장소에 남는 테스트 파일(testFiles)이 있어야 한다. */
-export const ITEM_KINDS = ['feature', 'fix', 'refactor', 'config', 'chore'];
+/**
+ * 계획 항목 유형. feature·fix는 저장소에 남는 테스트 파일(testFiles)이 있어야 한다.
+ * satisfied: 이미 충족된 요구 — 기존 케이스가 지금 통과함을 연결한다 (node 프로필, 구현 호출 없음).
+ */
+export const ITEM_KINDS = ['feature', 'fix', 'refactor', 'config', 'chore', 'satisfied'];
 export const TEST_KINDS = ['feature', 'fix'];
+/** node 프로필에서 케이스 참조(testCases)로 판정하는 유형: feature·fix(실패→통과), refactor(전후 통과), satisfied(기존 통과) */
+export const CASE_KINDS = ['feature', 'fix', 'refactor', 'satisfied'];
+/** 러너 프로필. 지금은 node(node --test)만 (다른 러너는 후속) */
+export const PROFILES = ['node'];
+/** 예외로 뺄 수 있는 필수 검사 (테스트는 뺄 수 없다: 케이스 판정의 바탕) */
+export const WAIVABLE = { lint: '린트', typecheck: '타입 검사' };
 /** 비용 상한 설정 (USD). 빈 값이면 상한 없음. */
 export const BUDGET_KEYS = ['maxItemUsd', 'maxTaskUsd'];
 
@@ -80,7 +89,12 @@ export const DEFAULT_CONFIG = {
   testAll: '',
   lint: '',
   lintFix: '',
-  testReport: '', // 'node': 검증·재검증을 node --test 의 junit 보고로 판정한다
+  // M1b 러너 프로필: '' (종료 코드 판정, 검증 제한 표시) | 'node' (testAll = 승인한 테스트 명령 `node --test …`,
+  // 케이스 참조로 실행 인수를 만들고 실행 보고로 케이스 단위 판정). 예전 testReport: 'node'는 읽을 때 이 값으로 바꾼다.
+  profile: '',
+  testDir: '', // 테스트 실행 경로 (예: test/). 케이스 참조의 파일은 이 아래여야 한다
+  typecheck: '', // 타입 검사 명령 (typecheckOn이면 필수)
+  typecheckOn: false,
   maxItemUsd: '',
   maxTaskUsd: '',
   maxFailures: 3,
@@ -171,6 +185,7 @@ const KIND_KO = {
   protected: '보호 파일(린트·테스트·빌드 설정, package.json, .gitignore, CI, 스냅샷 …)을 계획 승인 없이 고침 → 되돌림',
   'test-tamper': '계획에서 허용하지 않은 테스트 파일을 고침 → 되돌림',
   suppression: '린트·테스트 우회 표시를 추가함 → 직접 지워야 함',
+  'test-locked': '실패 재현 뒤 잠긴 테스트(케이스 파일)를 고침 → 재현 때 내용으로 되돌림 (같은 케이스가 통과해야 함)',
 };
 
 export function formatViolations(violations) {
@@ -192,14 +207,47 @@ function pathProblem(p) {
   return '';
 }
 
-/** 작업 설정 검사 (새 작업). 오류 문자열 배열. */
-export function configErrors(c) {
+/**
+ * 예전 설정을 읽을 때 바꾼다: M1a의 testReport: 'node' → profile: 'node' (legacyReport 표시: 필수 검사·프로필 승인을 거치지 않은 설정).
+ * 새 객체를 돌려준다.
+ */
+export function upgradeConfig(c = {}) {
+  const { testReport, ...rest } = c || {};
+  if (testReport === 'node' && !rest.profile) return { ...rest, profile: 'node', legacyReport: true };
+  if (testReport !== undefined && rest.profile === undefined) rest.profile = '';
+  return rest;
+}
+
+/** 테스트 실행 경로 표기: `./test` → `test/` (빈 값이면 '') */
+export const normDir = (d) => {
+  const p = repoPath(String(d || '').trim());
+  return p ? `${p.replace(/\/+$/, '')}/` : '';
+};
+
+/**
+ * 작업 설정 검사 (새 작업). 오류 문자열 배열.
+ * waivers: [{check: 'lint'|'typecheck', reason}] — 사용자가 화면에서 사유를 적어 승인한 필수 검사 예외 (검증 제한으로 기록)
+ */
+export function configErrors(c, waivers = []) {
   const errors = [];
-  if (c.testReport && c.testReport !== 'node') errors.push(`testReport는 'node' 또는 빈 값이어야 함 (${c.testReport})`);
-  if (c.testReport === 'node') {
-    if (!normCmd(c.testAll)) errors.push('testReport=node 이면 전체 테스트 명령이 필요함 (항목 시작 기준과 재검증에 씀)');
-    else if (!isNodeTest(c.testAll)) errors.push('testReport=node 이면 전체 테스트 명령은 `node --test`로 시작해야 함');
+  if (c.profile && !PROFILES.includes(c.profile)) errors.push(`profile은 ${PROFILES.join(', ')} 또는 빈 값이어야 함 (${c.profile})`);
+  for (const w of waivers) {
+    if (!WAIVABLE[w?.check]) errors.push(w?.check === 'test' ? '테스트 명령은 예외로 뺄 수 없음 (케이스 판정의 바탕)' : `예외로 뺄 수 없는 검사: ${w?.check}`);
+    else if (!String(w.reason || '').trim()) errors.push(`${WAIVABLE[w.check]} 예외에는 사유를 적어야 함`);
   }
+  if (c.profile !== 'node') return errors;
+  const waived = (k) => waivers.some((w) => w?.check === k && String(w.reason || '').trim());
+  if (!normCmd(c.testAll)) errors.push('node 프로필은 테스트 명령이 필요함 (항목 시작 기준과 프로젝트 재검증에 씀)');
+  else if (!isNodeTest(c.testAll)) errors.push('node 프로필의 테스트 명령은 `node --test`로 시작해야 함');
+  else {
+    const clash = reporterConflicts(c.testAll);
+    if (clash.length) errors.push(`테스트 명령에 앱이 붙이는 보고 형식·케이스 선택과 충돌하는 옵션이 있음: ${clash.join(' ')} — 빼야 함 (보고는 앱이 spec·junit으로 붙인다)`);
+    const bare = missingValues(c.testAll);
+    if (bare.length) errors.push(`테스트 명령의 옵션 ${bare.join(' ')}에 값이 없음 — 값을 받는 Node 옵션은 \`--opt=값\` 또는 \`--opt 값\`으로 쓴다 (값이 선택인 옵션은 \`=\`로만)`);
+  }
+  if (!normCmd(c.lint) && !waived('lint')) errors.push('node 프로필은 린트 명령이 필요함 — 없으면 사유를 적어 예외로 승인한다 (검증 제한으로 기록)');
+  if (c.typecheckOn && !normCmd(c.typecheck) && !waived('typecheck')) errors.push('타입 검사를 켰으면 타입 검사 명령이 필요함 — 없으면 끄거나 사유를 적어 예외로 승인한다');
+  if (c.testDir && pathProblem(normDir(c.testDir).replace(/\/$/, ''))) errors.push(`테스트 실행 경로는 저장소 안 상대 경로여야 함 (${c.testDir})`);
   return errors;
 }
 
@@ -212,6 +260,8 @@ export function validatePlan(items, reqs, frozen = [], config = {}) {
   const lint = normCmd(config.lint);
   const lintFix = normCmd(config.lintFix);
   const protectedGlobs = config.protected || DEFAULT_PROTECTED;
+  const node = config.profile === 'node';
+  const dir = normDir(config.testDir);
   if (!Array.isArray(items)) return ['항목 목록이 배열이 아님'];
   if (items.length === 0 && frozen.length === 0) errors.push('항목이 하나도 없음');
   const reqIds = new Set(reqs.map((r) => r.id));
@@ -223,7 +273,9 @@ export function validatePlan(items, reqs, frozen = [], config = {}) {
     else if (ids.has(it.id)) errors.push(`${id}: id 중복 (완료된 항목 포함)`);
     ids.add(it.id);
     if (!it.title?.trim()) errors.push(`${id}: 제목 없음`);
-    if (!it.verify?.trim()) errors.push(`${id}: 검증 명령 없음`);
+    const byCases = node && CASE_KINDS.includes(it.kind);
+    // node 프로필의 케이스 유형은 앱이 케이스 참조로 실행 인수를 만든다 (verify는 쓰지 않음)
+    if (!byCases && !it.verify?.trim()) errors.push(`${id}: 검증 명령 없음`);
     if (!it.reqs?.length) errors.push(`${id}: 연결된 요구사항 없음`);
     for (const r of it.reqs || []) {
       if (!reqIds.has(r)) errors.push(`${id}: 없는 요구사항 ${r}`);
@@ -234,8 +286,22 @@ export function validatePlan(items, reqs, frozen = [], config = {}) {
     }
     // 형식적인 항목 거르기: 유형, 저장소에 남는 테스트 파일, 린트와 같은 검증 명령
     if (!ITEM_KINDS.includes(it.kind)) errors.push(`${id}: 항목 유형(kind)이 없거나 잘못됨${it.kind ? ` (${it.kind})` : ''} — ${ITEM_KINDS.join(' | ')}`);
-    const files = it.testFiles || [];
-    if (TEST_KINDS.includes(it.kind) && !files.length) {
+    const cases = it.testCases || [];
+    if (it.kind === 'satisfied' && !node) errors.push(`${id}: 이미 충족(satisfied) 항목은 node 프로필에서만 쓸 수 있음 (기존 케이스 실행 결과를 연결한다)`);
+    if (byCases && !cases.length) {
+      errors.push(`${id}: ${it.kind} 항목은 케이스 참조(testCases: [{file, name}])를 1개 이상 적어야 함 — 앱이 그 케이스만 실행해 ${it.kind === 'refactor' ? '변경 전후 통과' : it.kind === 'satisfied' ? '지금 통과' : '실패→통과'}를 확인한다`);
+    }
+    for (const c of cases) {
+      const p = pathProblem(c?.file);
+      if (p === 'glob') errors.push(`${id}: testCases의 파일은 glob이 아닌 구체 경로여야 함 (${c.file})`);
+      else if (p) errors.push(`${id}: testCases의 파일은 저장소 안 상대 경로여야 함 (${c?.file || '빈 값'})`);
+      else if (dir && !repoPath(c.file).startsWith(dir)) errors.push(`${id}: testCases의 파일 ${c.file}이 테스트 실행 경로(${dir}) 밖 — 프로젝트 재검증에 포함되지 않는다`);
+      if (!String(c?.name || '').trim()) errors.push(`${id}: testCases의 케이스 이름이 비었음 (${c?.file || ''})`);
+      else if (nameParts(c.name).some((x) => !x)) errors.push(`${id}: 케이스 이름 ${c.name}에 빈 단계가 있음 (스위트 > 테스트 형식)`);
+    }
+    if (!node && cases.length) errors.push(`${id}: 케이스 참조(testCases)는 node 프로필에서만 판정한다 (프로필 없음: 검증 명령의 종료 코드)`);
+    const files = [...(it.testFiles || []), ...cases.map((c) => c?.file).filter(Boolean)];
+    if (TEST_KINDS.includes(it.kind) && !files.length && !byCases) {
       errors.push(`${id}: ${it.kind} 항목은 저장소에 남길 테스트 파일(testFiles)을 1개 이상 적어야 함 (node -e 같은 일회성 단언은 저장소에 남지 않음)`);
     }
     for (const f of files) {
@@ -246,7 +312,10 @@ export function validatePlan(items, reqs, frozen = [], config = {}) {
     const v = normCmd(it.verify);
     if (v && lint && v === lint) errors.push(`${id}: 검증 명령이 린트 명령과 같음 — 린트는 하네스가 따로 실행한다. 이 항목의 동작을 확인하는 명령을 써야 함`);
     if (v && lintFix && v === lintFix) errors.push(`${id}: 검증 명령이 린트 자동 수정 명령과 같음 — 이 항목의 동작을 확인하는 명령을 써야 함`);
-    if (v && config.testReport === 'node' && !isNodeTest(v)) errors.push(`${id}: 검증 명령은 \`node --test\`로 시작해야 함 (testReport=node: 앱이 실행 보고로 판정)`);
+    if (v && node && !byCases && isNodeTest(v)) {
+      const clash = reporterConflicts(v);
+      if (clash.length) errors.push(`${id}: 검증 명령에 앱이 붙이는 보고 형식과 충돌하는 옵션이 있음: ${clash.join(' ')}`);
+    }
     for (const a of it.allowProtected || []) {
       const p = pathProblem(a.path);
       if (p === 'glob') errors.push(`${id}: 보호 파일 허용은 glob이 아닌 구체 경로여야 함 (${a.path})`);

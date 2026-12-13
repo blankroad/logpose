@@ -23,21 +23,44 @@ import * as SB from './sandbox.js';
 import { StaleWriteError } from './store.js';
 import {
   BUDGET_KEYS,
+  CASE_KINDS,
   DEFAULT_CONFIG,
+  WAIVABLE,
   checkDiff,
   configErrors,
   docHeadings,
   formatViolations,
+  matchAny,
   missingHeadings,
+  normDir,
+  upgradeConfig,
   validatePlan,
 } from './checks.js';
+import { formatDiag, formatDiags, parseDiagnostics } from './diag.js';
 import * as P from './prompts.js';
 import * as R from './reqs.js';
-import { baselineOf, isNodeTest, judgeReport, outside, readReport, repoPath, statsLine, withNodeReport } from './testreport.js';
+import {
+  CASE_KO,
+  baselineOf,
+  caseCommand,
+  caseId,
+  classifyCases,
+  classifyFailures,
+  isNodeTest,
+  judgeReport,
+  outside,
+  readReport,
+  repoPath,
+  fileCommand,
+  resolveProbe,
+  statsLine,
+  withNodeReport,
+} from './testreport.js';
 
 export const READ_TOOLS = ['Read', 'Grep', 'Glob'];
 export const EDIT_TOOLS = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'];
-export const ITEM_STAGES = ['implement', 'verify', 'lint', 'reverify'];
+/** red: 실패 재현 (node 프로필의 케이스 항목 — feature·fix는 단언 실패, refactor는 변경 전 통과, satisfied는 지금 통과). 그 밖 항목은 skip */
+export const ITEM_STAGES = ['red', 'implement', 'verify', 'lint', 'reverify'];
 export const STAGE_KO = {
   intent: '의도 확인',
   'intent-revise': '요구 수정안',
@@ -50,6 +73,8 @@ export const STAGE_KO = {
   reverify: '재검증',
   docs: '문서화',
   baseline: '시작 기준',
+  red: '실패 재현',
+  prepare: '테스트 준비',
 };
 const WAIT = new Set(['intent_review', 'plan_review', 'blocked', 'accept_review']);
 const END = new Set(['done', 'aborted', 'rejected']);
@@ -57,8 +82,48 @@ const END = new Set(['done', 'aborted', 'rejected']);
 const REQ_CHANGE_FROM = new Set(['running', 'plan_review', 'replanning', 'accept_review']);
 /** 요구 변경 요청이 걸려 있을 때, 단계 경계에서 요구 확인으로 넘어갈 수 있는 단계 */
 const REQ_CHANGE_AT = new Set(['running', 'plan_review', 'replanning', 'planning', 'docs', 'accept_review']);
-/** M1b 전 완료 화면의 검증 제한 표시 */
+/** 프로필 없는 작업(종료 코드 판정)의 검증 제한 표시. node 프로필 작업은 실제로 기록된 제한(limits)만 보인다 (limitText) */
 export const VERIFY_LIMIT = '케이스 단위 실패→통과 확인은 아직 없음(검증 제한)';
+/** 항목 증거 유형 (PLAN-final F2: 유형별로 따로 집계) */
+export const EVIDENCE_KO = {
+  'fail-to-pass': '실패→통과',
+  'same-before-after': '변경 전후 통과',
+  'check-command': '검사 명령',
+  'existing-result': '기존 검사 결과',
+  'no-case': '케이스 확인 없음',
+};
+const LIMIT_KO = { 'missing-check': '필수 검사 없음', prefail: '기존 실패 승인', 'no-case': '케이스 확인 없음', legacy: '예전 설정' };
+
+/** 작업의 검증 제한 문구. 프로필 없음 → VERIFY_LIMIT, node 프로필 → 기록된 제한(없으면 null) */
+export function limitText(t) {
+  if (t.config?.profile !== 'node') return VERIFY_LIMIT;
+  const lines = [];
+  if (t.config.legacyReport) lines.push('예전 설정(testReport)에서 변환한 작업 — 프로필 승인·필수 검사 확인을 거치지 않음');
+  for (const l of t.limits || []) {
+    if (l.kind === 'missing-check') lines.push(`${WAIVABLE[l.check] || l.check} 없음 — 사유: ${l.reason}`);
+    else if (l.kind === 'prefail') lines.push(`기존 실패 ${l.cases.length}건 허용 (${l.cases.join(', ')}) — 사유: ${l.reason}`);
+    else if (l.kind === 'no-case') lines.push(`${l.item}: 케이스 단위 확인 없이 완료 — ${l.reason}`);
+  }
+  return lines.length ? `검증 제한: ${lines.join(' / ')}` : null;
+}
+
+/** 유형별 증거 집계 (완료 항목) + 기록된 검증 제한 수 */
+export function evidenceTally(t) {
+  const out = Object.fromEntries(Object.keys(EVIDENCE_KO).map((k) => [k, 0]));
+  for (const i of t.items || []) if (i.stage === 'done' && i.evidence?.type in out) out[i.evidence.type] += 1;
+  out.limits = (t.limits || []).length + (t.config?.legacyReport ? 1 : 0);
+  return out;
+}
+/** 실패 사유에 붙이는 케이스 분류 목록 */
+function formatCases(cases) {
+  return cases
+    .map((c) => `- ${c.id} — ${CASE_KO[c.status]}: ${c.why}${c.diag ? `\n  위치: ${formatDiag(c.why.includes(c.diag.message) ? { ...c.diag, message: '' } : c.diag)}` : ''}`)
+    .join('\n');
+}
+const tally = (cases) =>
+  Object.entries(cases.reduce((m, c) => ((m[c.status] = (m[c.status] || 0) + 1), m), {}))
+    .map(([k, n]) => `${CASE_KO[k]} ${n}`)
+    .join(' · ');
 const pad = (n) => String(n).padStart(4, '0');
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const safeName = (s) => String(s || 'x').replace(/[^\w.-]/g, '_').slice(0, 60);
@@ -97,7 +162,10 @@ function parseBudget(k, v) {
 }
 /** 상한 값 → 숫자 (없으면 Infinity) */
 /** 항목의 testFiles를 저장소 상대 경로 한 가지 표기로 (`./test/a.js` → `test/a.js`, 중복 제거). 저장된 예전 계획 값에도 적용. */
-const testFilesOf = (item) => [...new Set((item.testFiles || []).map(repoPath))];
+const testFilesOf = (item) => [...new Set([...(item.testFiles || []), ...(item.testCases || []).map((c) => c.file)].map(repoPath))];
+/** 케이스 판정 항목인가: node 프로필 + 케이스 유형 + 케이스 참조가 있음 (예전 계획 항목은 아님) */
+const TEST_ITEM = new Set(['feature', 'fix']);
+const caseMode = (t, item) => t.config.profile === 'node' && CASE_KINDS.includes(item.kind) && (item.testCases || []).length > 0;
 /** 실제 경로 (없으면 그대로) */
 const realOr = (p) => {
   try {
@@ -123,6 +191,8 @@ function pickConfig(input = {}) {
       if (Number.isFinite(n) && n > 0) out[k] = n;
     } else if (Array.isArray(def)) {
       if (Array.isArray(input[k])) out[k] = input[k].map(String).filter(Boolean);
+    } else if (typeof def === 'boolean') {
+      out[k] = input[k] === true || ['1', 'true', 'on'].includes(String(input[k]));
     } else {
       out[k] = String(input[k]).trim();
     }
@@ -140,6 +210,8 @@ function cleanSpec(i) {
     verify: String(i.verify || '').trim(),
     tests: (i.tests || []).map((g) => String(g).trim()).filter(Boolean),
     testFiles: (i.testFiles || []).map((f) => String(f).trim()).filter(Boolean),
+    // 케이스 참조: name은 node --test의 테스트 이름 전체 경로 (`스위트 > 테스트`). 앱이 이것으로 실행 인수를 만든다
+    testCases: (i.testCases || []).map((c) => ({ file: String(c?.file || '').trim(), name: String(c?.name || '').trim() })),
     allowProtected: (i.allowProtected || []).map((a) => ({ path: String(a?.path || '').trim(), reason: String(a?.reason || '').trim() })),
   };
 }
@@ -216,10 +288,21 @@ export class Runner {
     if (fs.realpathSync(root) !== fs.realpathSync(repo)) throw new UserError(`git 저장소 최상위 경로를 지정해야 함: ${root}`);
     const request = String(fields.request || '').trim();
     if (!request) throw new UserError('요청 내용을 입력해야 함');
-    const config = { ...DEFAULT_CONFIG, ...this.store.repoConfig(root), ...pickConfig(fields.config) };
+    const input = upgradeConfig(fields.config || {});
+    const config = { ...DEFAULT_CONFIG, ...this.store.repoConfig(root), ...pickConfig(input) };
+    // 새 작업은 화면에서 고르고 승인한 설정이 기준이다 (예전 설정에서 바꾼 표시는 남기지 않음)
+    delete config.legacyReport;
     for (const k of BUDGET_KEYS) config[k] = parseBudget(k, config[k]);
-    const cfgErrors = configErrors(config);
+    config.testDir = normDir(config.testDir);
+    // 필수 검사 예외: 빈 명령만 뺄 수 있고 사유가 있어야 한다 (검증 제한으로 기록)
+    const waivers = (Array.isArray(fields.waivers) ? fields.waivers : [])
+      .map((w) => ({ check: String(w?.check || '').trim(), reason: String(w?.reason || '').trim() }))
+      .filter((w) => w.check && (w.check !== 'lint' || !config.lint) && (w.check !== 'typecheck' || !config.typecheck));
+    const cfgErrors = configErrors(config, waivers);
     if (cfgErrors.length) throw new UserError(cfgErrors.join(' / '));
+    if (config.profile === 'node' && fields.approveProfile !== true) {
+      throw new UserError('node 프로필의 테스트·린트·타입 검사 명령과 실행 경로를 확인하고 승인해야 작업을 만들 수 있음 (approveProfile)');
+    }
     if (config.docTemplate) {
       if (!config.docOutput) throw new UserError('문서 템플릿을 고르면 문서 경로도 지정해야 함');
       this.templatePath(config.docTemplate);
@@ -230,7 +313,7 @@ export class Runner {
     }
     const busy = this.store.list().find((x) => x.repo === root && !END.has(x.phase));
     if (busy) throw new UserError(`이 저장소에서 끝나지 않은 작업이 있음: ${busy.title} (중단하거나 끝낸 뒤 시작)`);
-    const { model, effort, testAll, lint, lintFix, testReport, maxItemUsd, maxTaskUsd, docTemplate, docOutput } = config;
+    const { model, effort, testAll, lint, lintFix, profile, testDir, typecheck, typecheckOn, maxItemUsd, maxTaskUsd, docTemplate, docOutput } = config;
     // 격리 공간: 원본의 지금 작업 트리(커밋 안 한 변경 포함)로 만든다. 원본 상태는 가져오기 전 확인에 쓴다.
     const id = this.store.newId();
     let made;
@@ -239,7 +322,9 @@ export class Runner {
     } catch (e) {
       throw new UserError(`격리 공간을 만들 수 없음: ${e.message}`);
     }
-    this.store.setRepoConfig(root, { model, effort, testAll, lint, lintFix, testReport, maxItemUsd, maxTaskUsd, docTemplate, docOutput });
+    this.store.setRepoConfig(root, { model, effort, testAll, lint, lintFix, profile, testDir, typecheck, typecheckOn, maxItemUsd, maxTaskUsd, docTemplate, docOutput });
+    const at = now();
+    const node = profile === 'node';
     const t = this.store.create({
       id,
       title: String(fields.title || '').trim() || request.split('\n')[0].slice(0, 60),
@@ -247,9 +332,15 @@ export class Runner {
       request,
       config,
       phase: 'intent',
+      limits: node ? waivers.map((w) => ({ at, kind: 'missing-check', check: w.check, reason: w.reason })) : [],
+      profileApproval: node && fields.approveProfile === true ? { at, profile, testAll, testDir, lint, typecheck, typecheckOn, waivers } : null,
       ...made,
     });
-    this.event(t, { type: 'phase', status: 'ok', summary: `작업 생성 → 격리 공간 ${t.workspace.path} → 의도 확인 시작` });
+    if (t.profileApproval) this.store.appendApproval(t.id, { action: 'profile-approve', profile, testAll, testDir, lint, typecheck, typecheckOn, waivers });
+    const how = node
+      ? `node 프로필 (테스트 \`${testAll}\`${testDir ? ` · 실행 경로 ${testDir}` : ''} · 린트 ${lint ? `\`${lint}\`` : '없음(예외)'}${typecheckOn ? ` · 타입 검사 ${typecheck ? `\`${typecheck}\`` : '없음(예외)'}` : ''})`
+      : '프로필 없음 (종료 코드 판정 — 검증 제한)';
+    this.event(t, { type: 'phase', status: 'ok', summary: `작업 생성 — ${how} → 격리 공간 ${t.workspace.path} → 의도 확인 시작`, detail: limitText(t) || undefined });
     this.kick(t.id);
     return t;
   }
@@ -456,6 +547,11 @@ export class Runner {
         if (END.has(t.phase) || t.phase === 'aborting') throw new UserError('이미 끝났거나 중단 중인 작업');
         t.paused = false;
         if (t.phase === 'blocked') {
+          // 시작 기준을 잴 수 없었거나 기존 실패로 막혔으면: 다시 시도 = 시작 기준을 다시 잰다 (환경 문제를 고친 뒤)
+          if (['baseline', 'prefail'].includes(t.blockKind)) {
+            const it = t.items.find((i) => i.id === t.blockItem);
+            if (it) it.baseline = null;
+          }
           t.phase = t.blockedFrom || 'running';
           this.clearBlock(t);
           t.docAttempts = 0;
@@ -491,18 +587,34 @@ export class Runner {
         else this.finishAbort(t);
         return t;
       }
+      case 'prefail-waive': {
+        // 기존 실패(항목 시작 때 이미 실패하던 케이스)로 막힌 작업: 사용자가 사유를 적어 그 케이스만 허용한다 → 검증 제한으로 기록
+        if (t.phase !== 'blocked' || t.blockKind !== 'prefail') throw new UserError('기존 실패로 막힌 작업에서만 예외를 승인할 수 있음');
+        if (!text) throw new UserError('기존 실패를 허용하는 사유를 적어야 함 (검증 제한으로 기록됨)');
+        const it = t.items.find((i) => i.id === t.blockItem);
+        const cases = it ? this.prefails(t, it).map((c) => c.id) : [];
+        if (!cases.length) throw new UserError('허용할 기존 실패가 없음 (다시 시도로 시작 기준을 다시 잰다)');
+        t.limits = [...(t.limits || []), { at: now(), kind: 'prefail', item: it.id, cases, reason: text }];
+        this.store.appendApproval(t.id, { action: 'prefail-waive', item: it.id, cases, reason: text });
+        t.phase = t.blockedFrom || 'running';
+        this.clearBlock(t);
+        this.bump(t);
+        this.event(t, { type: 'review', item: it.id, status: 'warn', summary: `기존 실패 ${cases.length}건을 사유와 함께 허용 (검증 제한) — ${text}`, detail: cases.map((c) => `- ${c}`).join('\n') });
+        break;
+      }
       case 'accept':
       case 'reject': {
         need('accept_review');
         if (action === 'reject' && !text) throw new UserError('반려 사유를 적어야 함');
-        t.acceptance = { decision: action, text, at: now(), limit: VERIFY_LIMIT, checkpoints: (t.checkpoints || []).length };
-        this.store.appendApproval(t.id, { action, text, limit: VERIFY_LIMIT });
+        const limit = limitText(t);
+        t.acceptance = { decision: action, text, at: now(), limit, evidence: evidenceTally(t), checkpoints: (t.checkpoints || []).length };
+        this.store.appendApproval(t.id, { action, text, limit, evidence: t.acceptance.evidence });
         t.phase = action === 'accept' ? 'done' : 'rejected';
         t.doneAt = now();
         this.event(t, {
           type: 'review',
           status: action === 'accept' ? 'ok' : 'fail',
-          summary: action === 'accept' ? `사용자 수락 → 작업 완료 (${VERIFY_LIMIT})` : `사용자 반려: ${text}`,
+          summary: action === 'accept' ? `사용자 수락 → 작업 완료${limit ? ` (${limit})` : ''}` : `사용자 반려: ${text}`,
         });
         return t;
       }
@@ -872,7 +984,9 @@ export class Runner {
       return;
     }
     if (item.stage === 'pending') {
-      item.stage = 'implement';
+      // node 프로필의 케이스 항목은 실패 재현부터 (그 밖은 실패 재현 단계 없음)
+      item.stage = caseMode(t, item) ? 'red' : 'implement';
+      if (item.stage !== 'red') item.marks.red = 'skip';
       item.startedAt = now();
     }
     if (!item.baseTree) {
@@ -881,7 +995,11 @@ export class Runner {
     }
     // 항목 시작 기준: 전체 테스트를 한 번 돌려 테스트 수·skip·todo·사전 실패를 남긴다 (같은 id로 이어지면 유지)
     if (!item.baseline && t.config.testAll) return this.measureBaseline(t, item);
+    // node 프로필: 시작 기준을 잴 수 없거나 기존 실패(이 항목의 대상이 아닌 케이스)가 있으면 기본 차단한다
+    if (t.config.profile === 'node' && !this.baselineOk(t, item)) return;
     switch (item.stage) {
+      case 'red':
+        return this.doRed(t, item);
       case 'implement':
         return this.doImplement(t, item);
       case 'verify':
@@ -889,10 +1007,49 @@ export class Runner {
       case 'lint':
         return this.doLint(t, item);
       case 'reverify':
+        if (t.config.profile === 'node') return this.doReverify(t, item);
         return this.doGate(t, item, 'reverify', t.config.testAll || item.verify, 'done');
       default:
         throw new Error(`알 수 없는 항목 단계: ${item.stage}`);
     }
+  }
+
+  /**
+   * 시작 기준의 실패 케이스가 지금 이 항목의 대상인가 (실패 재현 후보). 기준은 같은 id로 재계획해도 이어받으므로,
+   * 측정 때 적은 target이 아니라 지금 항목의 케이스 참조·테스트 파일로 다시 판정한다 (수정 1차).
+   */
+  isTarget(t, item, c) {
+    if (!caseMode(t, item)) return false;
+    return item.testCases.some((x) => caseId(x.file, x.name) === c.id) || Boolean(c.fileLevel && testFilesOf(item).includes(c.file));
+  }
+
+  /** 기존 실패: 시작 기준에서 실패한 케이스 중 지금 이 항목의 대상이 아니고 아직 허용하지 않은 것 */
+  prefails(t, item) {
+    const waived = new Set(this.waivedCases(t, item));
+    return (item.baseline?.failedCases || []).filter((c) => !this.isTarget(t, item, c) && !waived.has(c.id));
+  }
+
+  /**
+   * node 프로필의 시작 기준 확인. 보고가 없으면(시간 초과·보고 해석 불가) 막고 "다시 시도"로 다시 잰다 (blockKind 'baseline').
+   * 기존 실패가 있으면 케이스 단위 분류와 함께 막는다 (blockKind 'prefail'): 다시 시도 = 다시 잼, 예외 승인 = prefail-waive {text}.
+   */
+  baselineOk(t, item) {
+    const b = item.baseline;
+    if (!b || b.at === undefined) return true;
+    if (b.error) {
+      this.block(t, `${item.id} 시작 기준을 잴 수 없음 — ${b.error}. 원인을 없앤 뒤 "다시 시도"하면 다시 잰다 (기준 없이 진행하지 않음)`, { kind: 'baseline', item: item.id });
+      return false;
+    }
+    const pf = this.prefails(t, item);
+    if (pf.length) {
+      this.block(
+        t,
+        `${item.id} 시작 때 이미 실패하던 케이스 ${pf.length}건 (기존 실패, 기본 차단):\n${pf.map((c) => `- ${c.id} · ${CASE_KO[c.status]}${c.diag?.line ? ` · ${c.diag.file}:${c.diag.line}` : ''} — ${c.why}`).join('\n')}\n고친 뒤 "다시 시도"(다시 잼)하거나, 사유를 적어 예외로 승인한다 (검증 제한으로 기록)`,
+        { kind: 'prefail', item: item.id },
+      );
+      return false;
+    }
+    return true;
   }
 
   async measureBaseline(t, item) {
@@ -901,7 +1058,9 @@ export class Runner {
     if (r.halt) return;
     // 기준 실행도 같은 작업 트리에서 돈다: 보호 파일·테스트를 바꿨으면 되돌리고 기록한다 (항목 실패로 세지는 않음)
     this.gateEnforce(t, item, 'baseline');
-    if (r.report !== undefined) item.baseline = { at: now(), code: r.code, ...baselineOf(r.report), ...(r.report ? {} : { error: r.reportError }) };
+    if (r.report !== undefined) {
+      item.baseline = { at: now(), code: r.code, ...baselineOf(r.report), ...(r.report ? { failedCases: r.failedCases || [] } : { error: r.reportError }) };
+    } else if (t.config.profile === 'node') item.baseline = { at: now(), code: r.code, error: r.reportError || '실행 보고를 붙이지 못함' };
     else item.baseline = { at: now(), code: r.code, failed: r.ok ? [] : [`전체 테스트 \`${cmd}\` (${r.timedOut ? '시간 초과' : `exit ${r.code}`})`] };
     this.save(t);
   }
@@ -921,10 +1080,31 @@ export class Runner {
     return { tree, lines: item.baseTree, from: new Map([...paths].map(([p, n]) => [p, later[n].item])) };
   }
 
-  /** 항목의 기준(itemBase)으로 변경 검사·복구 */
+  /** 항목의 기준(itemBase)으로 변경 검사·복구. 실패 재현 뒤에는 케이스 파일을 재현 때 내용으로 잠근다 */
   itemEnforce(t, item, stage, after = git.snapshot(this.dir(t))) {
+    return [...this.generalEnforce(t, item, stage, after), ...this.enforceLock(t, item, stage)];
+  }
+
+  /** 일반 변경 검사 (항목 기준 대비: 테스트 경로·보호 파일·우회 표시). 잠금 검사는 따로 (enforceLock) */
+  generalEnforce(t, item, stage, after = git.snapshot(this.dir(t))) {
     const b = this.itemBase(t, item);
     return this.enforce(t, item, stage, b.tree, after, null, b.lines);
+  }
+
+  /**
+   * 실패 재현(또는 변경 전 통과) 뒤 케이스 파일 잠금: 재현한 테스트를 약하게 고쳐 "같은 케이스"를 통과시키지 못하게,
+   * 바뀐 케이스 파일은 재현 때 tree로 되돌리고 위반으로 센다. 테스트를 바꿔야 하면 재계획(같은 id → 다시 실패 재현).
+   */
+  enforceLock(t, item, stage) {
+    if (!item?.red?.tree || !caseMode(t, item)) return [];
+    const locked = new Set(item.testCases.map((c) => repoPath(c.file)));
+    const ws = this.dir(t);
+    const changed = git.changes(ws, item.red.tree, git.snapshot(ws)).filter((c) => locked.has(c.path));
+    if (!changed.length) return [];
+    for (const c of changed) git.restoreFile(ws, item.red.tree, c.path);
+    const violations = changed.map((c) => ({ kind: 'test-locked', file: c.path, restore: true }));
+    this.recordViolations(t, item, stage, violations);
+    return violations;
   }
 
   /** 관문 명령 뒤 변경 검사: 명령이 바꾼 보호 파일·테스트·우회 표시를 되돌린다 (명령 성공 여부와 무관) */
@@ -983,12 +1163,15 @@ export class Runner {
   }
 
   async doGate(t, item, stage, cmd, next) {
+    // node 프로필의 케이스 항목: 검증은 앱이 케이스 참조로 만든 실행 인수로 같은 케이스를 돌린다
+    if (stage === 'verify' && caseMode(t, item)) return this.doVerifyCases(t, item);
     // 계획의 testFiles: 저장소에 있고, 이 항목에서 만들었거나 항목 시작 때 이미 있던 파일이어야 한다 (검증 전과 완료 때 확인)
     if (stage === 'verify') {
       const { problems } = this.checkTestFiles(t, item);
       if (problems.length) return this.failTestFiles(t, item, stage, problems);
     }
-    const judge = t.config.testReport === 'node' ? { testFiles: testFilesOf(item), full: stage === 'reverify' && cmd === t.config.testAll } : null;
+    // node 프로필: node --test 명령이면 실행 보고로 판정 (그 밖의 검사 명령은 종료 코드 — config의 재현 가능한 검사 명령)
+    const judge = t.config.profile === 'node' && isNodeTest(cmd) ? { testFiles: testFilesOf(item), full: stage === 'reverify' && cmd === t.config.testAll } : null;
     const r = await this.gate(t, item, stage, cmd, { judge });
     if (r.halt) return;
     // 검증 명령도 작업 트리를 바꿀 수 있다 (스냅샷 갱신, package.json 수정 등): 성공 여부와 무관하게 검사·복구
@@ -999,29 +1182,433 @@ export class Runner {
       return;
     }
     if (r.ok) {
-      if (next === 'done') {
-        const { problems, evidence } = this.checkTestFiles(t, item);
-        if (problems.length) return this.failTestFiles(t, item, stage, problems);
-        item.testEvidence = evidence;
-      }
+      if (stage === 'verify') item.check = { at: now(), cmd, code: r.code, stats: r.verdict?.stats };
+      if (next === 'done') return this.completeItem(t, item);
       item.marks[stage] = 'ok';
       item.stage = next;
-      if (next === 'done') {
-        item.doneAt = now();
-        const tree = git.snapshot(this.dir(t));
-        // 완료 결과: 이 항목보다 먼저 시작해 나중에 이어지는 항목(재계획)의 변경 검사 기준이 된다 (itemBase)
-        t.completions = [...(t.completions || []), { item: item.id, at: item.doneAt, from: this.itemBase(t, item).tree, to: tree }];
-        // 검증본: 돌아갈 지점 (격리 공간의 앱 전용 ref + 패치 파일)
-        this.addCheckpoint(t, item.id, item.title, tree);
-        const ev = (item.testEvidence || []).map((e) => `- ${e.file}: ${e.how}`).join('\n');
-        this.event(t, { type: 'phase', item: item.id, status: 'ok', summary: `${item.id} 완료`, detail: ev ? `테스트 파일 (testFiles):\n${ev}` : undefined });
-        return;
-      }
       this.save(t);
       return;
     }
     const judged = r.verdict && !r.verdict.ok ? `\n실행 보고 판정 실패:\n${r.verdict.problems.map((p) => `- ${p}`).join('\n')}` : '';
     this.fail(t, item, stage, `${STAGE_KO[stage]} 실패: \`${cmd}\` → ${r.timedOut ? '시간 초과' : `exit ${r.code}`}${judged}\n${r.tail.slice(-3000)}`);
+  }
+
+  /** 항목 완료: testFiles 확인 → 증거 기록 → 완료 결과·검증본. recheck: 재검증에서 다시 돌린 같은 케이스 */
+  completeItem(t, item, recheck = null) {
+    const { problems, evidence } = this.checkTestFiles(t, item);
+    if (problems.length) return this.failTestFiles(t, item, 'reverify', problems);
+    item.testEvidence = evidence;
+    item.evidence = this.evidenceOf(t, item, recheck);
+    if (item.evidence.type === 'no-case' && t.config.profile === 'node') {
+      t.limits = [...(t.limits || []), { at: now(), kind: 'no-case', item: item.id, reason: '케이스 참조(testCases)가 없는 예전 계획 항목 — 검증 명령의 실행 보고로만 판정' }];
+    }
+    item.marks.reverify = 'ok';
+    item.stage = 'done';
+    item.doneAt = now();
+    const tree = git.snapshot(this.dir(t));
+    // 완료 결과: 이 항목보다 먼저 시작해 나중에 이어지는 항목(재계획)의 변경 검사 기준이 된다 (itemBase)
+    t.completions = [...(t.completions || []), { item: item.id, at: item.doneAt, from: this.itemBase(t, item).tree, to: tree }];
+    // 검증본: 돌아갈 지점 (격리 공간의 앱 전용 ref + 패치 파일)
+    this.addCheckpoint(t, item.id, item.title, tree);
+    const ev = (item.testEvidence || []).map((e) => `- ${e.file}: ${e.how}`).join('\n');
+    const proof = this.evidenceText(item.evidence);
+    this.event(t, {
+      type: 'phase',
+      item: item.id,
+      status: 'ok',
+      summary: `${item.id} 완료 — 증거: ${EVIDENCE_KO[item.evidence.type]}`,
+      detail: [proof, ev ? `테스트 파일 (testFiles):\n${ev}` : ''].filter(Boolean).join('\n\n') || undefined,
+      evidence: item.evidence.type,
+    });
+  }
+
+  /** 유형별 증거 (PLAN-final F2) */
+  evidenceOf(t, item, recheck) {
+    const pick = (cs) => (cs || []).map(({ id, file, name, status, why }) => ({ id, file, name, status, why }));
+    if (caseMode(t, item)) {
+      const red = pick(item.red?.cases);
+      const green = pick(item.green?.cases);
+      const again = pick(recheck);
+      if (item.kind === 'refactor') return { type: 'same-before-after', before: red, green, recheck: again };
+      if (item.kind === 'satisfied') return { type: 'existing-result', cases: red, recheck: again };
+      return { type: 'fail-to-pass', source: item.red?.source, red, green, recheck: again };
+    }
+    if (['config', 'chore'].includes(item.kind)) return { type: 'check-command', cmd: item.check?.cmd || item.verify, code: item.check?.code ?? null, stats: item.check?.stats };
+    return { type: 'no-case', cmd: item.check?.cmd || item.verify, code: item.check?.code ?? null };
+  }
+
+  evidenceText(e) {
+    const ids = (cs, st) => (cs || []).map((c) => `- ${c.id} (${st || CASE_KO[c.status]})`).join('\n');
+    if (e.type === 'fail-to-pass') {
+      return `실패→통과 (${e.source === 'start' ? '항목 시작 기준에서 실패' : '테스트 준비 뒤 실패'}):\n실패 재현\n${ids(e.red)}\n검증\n${ids(e.green)}\n재검증\n${ids(e.recheck)}`;
+    }
+    if (e.type === 'same-before-after') return `변경 전후 같은 케이스 통과:\n변경 전\n${ids(e.before)}\n변경 뒤\n${ids(e.green)}\n재검증\n${ids(e.recheck)}`;
+    if (e.type === 'existing-result') return `이미 충족 — 기존 케이스가 지금 통과:\n${ids(e.cases)}\n재검증\n${ids(e.recheck)}`;
+    return `검사 명령 \`${e.cmd}\` → exit ${e.code}`;
+  }
+
+  /** 지정 케이스 실행 결과 기록 (분류 표) */
+  casesEvent(t, item, stage, label, cases, status, cmd) {
+    this.event(t, {
+      type: 'cases',
+      stage,
+      item: item.id,
+      status,
+      cmd: cmd || undefined,
+      summary: `${label}: ${tally(cases)} (지정 케이스 ${cases.length}건)`,
+      detail: formatCases(cases),
+      cases,
+    });
+  }
+
+  /**
+   * 지정 케이스(testCases)를 실행해 분류한다. 실행 인수는 앱이 승인한 테스트 명령의 옵션과 케이스 참조로 만든다 (caseCommand).
+   * 없는 파일은 실행하지 않고 "파일 없음". 케이스 없이 파일 단위로만 끝난 파일은 이름 패턴 없는 확인 실행으로 대상 0건과 조기 종료를 가린다.
+   * 실행 뒤 변경 검사(테스트가 파일을 바꿈)는 결과의 violations로.
+   */
+  async runCases(t, item, stage, label, { enforce = true } = {}) {
+    const ws = this.dir(t);
+    const targets = item.testCases.map((c) => ({ file: repoPath(c.file), name: c.name }));
+    const missing = [...new Set(targets.map((c) => c.file))].filter((f) => {
+      try {
+        return !fs.lstatSync(path.join(ws, f)).isFile();
+      } catch {
+        return true;
+      }
+    });
+    const present = targets.filter((c) => !missing.includes(c.file));
+    let r = { report: null, code: 0, tail: '', timedOut: false };
+    let cmd = '';
+    if (present.length) {
+      cmd = caseCommand(t.config.testAll, present);
+      r = await this.gate(t, item, stage, cmd, { report: true, soft: true, label: `${label} — 케이스 실행` });
+      if (r.halt) return { halt: true };
+    }
+    let cases = classifyCases({ report: r.report, targets, missing, exit: r.code, timedOut: r.timedOut, tail: r.tail, root: ws });
+    for (const f of new Set(cases.filter((c) => c.ambiguous).map((c) => c.file))) {
+      const p = await this.gate(t, item, stage, fileCommand(t.config.testAll, [f]), { report: true, soft: true, label: `${label} — 대상 확인 실행 (이름 패턴 없이, 동적 하위 케이스의 부모 포함)` });
+      if (p.halt) return { halt: true };
+      cases = cases.map((c) => (c.ambiguous && c.file === f ? resolveProbe(c, p.report, ws) : c));
+    }
+    return { cases, cmd, violations: enforce ? this.gateEnforce(t, item, stage) : [] };
+  }
+
+  /**
+   * 실패 재현 단계 (node 프로필의 케이스 항목).
+   * feature·fix: 지정 케이스가 모두 단언 실패여야 한다. 항목 시작 상태에서 이미 그러면 그대로(source 'start'),
+   *   아니면 테스트 준비 호출(같은 세션, 승인된 테스트 파일만 쓸 수 있음)로 테스트를 쓰게 하고 다시 확인한다(source 'prepare').
+   *   준비 뒤에도 재현되지 않으면 실패 +1 (분류·사유를 다음 준비 호출에 알림).
+   * refactor: 지정 케이스가 변경 전에 모두 통과해야 한다. satisfied: 지금 모두 통과해야 한다 (구현·검증 없이 린트·재검증으로).
+   *   통과하지 않으면 계획이 틀린 것이라 재계획한다.
+   * 확인한 시점의 tree(red.tree)로 케이스 파일을 잠근다 (enforceLock).
+   */
+  async doRed(t, item) {
+    const ws = this.dir(t);
+    if (TEST_ITEM.has(item.kind)) {
+      const prepared = Boolean(item.prepNext);
+      if (prepared) {
+        const p = await this.doPrepare(t, item);
+        if (p.stop) return;
+        if (p.violations.length) {
+          return this.fail(t, item, 'red', `테스트 준비 호출의 규칙 위반 — 승인된 테스트 파일(${this.prepPaths(item).join(', ')})만 쓸 수 있음:\n${formatViolations(p.violations)}`, { to: 'red' });
+        }
+      }
+      const run = await this.runCases(t, item, 'red', '실패 재현');
+      if (run.halt) return;
+      if (run.violations.length) return this.fail(t, item, 'red', `실패 재현 실행 뒤 규칙 위반:\n${formatViolations(run.violations)}`, { to: 'red' });
+      const ok = run.cases.every((c) => c.status === 'fail');
+      this.casesEvent(t, item, 'red', ok ? '실패 재현 확인' : prepared ? '실패 재현 안 됨' : '항목 시작 상태 — 아직 재현 안 됨 (테스트 준비 호출로)', run.cases, ok ? 'ok' : prepared ? 'fail' : 'warn', run.cmd);
+      let cases = run.cases;
+      if (ok && prepared && t.config.lintFix) {
+        // 잠그기 전에 승인한 린트 자동 수정을 준비한 테스트에 돌린다: 잠근 뒤에는 고칠 수 없으므로 (수정 1차).
+        // 고친 내용이 있으면 같은 케이스가 여전히 단언 실패인지 다시 확인하고 그 상태로 잠근다
+        const fx = await this.redLintFix(t, item);
+        if (fx.halt) return;
+        if (fx.fail) return this.fail(t, item, 'red', fx.fail, { to: 'red', cases: fx.cases });
+        if (fx.cases) cases = fx.cases;
+      }
+      if (ok) {
+        item.red = { at: now(), source: prepared ? 'prepare' : 'start', cases, tree: git.snapshot(ws) };
+        item.prepNext = false;
+        item.marks.red = 'ok';
+        item.lastFailure = null;
+        item.stage = 'implement';
+        this.save(t);
+        return;
+      }
+      if (!prepared) {
+        // 항목 시작 상태: 테스트를 아직 쓰지 않았으니 실패로 세지 않고 준비 호출로 넘어간다
+        item.prepNext = true;
+        item.lastFailure = { stage: 'red', message: `항목 시작 상태에서 지정 케이스 결과:\n${formatCases(run.cases)}`, at: now(), cases: run.cases };
+        this.save(t);
+        return;
+      }
+      return this.fail(
+        t,
+        item,
+        'red',
+        `실패 재현 안 됨 — 지정 케이스가 모두 단언 실패여야 한다 (단언 실패만 "실패 재현"으로 인정, 파일 없음·실행 오류·대상 0건·통과는 인정하지 않음):\n${formatCases(run.cases)}`,
+        { to: 'red', cases: run.cases },
+      );
+    }
+    const refactor = item.kind === 'refactor';
+    const run = await this.runCases(t, item, 'red', refactor ? '변경 전 통과 확인' : '기존 검사 결과 확인');
+    if (run.halt) return;
+    if (run.violations.length) return this.fail(t, item, 'red', `${STAGE_KO.red} 실행 뒤 규칙 위반:\n${formatViolations(run.violations)}`, { to: 'red' });
+    const ok = run.cases.every((c) => c.status === 'pass');
+    this.casesEvent(t, item, 'red', refactor ? '변경 전 통과 확인' : '기존 검사 결과 확인', run.cases, ok ? 'ok' : 'fail', run.cmd);
+    if (!ok) {
+      const what = refactor ? '리팩터링 항목의 지정 케이스가 변경 전에 통과하지 않음' : '이미 충족(satisfied) 항목의 지정 케이스가 지금 통과하지 않음';
+      return this.toReplan(t, item, `${item.id} ${what} — 계획을 고쳐야 함:\n${formatCases(run.cases)}`);
+    }
+    item.red = { at: now(), source: 'start', cases: run.cases, tree: git.snapshot(ws) };
+    item.marks.red = 'ok';
+    if (refactor) item.stage = 'implement';
+    else {
+      // 이미 충족: 구현·검증 호출 없이 린트·재검증(같은 케이스 + 프로젝트)으로
+      Object.assign(item.marks, { implement: 'skip', verify: 'skip' });
+      item.green = { at: now(), cases: run.cases };
+      item.stage = 'lint';
+    }
+    this.save(t);
+  }
+
+  /**
+   * 실패 재현 단계의 린트 자동 수정 (잠그기 전). 승인된 테스트 경로 밖의 변경은 되돌린다(린트 단계에서 다시 돈다).
+   * 테스트가 바뀌었으면 같은 케이스를 다시 실행해 모두 단언 실패인지 확인한다.
+   * { halt } | { fail: 메시지, cases } | { cases?: 다시 확인한 분류 }
+   */
+  async redLintFix(t, item) {
+    const ws = this.dir(t);
+    const before = git.snapshot(ws);
+    const g = await this.gate(t, item, 'red', t.config.lintFix, { soft: true, label: '린트 자동 수정 — 준비한 테스트 (잠그기 전)' });
+    if (g.halt) return { halt: true };
+    const v = this.enforce(t, item, 'red', before, git.snapshot(ws), this.prepPaths(item));
+    const bad = v.filter((x) => x.kind !== 'out-of-scope');
+    if (bad.length) return { fail: `린트 자동 수정(\`${t.config.lintFix}\`) 뒤 규칙 위반:\n${formatViolations(bad)}` };
+    if (!git.changes(ws, before, git.snapshot(ws)).length) return {};
+    const run = await this.runCases(t, item, 'red', '린트 자동 수정 뒤 실패 재현 다시 확인');
+    if (run.halt) return { halt: true };
+    if (run.violations.length) return { fail: `실패 재현 실행 뒤 규칙 위반:\n${formatViolations(run.violations)}` };
+    const ok = run.cases.every((c) => c.status === 'fail');
+    this.casesEvent(t, item, 'red', '린트 자동 수정 뒤 실패 재현 다시 확인', run.cases, ok ? 'ok' : 'fail', run.cmd);
+    if (!ok) return { fail: `린트 자동 수정 뒤 실패 재현이 깨짐 — 지정 케이스가 모두 단언 실패여야 한다:\n${formatCases(run.cases)}`, cases: run.cases };
+    return { cases: run.cases };
+  }
+
+  /**
+   * 잠근 케이스 파일을 린트 수정(승인한 자동 수정 명령 또는 린트 수정 호출)이 바꿨을 때 (수정 1·2차).
+   * 호출부가 일반 변경 검사(보호 파일·테스트 경로·우회 표시)를 먼저 돌린 뒤 부른다 — 그 검사를 통과해 남은 변경만 다룬다.
+   * 잠근 시점의 코드(구현 제외)에 ① 바뀐 케이스 파일과 ② 이번 린트 수정(before 이후)이 바꾼 승인된 테스트 경로(testFiles·tests)를
+   * 얹어 같은 케이스를 다시 실행한다. 나머지 차이(구현)는 작업 트리만 잠시 잠근 시점 내용으로 돌렸다가 되살린다 — 임시 index로
+   * tree 단위로 바꾸므로(git.checkoutTree) 파일↔디렉터리 교체도 왕복되고 격리 공간의 index는 건드리지 않는다
+   * (git diff --check 같은 린트가 보는 상태를 바꾸지 않음). 되살릴 때는 재확인 실행이 바꾼 파일까지 재확인 직전 상태로
+   * 돌린다 — 중단(halt)·예외여도 (미완료 패치에 임시 변경이 들어가지 않게, 수정 3차).
+   * gv: 호출부의 일반 변경 검사 위반. 바뀐 케이스 파일이나 함께 얹을 보조 파일에 위반이 남아 있으면(되돌리지 않는 우회 표시 등)
+   * 그 변경으로 다시 잠그지 않는다 — 다음 호출이 위반 없이 다시 고칠 수 있게 (수정 3차).
+   * 거절(위반·재현 깨짐)할 때는 케이스 파일(잠근 내용)과 같은 호출이 바꾼 보조 파일(호출 전 내용)을 함께 되돌려 서로 맞는 상태로 둔다 (수정 4차).
+   * 파일↔디렉터리 전환이 그 자리의 무시된 로컬 파일을 지우게 되면: 재확인 왕복은 그 파일을 보존했다가 되살리고,
+   * 거절 원복은 전환하지 않고 사유와 함께 막는다 (수정 4차).
+   * 실패 재현(feature·fix: 단언 실패, refactor·satisfied: 통과)이 그대로면 그 상태로 다시 잠그고, 아니면 케이스 파일을 잠근 내용으로
+   * 되돌리고 위반으로 센다. 구현을 포함한 tree의 결과는 실패 재현으로 기록하지 않는다.
+   * { ok: true } | { ok: false, message, cases } | { halt: true }
+   */
+  async relock(t, item, stage, what, before = null, gv = []) {
+    if (!item?.red?.tree || !caseMode(t, item)) return { ok: true };
+    const ws = this.dir(t);
+    const locked = new Set(item.testCases.map((c) => repoPath(c.file)));
+    const cur = git.snapshot(ws);
+    const diff = git.changes(ws, item.red.tree, cur).map((c) => c.path);
+    const changed = diff.filter((f) => locked.has(f));
+    const approved = (f) => testFilesOf(item).includes(f) || matchAny(f, item.tests || []);
+    const helpers = before ? git.changes(ws, before, cur).map((c) => c.path).filter((f) => approved(f) && !locked.has(f)) : [];
+    // 일반 변경 검사(보호 파일 등)가 이 호출의 잠긴 케이스·승인 테스트 변경을 하나라도 되돌렸으면, 같은 호출의 나머지
+    // 테스트 변경(케이스·보조 파일)도 받지 않고 함께 되돌린다 — 일부만 돌아가 서로 맞지 않게 되지 않도록 (메인 수정)
+    const undone = [...new Set(gv.filter((v) => v.restore && (locked.has(v.file) || approved(v.file))).map((v) => v.file))];
+    if (!changed.length && !(undone.length && helpers.length)) return { ok: true };
+    const apply = new Set([...changed, ...helpers]);
+    // 거절: 케이스 파일은 잠근 내용, 함께 바꾼 보조 파일은 이 호출 전 내용으로 한꺼번에 (작업 트리만, index 그대로)
+    const reject = () => {
+      const target = git.pickPaths(ws, git.pickPaths(ws, cur, item.red.tree, new Set(changed)), before || cur, new Set(helpers));
+      const lost = git.ignoredConflicts(ws, target);
+      if (lost.length) {
+        this.block(
+          t,
+          `${what}을 되돌리려면 파일↔디렉터리 전환이 필요하지만 그 자리의 무시된 로컬 파일이 지워짐: ${lost.join(', ')} — 옮기거나 지운 뒤 다시 시도 (되돌리지 않음: ${[...apply].join(', ')})`,
+          { item: item.id },
+        );
+        return null;
+      }
+      git.checkoutTree(ws, git.snapshot(ws), target);
+      const violations = changed.map((f) => ({ kind: 'test-locked', file: f, restore: true }));
+      this.recordViolations(t, item, stage, violations);
+      const also = helpers.length ? `\n같은 호출이 바꾼 승인 테스트도 호출 전 내용으로 되돌림: ${helpers.join(', ')}` : '';
+      return `${formatViolations(violations)}${also}`;
+    };
+    if (undone.length) {
+      const done = reject();
+      if (done === null) return { halt: true };
+      return {
+        ok: false,
+        message: `${what}이 바꾼 테스트 일부(${undone.join(', ')})가 변경 검사로 되돌려져, 같은 호출의 나머지 테스트 변경도 다시 잠그지 않고 함께 되돌림 (케이스는 잠근 내용, 함께 바꾼 승인 테스트도 호출 전 내용으로 되돌림: ${helpers.join(', ') || '없음'}):\n${done}`,
+      };
+    }
+    const bad = gv.filter((v) => apply.has(v.file));
+    if (bad.length) {
+      const files = [...new Set(bad.map((v) => v.file))].join(', ');
+      const done = reject();
+      if (done === null) return { halt: true };
+      return {
+        ok: false,
+        message: `${what}이 바꾼 테스트(${files})에 변경 검사 위반이 남아 있어 다시 잠그지 않음 → 잠근(호출 전) 내용으로 되돌림 (위반 없이 다시 고친다):\n${done}`,
+      };
+    }
+    const label = `${what}한 잠긴 테스트 — 실패 재현 다시 확인 (구현 제외${helpers.length ? `, 함께 바꾼 승인 테스트 ${helpers.join(', ')} 포함` : ''})`;
+    const probe = git.pickPaths(ws, item.red.tree, cur, apply); // 잠근 tree + 바뀐 케이스 파일·보조 파일 (구현 제외)
+    let run;
+    const touched = new Set();
+    const kept = git.stashPaths(ws, git.ignoredConflicts(ws, probe)); // 전환이 지울 무시된 로컬 파일은 잠시 보존
+    try {
+      git.checkoutTree(ws, cur, probe); // 작업 트리만 (index 그대로)
+      run = await this.runCases(t, item, 'red', label, { enforce: false });
+    } finally {
+      // 중단·예외여도: 재확인 실행이 바꾼 파일까지 작업 트리를 재확인 직전(cur)으로 되살린다
+      const after = git.snapshot(ws);
+      for (const c of git.changes(ws, probe, after)) touched.add(c.path);
+      git.checkoutTree(ws, after, cur);
+      git.unstashPaths(ws, kept);
+    }
+    if (run.halt) return { halt: true };
+    const want = TEST_ITEM.has(item.kind) ? 'fail' : 'pass';
+    const ok = !touched.size && run.cases.every((c) => c.status === want);
+    this.casesEvent(t, item, 'red', label, run.cases, ok ? 'ok' : 'fail', run.cmd);
+    if (ok) {
+      item.red = { ...item.red, tree: probe, cases: run.cases, relocked: [...(item.red.relocked || []), { at: now(), stage, what, files: changed, helpers }] };
+      this.save(t);
+      return { ok: true };
+    }
+    const done = reject();
+    if (done === null) return { halt: true };
+    const need = want === 'fail' ? '단언 실패' : '통과';
+    return {
+      ok: false,
+      cases: run.cases,
+      message: `${what}이 잠긴 테스트를 바꿨지만, 구현을 뺀 코드에서 지정 케이스가 모두 ${need}가 아님${touched.size ? ' (실행이 파일을 바꿈)' : ''} → 잠근 내용으로 되돌림:\n${formatCases(run.cases)}\n${done}`,
+    };
+  }
+
+  /** 테스트 준비 호출이 쓸 수 있는 경로: 이 항목의 테스트 파일(testFiles·케이스 파일)과 tests */
+  prepPaths(item) {
+    return [...new Set([...testFilesOf(item), ...(item.tests || [])])];
+  }
+
+  /**
+   * 테스트 준비 호출 (선택: 항목 시작 상태에서 재현되지 않을 때만). 구현과 같은 세션을 쓰고, 승인된 테스트 파일 밖의 변경은 되돌린다.
+   * { stop: true } — 호출 안 함·실패·막힘·재계획 / { violations } — 규칙 위반 (호출부가 실패로 센다)
+   */
+  async doPrepare(t, item) {
+    const res = await this.agentCall(t, { stage: 'prepare', item, prompt: P.prepare(t, item), schema: P.IMPLEMENT_SCHEMA, tools: EDIT_TOOLS, resume: item.sessionId });
+    if (res.skipped || res.halt) return { stop: true };
+    const b = this.itemBase(t, item);
+    const violations = this.enforce(t, item, 'prepare', b.tree, git.snapshot(this.dir(t)), this.prepPaths(item), b.lines);
+    if (!res.ok || t.phase !== 'running') {
+      if (violations.length) this.noteViolations(item, 'red', violations);
+      return { stop: true };
+    }
+    if (res.sessionId) item.sessionId = res.sessionId;
+    item.resetNote = null;
+    if (res.output.blocked) {
+      const reason = String(res.output.blockedReason || '').trim();
+      if (!reason) {
+        this.fail(t, item, 'red', '진행 불가(blocked)를 알렸지만 사유(blockedReason)가 없음 — 무엇이 왜 불가능한지 적어야 함', { to: 'red' });
+        return { stop: true };
+      }
+      item.lastBlocked = { at: now(), reason };
+      this.block(t, `${item.id} 진행 불가 (테스트 준비) — 에이전트: ${reason}`, { kind: 'agent', item: item.id });
+      return { stop: true };
+    }
+    if (res.output.needsReplan) {
+      this.toReplan(t, item, `${item.id} 테스트 준비 중 에이전트가 재계획을 요청함: ${res.output.replanReason || '사유 없음'}`);
+      return { stop: true };
+    }
+    item.lastSummary = res.output.summary || '';
+    return { violations };
+  }
+
+  /** 검증 (케이스 항목): 같은 케이스가 모두 통과해야 한다 */
+  async doVerifyCases(t, item) {
+    const { problems } = this.checkTestFiles(t, item);
+    if (problems.length) return this.failTestFiles(t, item, 'verify', problems);
+    const run = await this.runCases(t, item, 'verify', '검증 — 같은 케이스');
+    if (run.halt) return;
+    if (run.violations.length) return this.fail(t, item, 'verify', `검증 실행 뒤 규칙 위반:\n${formatViolations(run.violations)}`);
+    const ok = run.cases.every((c) => c.status === 'pass');
+    this.casesEvent(t, item, 'verify', '검증 — 같은 케이스', run.cases, ok ? 'ok' : 'fail', run.cmd);
+    if (!ok) return this.fail(t, item, 'verify', `검증 실패 — 지정 케이스가 모두 통과해야 함:\n${formatCases(run.cases)}`, { cases: run.cases });
+    item.green = { at: now(), cases: run.cases };
+    item.marks.verify = 'ok';
+    item.stage = 'lint';
+    this.save(t);
+  }
+
+  /**
+   * 재검증 (node 프로필): 린트(수정) 뒤 ① 항목 재검증 — 같은 케이스(케이스 항목) 또는 항목 검사 명령,
+   * ② 프로젝트 재검증 — 전체 테스트(시작 기준과 비교, 승인한 기존 실패만 허용)와 타입 검사(켰을 때).
+   * 모두 돌리고 실패를 함께 알린다 (린트 수정이 만든 회귀가 어디서 드러났는지 보이게).
+   */
+  async doReverify(t, item) {
+    const c = t.config;
+    const problems = [];
+    const diags = [];
+    let recheck = null;
+    const exit = (r) => (r.timedOut ? '시간 초과' : `exit ${r.code}`);
+    const verdict = (r) => (r.verdict && !r.verdict.ok ? `\n${r.verdict.problems.map((p) => `- ${p}`).join('\n')}` : '');
+    // 전체 실행에서 드러난 실패 케이스 (승인한 기존 실패 제외): 분류·위치를 실패 기록과 다음 구현 프롬프트로
+    const fails = [];
+    const newFails = (r) => (r.failedCases || []).filter((x) => !x.waived);
+    const casesOf = (r) => (newFails(r).length ? `\n실패한 케이스 (케이스 단위 분류):\n${formatCases(newFails(r))}` : '');
+    if (caseMode(t, item)) {
+      const run = await this.runCases(t, item, 'reverify', '항목 재검증 — 같은 케이스');
+      if (run.halt) return;
+      if (run.violations.length) return this.fail(t, item, 'reverify', `항목 재검증 실행 뒤 규칙 위반:\n${formatViolations(run.violations)}`);
+      const ok = run.cases.every((x) => x.status === 'pass');
+      this.casesEvent(t, item, 'reverify', '항목 재검증 — 같은 케이스', run.cases, ok ? 'ok' : 'fail', run.cmd);
+      recheck = run.cases;
+      if (!ok) problems.push(`항목 재검증 (같은 케이스) 실패:\n${formatCases(run.cases)}`);
+    } else if (item.verify) {
+      const judge = isNodeTest(item.verify) ? { testFiles: testFilesOf(item) } : null;
+      const r = await this.gate(t, item, 'reverify', item.verify, { judge, label: '항목 재검증' });
+      if (r.halt) return;
+      const v = this.gateEnforce(t, item, 'reverify');
+      if (v.length) return this.fail(t, item, 'reverify', `항목 재검증 명령 뒤 규칙 위반:\n${formatViolations(v)}`);
+      if (!r.ok) {
+        fails.push(...newFails(r));
+        problems.push(`항목 재검증 실패: \`${item.verify}\` → ${exit(r)}${verdict(r)}${casesOf(r)}\n${r.tail.slice(-1500)}`);
+      }
+    }
+    const full = await this.gate(t, item, 'reverify', c.testAll, { judge: { testFiles: testFilesOf(item), full: true }, label: '프로젝트 재검증 — 전체 테스트' });
+    if (full.halt) return;
+    const fv = this.gateEnforce(t, item, 'reverify');
+    if (fv.length) return this.fail(t, item, 'reverify', `프로젝트 재검증 명령 뒤 규칙 위반:\n${formatViolations(fv)}`);
+    if (!full.ok) {
+      fails.push(...newFails(full));
+      problems.push(`프로젝트 재검증 (전체 테스트) 실패: \`${c.testAll}\` → ${exit(full)}${verdict(full)}${casesOf(full)}`);
+    }
+    if (c.typecheckOn && c.typecheck) {
+      const tc = await this.gate(t, item, 'reverify', c.typecheck, { diag: true, label: '프로젝트 재검증 — 타입 검사' });
+      if (tc.halt) return;
+      const tv = this.gateEnforce(t, item, 'reverify');
+      if (tv.length) return this.fail(t, item, 'reverify', `타입 검사 명령 뒤 규칙 위반:\n${formatViolations(tv)}`);
+      if (!tc.ok) {
+        diags.push(...(tc.diags || []));
+        problems.push(`프로젝트 재검증 (타입 검사) 실패: \`${c.typecheck}\` → ${exit(tc)}\n${tc.diags?.length ? `위치·규칙·해결법:\n${formatDiags(tc.diags)}` : tc.tail.slice(-1500)}`);
+      }
+    }
+    if (problems.length) {
+      const cases = [...(recheck || []).filter((x) => x.status !== 'pass'), ...fails.filter((x) => !(recheck || []).some((y) => y.id === x.id))];
+      return this.fail(t, item, 'reverify', problems.join('\n\n'), { cases, diags: [...cases.map((x) => x.diag).filter(Boolean), ...diags] });
+    }
+    return this.completeItem(t, item, recheck);
   }
 
   /** testFiles 확인. problems: 실패 사유, evidence: 파일별로 새로 만들었는지 기존 테스트를 재사용했는지 */
@@ -1066,10 +1653,16 @@ export class Runner {
   async doLint(t, item) {
     const c = t.config;
     if (c.lintFix && !item.lintFixed) {
+      const before = git.snapshot(this.dir(t));
       if ((await this.gate(t, item, 'lint', c.lintFix, { soft: true })).halt) return;
       item.lintFixed = true;
-      // 자동 수정 명령도 변경 검사를 받는다 (우회 표시를 넣거나 보호 파일을 고치는 수정기)
-      const v = this.gateEnforce(t, item, 'lint');
+      // 자동 수정 명령도 변경 검사를 받는다 (우회 표시를 넣거나 보호 파일을 고치는 수정기). 일반 검사를 먼저 하고,
+      // 그 검사를 통과해 남은 잠긴 테스트 변경만 재확인해 잠금에 반영한 뒤 잠금 검사를 한다 (수정 2차)
+      const gv = this.generalEnforce(t, item, 'lint');
+      const rl = await this.relock(t, item, 'lint', '린트 자동 수정', before, gv);
+      if (rl.halt) return;
+      const v = [...gv, ...this.enforceLock(t, item, 'lint')];
+      if (!rl.ok) return this.fail(t, item, 'lint', `${rl.message}${gv.length ? `\n${formatViolations(gv)}` : ''}`, { cases: rl.cases });
       if (v.length) {
         this.fail(t, item, 'lint', `린트 자동 수정 명령(\`${c.lintFix}\`) 뒤 규칙 위반:\n${formatViolations(v)}`);
         return;
@@ -1082,7 +1675,7 @@ export class Runner {
       this.save(t);
       return;
     }
-    const r = await this.gate(t, item, 'lint', c.lint);
+    const r = await this.gate(t, item, 'lint', c.lint, { diag: true });
     if (r.halt) return;
     const lv = this.gateEnforce(t, item, 'lint');
     if (lv.length) {
@@ -1098,19 +1691,32 @@ export class Runner {
       return;
     }
     if ((item.lintAttempts || 0) >= c.maxLintFixes) {
-      this.fail(t, item, 'lint', `린트 실패가 ${c.maxLintFixes}번 고친 뒤에도 남음: \`${c.lint}\`\n${r.tail.slice(-3000)}`);
+      const where = r.diags?.length ? `\n위치·규칙·해결법:\n${formatDiags(r.diags)}` : '';
+      this.fail(t, item, 'lint', `린트 실패가 ${c.maxLintFixes}번 고친 뒤에도 남음: \`${c.lint}\`${where}\n${r.tail.slice(-3000)}`, { diags: r.diags });
       return;
     }
+    const beforeFix = git.snapshot(this.dir(t));
     const res = await this.agentCall(t, {
       stage: 'lint-fix',
       item,
-      prompt: P.lintFix(t, item, c.lint, r.tail),
+      prompt: P.lintFix(t, item, c.lint, r.tail, r.diags),
       schema: P.SUMMARY_SCHEMA,
       tools: EDIT_TOOLS,
       resume: item.sessionId,
     });
     if (res.skipped || res.halt) return;
-    const violations = this.gateEnforce(t, item, 'lint-fix');
+    // 일반 변경 검사 → (호출이 성공했으면) 남은 잠긴 테스트 변경의 재확인·재잠금 → 잠금 검사 (수정 2차)
+    const gv = this.generalEnforce(t, item, 'lint-fix');
+    let rl = { ok: true };
+    if (res.ok && t.phase === 'running') {
+      rl = await this.relock(t, item, 'lint-fix', '린트 수정', beforeFix, gv);
+      if (rl.halt) return;
+    }
+    const violations = [...gv, ...this.enforceLock(t, item, 'lint-fix')];
+    if (!rl.ok) {
+      item.lintAttempts = (item.lintAttempts || 0) + 1;
+      return this.fail(t, item, 'lint', `${rl.message}${violations.length ? `\n${formatViolations(violations)}` : ''}`, { cases: rl.cases });
+    }
     if (!res.ok || t.phase !== 'running') {
       if (violations.length) this.noteViolations(item, 'lint', violations);
       return;
@@ -1250,11 +1856,22 @@ export class Runner {
     return entry;
   }
 
-  /** 마지막 항목(과 문서) 뒤: 사용자 수락 대기. M1b 전이라 검증 제한을 함께 보인다 */
+  /** 마지막 항목(과 문서) 뒤: 사용자 수락 대기. 기록된 검증 제한(프로필 없음이면 케이스 확인 없음)과 유형별 증거 집계를 함께 보인다 */
   toAcceptReview(t, why) {
     t.phase = 'accept_review';
     t.checkedAt = now();
-    this.event(t, { type: 'phase', status: 'warn', summary: `${why} → 사용자 수락 대기 — ${VERIFY_LIMIT}` });
+    const limit = limitText(t);
+    const n = evidenceTally(t);
+    const counts = Object.entries(EVIDENCE_KO)
+      .filter(([k]) => n[k])
+      .map(([k, ko]) => `${ko} ${n[k]}`)
+      .join(' · ');
+    this.event(t, {
+      type: 'phase',
+      status: 'warn',
+      summary: `${why} → 사용자 수락 대기 — ${limit || '케이스 단위 실패→통과 확인 적용'}`,
+      detail: counts ? `유형별 증거: ${counts}` : undefined,
+    });
   }
 
   /**
@@ -1860,13 +2477,15 @@ export class Runner {
 
   /**
    * 관문 명령을 실행한다.
-   * judge: testReport=node일 때 실행 보고로 판정 ({testFiles, full}). 종료 코드 0이어도 판정이 실패면 실패.
-   * baseline: 항목 시작 기준 측정 (판정 없이 보고만 읽음).
-   * r.report: 보고를 붙였으면 해석 결과(해석 불가면 null), 붙이지 않았으면 undefined.
+   * judge: node 프로필에서 실행 보고로 판정 ({testFiles, full}). 종료 코드 0이어도 판정이 실패면 실패.
+   * baseline: 항목 시작 기준 측정 (판정 없이 보고만 읽음). node 프로필이면 실패 케이스를 케이스 단위로 분류한다 (r.failedCases).
+   * report: 보고만 붙인다 (케이스 실행·확인 실행: 분류는 호출부). diag: 출력에서 위치·규칙·해결법을 읽는다 (린트·타입 검사).
+   * label: 기록에 붙이는 이름 (예: 항목 재검증). r.report: 보고를 붙였으면 해석 결과(해석 불가면 null), 붙이지 않았으면 undefined.
    */
-  async gate(t, item, stage, cmd, { soft = false, judge = null, baseline = false } = {}) {
+  async gate(t, item, stage, cmd, { soft = false, judge = null, baseline = false, report = false, diag = false, label = '' } = {}) {
     const logFile = this.store.logFile(t, `${item.id}-${stage}`);
-    const node = (judge || baseline) && t.config.testReport === 'node';
+    const profile = t.config.profile === 'node';
+    const node = (judge || baseline || report) && profile;
     const where = node ? (isNodeTest(cmd) ? this.reportPath(t, logFile) : { error: '`node --test`로 시작하지 않는 명령이라 실행 보고를 붙일 수 없음' }) : null;
     const reportFile = where?.file || null;
     const att = t.attempt;
@@ -1906,27 +2525,50 @@ export class Runner {
     }
     if (judge && node) {
       r.verdict = reportFile
-        ? judgeReport({ report: r.report, baseline: item.baseline, ...judge })
+        ? judgeReport({ report: r.report, baseline: item.baseline, allowFail: this.waivedCases(t, item), ...judge })
         : { ok: false, problems: [r.reportError], stats: null };
-      r.ok = r.ok && r.verdict.ok;
+      // 승인한 기존 실패만 남은 실행: node --test는 실패가 있으면 exit 1로 끝난다 → 보고 판정이 통과면 통과
+      const onlyWaived = r.verdict.ok && r.verdict.stats?.waived && r.code === 1 && !r.timedOut && !r.aborted;
+      r.ok = (r.ok || Boolean(onlyWaived)) && r.verdict.ok;
     }
-    // 통과 기록에 사전 실패(항목 시작 때 이미 실패하던 테스트)를 남긴다. 원인 분류(케이스 실행 확인)는 M1b.
-    const pre = r.ok && !baseline && (stage === 'verify' || stage === 'reverify') ? item.baseline?.failed || [] : [];
+    // 프로필 없음(종료 코드): 통과 기록에 사전 실패(항목 시작 때 이미 실패하던 테스트)를 남긴다 — 케이스가 없어 원인은 미분류.
+    // node 프로필: 시작 기준의 실패를 케이스 단위로 분류한다 (단언 실패 / 실행 오류), 원인 미분류 표시는 없다.
+    const pre = !profile && r.ok && !baseline && (stage === 'verify' || stage === 'reverify') ? item.baseline?.failed || [] : [];
     const bl = baseline && r.report !== undefined ? baselineOf(r.report) : null;
-    const baseFailed = baseline ? (bl ? bl.failed : r.ok ? [] : ['전체 테스트 명령']) : [];
+    const baseFailed = baseline && !profile ? (bl ? bl.failed : r.ok ? [] : ['전체 테스트 명령']) : [];
+    if (baseline && profile && r.report) {
+      r.failedCases = classifyFailures(r.report, this.dir(t), r.tail).map((c) => ({ ...c, target: this.isTarget(t, item, c) }));
+    }
+    // 판정한 실행(검증·재검증의 node --test)의 실패도 케이스 단위로 분류한다: 위치·규칙을 실패 기록·화면·다음 구현 프롬프트로 (수정 1차)
+    const waived = new Set(this.waivedCases(t, item));
+    if (!baseline && judge && profile && r.report) {
+      r.failedCases = classifyFailures(r.report, this.dir(t), r.tail).map((c) => (waived.has(c.id) ? { ...c, waived: true } : c));
+    }
+    const fc = baseline ? r.failedCases || [] : [];
+    const prior = fc.filter((c) => !c.target);
+    const ran = !baseline ? (r.failedCases || []).filter((c) => !c.waived) : [];
+    if (diag) r.diags = parseDiagnostics(r.tail, this.dir(t));
     const exit = r.timedOut ? '시간 초과' : `exit ${r.code}`;
     const parts = [
+      label,
       r.verdict ? statsLine(r.verdict.stats) : '',
       bl ? (r.report ? `케이스 ${bl.tests} · skip ${bl.skipped.length} · todo ${bl.todo.length}` : '기준 보고 없음 — 이 기준으로는 검증을 통과시키지 않음') : '',
       r.verdict && !r.verdict.ok ? `보고 판정 실패 ${r.verdict.problems.length}건` : '',
       pre.length ? `사전 실패 ${pre.length}건 (원인 미분류)` : '',
       baseFailed.length ? `이미 실패 중 ${baseFailed.length}건 (원인 미분류)` : '',
+      prior.length ? `기존 실패 ${prior.length}건 (${tally(prior)})${prior.every((c) => waived.has(c.id)) ? ' — 승인한 예외' : ''}` : '',
+      fc.length - prior.length ? `대상 케이스 실패 ${fc.length - prior.length}건 (실패 재현 후보)` : '',
+      ran.length ? `실패 케이스 ${ran.length}건 (${tally(ran)})` : '',
+      r.diags?.length ? `진단 ${r.diags.length}건` : '',
     ].filter(Boolean);
     const detail = [
       bl && !r.report ? `기준 보고 없음: ${r.reportError}` : '',
       r.verdict?.problems.length ? `실행 보고 판정:\n${r.verdict.problems.map((p) => `- ${p}`).join('\n')}` : '',
       pre.length ? `사전 실패 — 항목 시작 때 이미 실패하던 테스트 (원인 미분류):\n${pre.map((x) => `- ${x}`).join('\n')}` : '',
       baseFailed.length ? `항목 시작 때 이미 실패 중 (원인 미분류):\n${baseFailed.map((x) => `- ${x}`).join('\n')}` : '',
+      fc.length ? `항목 시작 때 실패한 케이스 (케이스 단위 분류):\n${formatCases(fc)}` : '',
+      ran.length ? `실패한 케이스 (케이스 단위 분류):\n${formatCases(ran)}` : '',
+      r.diags?.length ? `위치·규칙·해결법:\n${formatDiags(r.diags)}` : '',
       r.tail.slice(-4000),
     ].filter(Boolean);
     this.event(t, {
@@ -1942,8 +2584,21 @@ export class Runner {
       report: reportFile || undefined,
       stats: r.verdict?.stats || undefined,
       unclassified: pre.length ? pre : baseFailed.length ? baseFailed : undefined,
+      failedCases: fc.length ? fc : ran.length ? ran : undefined,
+      diags: r.diags?.length ? r.diags : undefined,
     });
     return r;
+  }
+
+  /**
+   * 사용자가 사유를 적어 허용한 기존 실패 케이스 (검증 제한). item을 주면 그 항목 시작 기준에서도 실패한 케이스로 한정한다:
+   * 한 번 고쳐진 뒤 다른 항목에서 다시 깨진 케이스는 예전 예외로 통과시키지 않는다 (수정 1차).
+   */
+  waivedCases(t, item) {
+    const all = (t.limits || []).filter((l) => l.kind === 'prefail').flatMap((l) => l.cases);
+    if (!item) return all;
+    const atStart = new Set((item.baseline?.failedCases || []).map((c) => c.id));
+    return all.filter((id) => atStart.has(id));
   }
 
   /**
@@ -2008,6 +2663,12 @@ export class Runner {
       onlyPaths,
     });
     for (const v of violations) if (v.restore) git.restoreFile(this.dir(t), base, v.file);
+    this.recordViolations(t, item, stage, violations);
+    return violations;
+  }
+
+  /** 위반 기록: 작업 단위 기록(t.violations, 재계획 뒤에도 보임)과 이벤트 */
+  recordViolations(t, item, stage, violations) {
     if (violations.length) {
       t.violations = [
         ...(t.violations || []),
@@ -2028,16 +2689,24 @@ export class Runner {
         detail: formatViolations(violations),
       });
     }
-    return violations;
   }
 
-  fail(t, item, stage, message) {
+  /**
+   * 실패 +1. to: 돌아갈 단계 (기본 구현, 실패 재현 단계의 실패는 실패 재현으로). cases·diags: 케이스 분류와 위치·규칙·해결법 —
+   * 다음 프롬프트와 화면, 이력에 그대로 남긴다 (이전 실패 세부 정보 보존: 메시지 전문 6000자·분류·진단).
+   */
+  fail(t, item, stage, message, { to = 'implement', cases, diags } = {}) {
+    // 이미 충족(satisfied) 항목은 구현할 것이 없다: 린트·재검증에서 실패하면 구현 대신 기존 결과(지정 케이스 통과)를 다시 확인한다.
+    // 다시 확인해 통과하지 않으면 실패 재현 단계가 재계획한다 (수정 1차)
+    if (item.kind === 'satisfied' && caseMode(t, item) && to === 'implement') to = 'red';
     item.failures += 1;
     item.fails[stage] = (item.fails[stage] || 0) + 1;
-    item.lastFailure = { stage, message: message.slice(0, 6000), at: now() };
-    item.history.push({ at: now(), stage, message: message.slice(0, 1500) });
-    item.marks = { [stage]: 'fail' };
-    item.stage = 'implement';
+    const ds = diags?.length ? diags : (cases || []).map((c) => c.diag).filter(Boolean);
+    const extra = { ...(cases?.length ? { cases } : {}), ...(ds.length ? { diags: ds } : {}) };
+    item.lastFailure = { stage, message: message.slice(0, 6000), at: now(), ...extra };
+    item.history.push({ at: now(), stage, message: message.slice(0, 6000), ...extra });
+    item.marks = { ...(item.marks.red && stage !== 'red' ? { red: item.marks.red } : {}), [stage]: 'fail' };
+    item.stage = to;
     item.lintAttempts = 0;
     item.lintFixed = false;
     const max = t.config.maxFailures;
@@ -2046,7 +2715,8 @@ export class Runner {
       stage,
       item: item.id,
       status: 'fail',
-      summary: `${item.id} ${STAGE_KO[stage]} 실패 (누적 ${item.failures}/${max}) → 구현으로 되돌아감`,
+      summary: `${item.id} ${STAGE_KO[stage]} 실패 (누적 ${item.failures}/${max}) → ${STAGE_KO[to]}${to === 'red' ? (TEST_ITEM.has(item.kind) ? '(테스트 준비)' : '(기존 결과 다시 확인)') : ''}으로 되돌아감`,
+      diags: item.lastFailure.diags,
     });
     if (item.failures >= max) this.toReplan(t, item, `${item.id}가 ${item.failures}회 실패함`);
   }

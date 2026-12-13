@@ -33,6 +33,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { upgradeConfig } from './checks.js';
 import { emptyReqs, upgradeTask } from './reqs.js';
 
 const MAX_EVENTS = 2000;
@@ -80,6 +81,8 @@ export class Store {
       const file = path.join(this.tasksDir, f);
       try {
         const t = upgradeTask(JSON.parse(fs.readFileSync(file, 'utf8')));
+        // 예전 설정 testReport: 'node' → node 프로필 (M1b). 디스크는 다음 저장 때 바뀐다
+        if (t.config) t.config = upgradeConfig(t.config);
         this.cache.set(t.id, t);
         this.track(file);
         for (const f of appFiles(this.taskFile(t.id))) this.track(f);
@@ -693,7 +696,9 @@ export class Store {
 
   repoConfig(repo) {
     try {
-      return JSON.parse(fs.readFileSync(this.reposFile, 'utf8'))[repo] || {};
+      // 예전 저장소 설정의 testReport: 'node'는 node 프로필로 읽는다 (새 작업 화면에서 다시 승인해야 쓴다)
+      const c = JSON.parse(fs.readFileSync(this.reposFile, 'utf8'))[repo];
+      return c ? upgradeConfig(c) : {};
     } catch {
       return {};
     }

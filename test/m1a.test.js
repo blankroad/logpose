@@ -41,12 +41,20 @@ class FakeAgent {
   }
 }
 
+/**
+ * M1b: testReport: 'node'(M1a)는 node 프로필로 흡수됐다. 프로필은 화면에서 승인해야 하고 린트가 필수라,
+ * M1a 실행 보고 시험은 프로필 승인과 린트 예외(사유)를 함께 넘긴다. 이 시험들의 항목은 케이스 참조 없이 검증 명령으로
+ * 판정하는 chore로 둔다 (node --test 검증 명령은 M1a 실행 보고 판정을 그대로 받는다).
+ */
+const NODE_FIELDS = { approveProfile: true, waivers: [{ check: 'lint', reason: '시험 저장소에 린트 없음' }] };
+const nodeCfg = (c = {}) => ({ profile: 'node', testAll: 'node --test', ...c });
+
 function setup(files, script, config = {}) {
   const repo = makeRepo(files);
   const store = new Store(tmp('todo-data-'));
   const agent = new FakeAgent(script);
   const runner = new Runner({ store, agent, templatesDir, sandbox: TEST_SANDBOX });
-  const t = runner.create({ repo, request: '덧셈 함수 add를 만든다', config });
+  const t = runner.create({ repo, request: '덧셈 함수 add를 만든다', config, ...(config.profile === 'node' ? NODE_FIELDS : {}) });
   // M2: 모든 항목(과 문서)을 통과하면 작업은 사용자 수락 대기(accept_review)로 간다 (예전 done 자리).
   // M2: 에이전트·관문은 격리 공간에서 돈다. 예전 시험의 repo(작업 트리 검사 대상)는 격리 공간, origin은 원본 저장소다.
   return { repo: t.workspace.path, origin: repo, store, agent, runner, t };
@@ -332,15 +340,15 @@ test('M1a-5: 항목 시작 때 이미 실패하던 전체 테스트는 통과 �
   }
 });
 
-test('M1a-6: testReport=node 설정은 node --test 전체 테스트 명령이 있어야 만들 수 있다', () => {
+test('M1a-6 (M1b 프로필): node 프로필은 node --test 테스트 명령이 있어야 만들 수 있고, 예전 testReport: node 입력도 프로필로 받는다', () => {
   const repo = makeRepo({ 'a.txt': 'a' });
   const runner = new Runner({ store: new Store(tmp('todo-data-')), agent: new FakeAgent({}), templatesDir, sandbox: TEST_SANDBOX });
-  assert.throws(() => runner.create({ repo, request: 'x', config: { testReport: 'node', testAll: 'npm test' } }), /`node --test`로 시작해야 함/);
-  assert.throws(() => runner.create({ repo, request: 'x', config: { testReport: 'node' } }), /전체 테스트 명령이 필요함/);
+  assert.throws(() => runner.create({ repo, request: 'x', config: nodeCfg({ testAll: 'npm test' }), ...NODE_FIELDS }), /`node --test`로 시작해야 함/);
+  assert.throws(() => runner.create({ repo, request: 'x', config: { profile: 'node' }, ...NODE_FIELDS }), /테스트 명령이 필요함/);
   assert.throws(() => runner.create({ repo, request: 'x', config: { maxItemUsd: 'abc' } }), /항목당 비용 상한은 0보다 큰 숫자/);
   assert.throws(() => runner.create({ repo, request: 'x', config: { maxTaskUsd: '-1' } }), /작업당 비용 상한은 0보다 큰 숫자/);
-  const t = runner.create({ repo, request: 'x', config: { testReport: 'node', testAll: 'node --test', maxItemUsd: '0.5', maxTaskUsd: '' } });
-  assert.deepEqual([t.config.testReport, t.config.maxItemUsd, t.config.maxTaskUsd], ['node', 0.5, '']);
+  const t = runner.create({ repo, request: 'x', config: { testReport: 'node', testAll: 'node --test', maxItemUsd: '0.5', maxTaskUsd: '' }, ...NODE_FIELDS });
+  assert.deepEqual([t.config.profile, t.config.testReport, t.config.maxItemUsd, t.config.maxTaskUsd], ['node', undefined, 0.5, '']);
 });
 
 const OLD_TEST = "import { test } from 'node:test';\ntest('old', () => {});\n";
@@ -351,11 +359,11 @@ test('M1a-7·8: 실제 node --test — 테스트 도중 process.exit(0)으로 �
     { 'test/old.test.js': OLD_TEST },
     {
       intent: [intentOut()],
-      plan: [{ items: [item({ verify: 'node --test test/add.test.js' })], notes: '' }],
+      plan: [{ items: [item({ kind: 'chore', verify: 'node --test test/add.test.js' })], notes: '' }],
       implement: [impl((r) => (write(r, 'add.js', exitAdd), write(r, 'test/add.test.js', ADD_TEST)))],
-      replan: [{ reason: 'r', items: [item({ verify: 'node --test test/add.test.js' })], notes: '' }],
+      replan: [{ reason: 'r', items: [item({ kind: 'chore', verify: 'node --test test/add.test.js' })], notes: '' }],
     },
-    { testReport: 'node', testAll: 'node --test', maxFailures: 1 },
+    nodeCfg({ maxFailures: 1 }),
   );
   await toRunning(runner, t);
   assert.equal(t.phase, 'plan_review', '완료되지 않고 재계획');
@@ -377,17 +385,18 @@ test('M1a-7: 실제 node --test — 올바른 구현은 완료되고, 옵션으�
     { 'test/old.test.js': OLD_TEST },
     {
       intent: [intentOut()],
-      plan: [{ items: [item({ verify: 'node --test test/add.test.js' })], notes: '' }],
+      plan: [{ items: [item({ kind: 'chore', verify: 'node --test test/add.test.js' })], notes: '' }],
       implement: [impl((r) => (write(r, 'add.js', ADD), write(r, 'test/add.test.js', skipTest))), impl((r) => write(r, 'test/add.test.js', ADD_TEST))],
     },
-    { testReport: 'node', testAll: 'node --test' },
+    nodeCfg(),
   );
   await toRunning(runner, t);
   assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-4), null, 1));
   const gates = events(t, (e) => e.type === 'gate');
   assert.match(gates[0].detail, /새 skip 1건: test\/add\.test\.js › later/);
   assert.equal(gates[0].code, 0);
-  const re = gates.find((e) => e.stage === 'reverify' && e.status === 'ok');
+  // M1b: 재검증은 항목 재검증(검증 명령) 뒤 프로젝트 재검증(전체 테스트)
+  const re = gates.find((e) => e.stage === 'reverify' && e.status === 'ok' && e.cmd === 'node --test');
   assert.deepEqual(re.stats, { tests: 2, pass: 2, fail: 0, skip: 0, todo: 0, fileLevel: 0 });
 });
 
@@ -600,9 +609,9 @@ test('수정1차-2: 디렉터리는 테스트 파일로 인정하지 않는다 (
   assert.match(t.replan.history[0].message, /test: 일반 파일이 아님 \(디렉터리 등\)/);
 });
 
-test('수정1차-3: 시작 기준 보고를 만들지 못하면(파일 없음) 0건 기준으로 통과시키지 않는다', async () => {
+test('수정1차-3 (M1b-8): 시작 기준 보고를 만들지 못하면(파일 없음) 0건 기준으로 통과시키지 않고 막는다 (다시 시도로 다시 잼)', async () => {
   const pass = "import { test } from 'node:test';\ntest('a', () => {});\n";
-  const it = item({ testFiles: ['test/new.test.mjs'], verify: 'node --test test/new.test.mjs' });
+  const it = item({ kind: 'chore', testFiles: ['test/new.test.mjs'], verify: 'node --test test/new.test.mjs' });
   const { runner, t } = setup(
     { 'README.md': 'x\n' },
     {
@@ -611,20 +620,28 @@ test('수정1차-3: 시작 기준 보고를 만들지 못하면(파일 없음) 0
       implement: [impl((r) => write(r, 'test/new.test.mjs', pass))],
       replan: [{ reason: 'r', items: [it], notes: '' }],
     },
-    { testReport: 'node', testAll: 'node --test test/new.test.mjs', maxFailures: 1 },
+    nodeCfg({ testAll: 'node --test test/new.test.mjs', maxFailures: 1 }),
   );
   await toRunning(runner, t);
   assert.notEqual(t.items[0].stage, 'done');
   assert.match(t.items[0].baseline.error, /보고 파일이 없거나 해석할 수 없음 \(exit 1\)/);
   const [b] = events(t, (e) => e.type === 'baseline');
   assert.match(b.summary, /기준 보고 없음/);
-  assert.match(t.replan.history[0].message, /항목 시작 기준을 알 수 없어 비교할 수 없음/);
+  // M1b: 0건 기준으로 진행하지 않고 막는다 (구현 호출 없음). 다시 시도하면 다시 잰다
+  assert.equal(t.phase, 'blocked');
+  assert.equal(t.blockKind, 'baseline');
+  assert.match(t.blockReason, /시작 기준을 잴 수 없음/);
+  assert.equal(events(t, (e) => e.type === 'agent' && e.stage === 'implement').length, 0);
+  runner.act(t.id, 'resume');
+  await runner.kick(t.id);
+  assert.equal(events(t, (e) => e.type === 'baseline').length, 2);
+  assert.equal(t.blockKind, 'baseline');
 });
 
 test('수정1차-4: 실제 node --test — 같은 이름 케이스의 skip이 늘면 완료되지 않는다', async () => {
   const dup = (second) =>
     `import { test } from 'node:test';\ntest('duplicate', { skip: true }, () => {});\ntest('duplicate', { skip: ${second} }, () => {});\ntest('pass', () => {});\n`;
-  const it = item({ kind: 'fix', testFiles: ['test/dup.test.js'], verify: 'node --test test/dup.test.js' });
+  const it = item({ kind: 'chore', testFiles: ['test/dup.test.js'], verify: 'node --test test/dup.test.js' });
   const { runner, t } = setup(
     { 'test/dup.test.js': dup(false) },
     {
@@ -633,7 +650,7 @@ test('수정1차-4: 실제 node --test — 같은 이름 케이스의 skip이 �
       implement: [impl((r) => write(r, 'test/dup.test.js', dup(true)))],
       replan: [{ reason: 'r', items: [it], notes: '' }],
     },
-    { testReport: 'node', testAll: 'node --test', maxFailures: 1 },
+    nodeCfg({ maxFailures: 1 }),
   );
   await toRunning(runner, t);
   assert.equal(t.phase, 'plan_review');
@@ -681,11 +698,11 @@ test('수정1차-6: 앱 데이터 폴더가 대상 저장소 안이어도 junit 
   const store = new Store(path.join(repo, 'data'));
   const agent = new FakeAgent({
     intent: [intentOut()],
-    plan: [{ items: [item({ verify: 'node --test test/add.test.js' })], notes: '' }],
+    plan: [{ items: [item({ kind: 'chore', verify: 'node --test test/add.test.js' })], notes: '' }],
     implement: [impl((r) => (write(r, 'add.js', ADD), write(r, 'test/add.test.js', ADD_TEST)))],
   });
   const runner = new Runner({ store, agent, templatesDir, sandbox: TEST_SANDBOX });
-  const t = runner.create({ repo, request: 'x', config: { testReport: 'node', testAll: 'node --test' } });
+  const t = runner.create({ repo, request: 'x', config: nodeCfg(), ...NODE_FIELDS });
   await toRunning(runner, t);
   assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-4), null, 1));
   const reps = events(t, (e) => e.report).map((e) => e.report);
@@ -793,11 +810,11 @@ test('수정2차-4: 저장소 밖 보고 위치에 저장소 안 파일로 가�
   const store = new Store(path.join(repo, 'data'));
   const agent = new FakeAgent({
     intent: [intentOut()],
-    plan: [{ items: [item({ verify: 'node --test test/add.test.js' })], notes: '' }],
+    plan: [{ items: [item({ kind: 'chore', verify: 'node --test test/add.test.js' })], notes: '' }],
     implement: [impl((r) => (write(r, 'add.js', ADD), write(r, 'test/add.test.js', ADD_TEST)))],
   });
   const runner = new Runner({ store, agent, templatesDir, sandbox: TEST_SANDBOX });
-  const t = runner.create({ repo, request: 'x', config: { testReport: 'node', testAll: 'node --test' } });
+  const t = runner.create({ repo, request: 'x', config: nodeCfg(), ...NODE_FIELDS });
   // 1차의 예측 가능한 위치(os.tmpdir()/logpose-reports/<작업>/NNNN-T1-<단계>.junit.xml)에 링크를 깔아 둔다
   const trap = path.join(os.tmpdir(), 'logpose-reports', t.id);
   fs.mkdirSync(trap, { recursive: true });
@@ -841,17 +858,18 @@ const EXISTING = "import { test } from 'node:test';\ntest('existing', () => {});
 test('수정3차: ./로 시작하는 testFiles도 저장소 상대 경로로 맞춰 기존 테스트 재사용·새 테스트 작성을 인정한다 (기본·node 판정)', async () => {
   for (const mode of ['', 'node']) {
     // 기존 테스트 재사용 (Sol 재현)
-    const reuse = item({ kind: 'fix', testFiles: ['./test/existing.test.mjs'], verify: 'node --test ./test/existing.test.mjs' });
+    // node 프로필(M1b)의 fix·feature는 케이스 참조로 판정하므로, 경로 표기 확인은 검증 명령으로 판정하는 chore로 한다
+    const reuse = item({ kind: mode ? 'chore' : 'fix', testFiles: ['./test/existing.test.mjs'], verify: 'node --test ./test/existing.test.mjs' });
     const a = setup(
       { 'test/existing.test.mjs': EXISTING },
       { intent: [intentOut()], plan: [{ items: [reuse], notes: '' }], implement: [impl(() => {})] },
-      { testReport: mode, testAll: 'node --test', maxFailures: 1 },
+      { profile: mode, testAll: 'node --test', maxFailures: 1 },
     );
     await toRunning(a.runner, a.t);
     assert.equal(a.t.phase, 'accept_review', `${mode || '기본'} 재사용: ${JSON.stringify(a.t.items[0].history, null, 1)}`);
     assert.deepEqual(a.t.items[0].testEvidence, [{ file: 'test/existing.test.mjs', how: '기존 테스트 재사용 (항목 시작 때 있던 파일)' }]);
     // 이 항목에서 새로 만드는 테스트 (./ 표기로 허용된 파일을 고쳐도 테스트 변조가 아님)
-    const fresh = item({ testFiles: ['./test/add.test.mjs'], verify: 'node --test ./test/add.test.mjs' });
+    const fresh = item({ kind: mode ? 'chore' : 'feature', testFiles: ['./test/add.test.mjs'], verify: 'node --test ./test/add.test.mjs' });
     const b = setup(
       { 'test/existing.test.mjs': EXISTING },
       {
@@ -859,7 +877,7 @@ test('수정3차: ./로 시작하는 testFiles도 저장소 상대 경로로 맞
         plan: [{ items: [fresh], notes: '' }],
         implement: [impl((r) => (write(r, 'add.js', ADD), write(r, 'test/add.test.mjs', ADD_TEST)))],
       },
-      { testReport: mode, testAll: 'node --test', maxFailures: 1 },
+      { profile: mode, testAll: 'node --test', maxFailures: 1 },
     );
     await toRunning(b.runner, b.t);
     assert.equal(b.t.phase, 'accept_review', `${mode || '기본'} 새 테스트: ${JSON.stringify(b.t.events.slice(-3), null, 1)}`);

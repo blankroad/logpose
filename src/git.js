@@ -157,6 +157,113 @@ export function overlay(root, base, layers) {
   }
 }
 
+/**
+ * base tree에서 paths(Set)의 항목만 src tree의 상태로 바꾼 tree (src에 없으면 지움). 임시 index로 만든다 (사용자·격리 공간 index 불변).
+ */
+export function pickPaths(root, base, src, paths) {
+  const list = rawChanges(root, base, src).filter((c) => paths.has(c.path));
+  if (!list.length) return base;
+  const idx = path.join(os.tmpdir(), `todo-harness-idx-${crypto.randomUUID()}`);
+  const env = { GIT_INDEX_FILE: idx };
+  try {
+    git(root, ['read-tree', base], { env });
+    const zero = '0'.repeat(base.length);
+    const input = list.map((c) => (c.sha ? `${c.mode} ${c.sha}\t${c.path}` : `0 ${zero}\t${c.path}`)).join('\0') + '\0';
+    git(root, ['update-index', '-z', '--index-info'], { env, input });
+    return git(root, ['write-tree'], { env }).stdout.trim();
+  } finally {
+    fs.rmSync(idx, { force: true });
+  }
+}
+
+/**
+ * 작업 트리를 from tree(지금 작업 트리의 스냅샷) 상태에서 to tree 상태로 바꾼다. 임시 index로 `read-tree -u --reset`을 하므로
+ * 파일↔디렉터리 교체를 git이 순서대로 처리하고, 저장소(격리 공간)의 index는 그대로 둔다. 무시 파일은 건드리지 않는다.
+ */
+export function checkoutTree(root, from, to) {
+  if (from === to) return;
+  const idx = path.join(os.tmpdir(), `todo-harness-idx-${crypto.randomUUID()}`);
+  const env = { GIT_INDEX_FILE: idx };
+  try {
+    git(root, ['read-tree', from], { env });
+    git(root, ['read-tree', '-u', '--reset', to], { env });
+  } finally {
+    fs.rmSync(idx, { force: true });
+  }
+}
+
+/**
+ * 작업 트리를 to tree로 바꿀 때 지워지거나 덮일 무시된(.gitignore 등) 로컬 파일·디렉터리: to에서 그 경로나 상위 경로가 파일인 것.
+ * (checkoutTree는 무시 파일을 따로 지우지 않지만, 파일↔디렉터리 전환이 그 자리를 요구하면 함께 지운다.) 저장소 상대 경로 목록.
+ */
+export function ignoredConflicts(root, to) {
+  const blobs = new Set(git(root, ['ls-tree', '-r', '-z', '--name-only', to]).stdout.split('\0').filter(Boolean));
+  if (!blobs.size) return [];
+  // to에서 디렉터리여야 하는 경로 (파일들의 상위 경로)
+  const dirs = new Set();
+  for (const b of blobs) {
+    const parts = b.split('/');
+    for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'));
+  }
+  // 그 경로나 상위 경로가 to에서 파일이다 (디렉터리 → 파일 전환)
+  const hit = (p) => {
+    const parts = p.split('/');
+    for (let i = 1; i <= parts.length; i++) if (blobs.has(parts.slice(0, i).join('/'))) return true;
+    return false;
+  };
+  const ignored = (args) => git(root, ['ls-files', '-z', '-o', '-i', '--exclude-standard', ...args]).stdout.split('\0').filter(Boolean);
+  const out = [];
+  for (const e of ignored(['--directory'])) {
+    const p = e.replace(/\/$/, '');
+    const isDir = e.endsWith('/');
+    if (hit(p)) out.push(p);
+    else if (!isDir && dirs.has(p)) out.push(p); // 무시된 일반 파일 자리에 to의 디렉터리가 들어온다 (파일 → 디렉터리 전환)
+    else if (isDir && dirs.has(p)) {
+      // 무시된 디렉터리 안에 to의 파일이 들어온다: 안의 무시 파일을 하나씩 본다 (양방향)
+      for (const f of ignored(['--', `${p}/`])) if (hit(f) || dirs.has(f)) out.push(f);
+    }
+  }
+  return [...new Set(out)].sort();
+}
+
+/** 무시된 로컬 경로를 저장소 git 디렉터리 안 임시 폴더로 옮겨 보존한다 (같은 파일시스템이라 rename). { dir, paths } | null */
+export function stashPaths(root, paths) {
+  if (!paths.length) return null;
+  const gitDir = path.resolve(root, git(root, ['rev-parse', '--git-dir']).stdout.trim());
+  const dir = path.join(gitDir, `logpose-keep-${crypto.randomUUID()}`);
+  const moved = [];
+  try {
+    for (const p of paths) {
+      const dst = path.join(dir, p);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.renameSync(path.join(root, p), dst);
+      moved.push(p);
+    }
+  } catch (e) {
+    unstashPaths(root, { dir, paths: moved });
+    throw e;
+  }
+  return { dir, paths: moved };
+}
+
+/** stashPaths로 보존한 경로를 제자리로 되돌린다. 되돌리지 못하면 보존 위치를 알리는 오류 (보존 폴더는 남김) */
+export function unstashPaths(root, kept) {
+  if (!kept) return;
+  const left = [];
+  for (const p of kept.paths) {
+    const dst = path.join(root, p);
+    try {
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.rmSync(dst, { recursive: true, force: true }); // 재확인 실행이 같은 자리에 만든 것보다 원래 로컬 파일이 우선
+      fs.renameSync(path.join(kept.dir, p), dst);
+    } catch (e) {
+      left.push(`${p} (${e.code || e.message})`);
+    }
+  }
+  if (left.length) throw new Error(`무시된 로컬 파일을 제자리로 되돌리지 못함 — ${kept.dir}에 보존: ${left.join(', ')}`);
+  fs.rmSync(kept.dir, { recursive: true, force: true });
+}
+
 /** 파일 하나를 tree의 상태로 되돌린다. tree에 없던 파일이면 지운다. 사용자의 index는 건드리지 않는다. */
 export function restoreFile(root, tree, file) {
   const exists = hasFile(root, tree, file);

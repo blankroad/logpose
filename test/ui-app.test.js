@@ -120,7 +120,7 @@ function boot() {
       },
     };
   };
-  return { el, calls, alerts, fire, respond, pending, select, panelTarget, docHandlers };
+  return { el, calls, alerts, fire, respond, pending, select, panelTarget, docHandlers, ctx };
 }
 
 const posts = (calls) => calls.filter((c) => c.method === 'POST');
@@ -492,4 +492,127 @@ test('수정3-1: 가져오기는 끝났지만 함께 요청한 정리가 실패�
   await open(ui, t);
   const h = ui.el('#d-handoff').innerHTML;
   assert.match(h, /data-import-cleanup-failed="1"[^>]*>가져오기는 끝남 — 함께 요청한 정리 실패: EBUSY/);
+});
+
+// ───────────── M1b ─────────────
+
+/** 브라우저 FormData처럼 get만 흉내 낸다 (체크된 체크박스 = 'on', 없으면 null) */
+const form = (o) => ({ get: (k) => (k in o ? o[k] : null) });
+
+test('M1b-1: 새 작업 화면은 프로필·테스트 실행 경로·타입 검사를 설정으로, 프로필 승인과 빠진 검사의 사유를 승인 기록으로 보낸다', () => {
+  const ui = boot();
+  const body = ui.ctx.newTaskBody(
+    form({ repo: '/r', title: '', request: 'x', profile: 'node', testAll: 'node --test', testDir: 'test/', lint: '', waiveLint: ' 린트 도입 전 ', typecheck: '', approveProfile: 'on', maxFailures: '3' }),
+  );
+  assert.equal(body.config.profile, 'node');
+  assert.equal(body.config.testDir, 'test/');
+  assert.equal(body.config.typecheckOn, false);
+  assert.equal('testReport' in body.config, false, '예전 판정 방식 칸은 없음');
+  assert.equal(body.approveProfile, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(body.waivers)), [{ check: 'lint', reason: '린트 도입 전' }]);
+  // 승인 체크를 안 하면 false를 보낸다 (서버가 거절)
+  assert.equal(ui.ctx.newTaskBody(form({ profile: 'node', testAll: 'node --test' })).approveProfile, false);
+  // 프로필 없음은 승인·예외를 보내지 않는다
+  const plain = ui.ctx.newTaskBody(form({ profile: '', testAll: 'npm test', typecheckOn: 'on' }));
+  assert.equal(plain.approveProfile, undefined);
+  assert.equal(plain.config.typecheckOn, true);
+});
+
+test('M1b-6: 기존 실패로 막히면 다시 측정과, 사유를 적은 예외 승인(prefail-waive)을 보낸다', async () => {
+  const ui = boot();
+  const t = mkTask('P', 1, {
+    phase: 'blocked',
+    blockedFrom: 'running',
+    blockKind: 'prefail',
+    blockItem: 'T1',
+    blockReason: '막힘: T1 시작 때 이미 실패하던 케이스 1건 (기존 실패, 기본 차단):\n- test/other.test.js › other · 단언 실패 · test/other.test.js:4',
+  });
+  t.reqs.draft = null;
+  t.reqs.approved = approvedP;
+  await open(ui, t);
+  const h = ui.el('#d-alert').innerHTML;
+  assert.match(h, /기존 실패 — 항목 시작 때 이미 실패하던 케이스/);
+  assert.match(h, /test\/other\.test\.js:4/);
+  assert.match(h, /data-act="resume">다시 측정/);
+  assert.match(h, /data-act="prefail-waive"/);
+  ui.el('#pf-reason').value = '다른 팀 소관';
+  const holder = { dataset: { task: 'P' } };
+  const btn = { dataset: { act: 'prefail-waive' }, closest: (s) => (s === '[data-task]' ? holder : null) };
+  for (const fn of ui.docHandlers.click) fn({ target: { closest: (s) => (s === '[data-act]' ? btn : null) } });
+  await flush();
+  const p = posts(ui.calls).at(-1);
+  assert.equal(p.url, '/api/tasks/P/prefail-waive');
+  assert.deepEqual(p.body, { text: '다른 팀 소관' });
+});
+
+test('M1b-9: 케이스 단위 판정이 적용된 작업의 수락 화면은 검증 제한을 보이지 않고 판정 근거를 유형별로 센다', async () => {
+  const ui = boot();
+  const base = { phase: 'accept_review', workspace: { path: '/w', startTree: 'a' }, checkpoints: [], partials: [], imports: [] };
+  await open(ui, mkTask('Q', 1, { ...base, verifyLimit: null, evidence: { 'fail-to-pass': 2, 'same-before-after': 1, 'check-command': 0, 'existing-result': 1, 'no-case': 0, limits: 0 } }));
+  const panel = ui.el('#d-review').innerHTML;
+  assert.doesNotMatch(panel, /검증 제한/);
+  assert.match(panel, /판정 근거:<\/b> 실패 재현 → 통과 2 · 변경 전후 같은 케이스 통과 1 · 기존 검사 결과 연결 1/);
+  // 예외를 승인했으면 그 내용을 검증 제한으로 보인다
+  const ui2 = boot();
+  await open(ui2, mkTask('R', 1, { ...base, verifyLimit: '린트 없음 — 사유: 린트 도입 전 저장소', evidence: { 'fail-to-pass': 1, limits: 1 } }));
+  assert.match(ui2.el('#d-review').innerHTML, /검증 제한:<\/b> 린트 없음 — 사유: 린트 도입 전 저장소/);
+});
+
+test('M1b-7: 진행표는 실패 재현 단계와, 실패의 케이스 분류·위치·규칙·해결법을 보인다', async () => {
+  const ui = boot();
+  const item = {
+    id: 'T1',
+    title: 'slugify',
+    kind: 'feature',
+    reqs: ['REQ-1'],
+    stage: 'implement',
+    marks: { red: 'ok' },
+    fails: { lint: 1 },
+    failures: 1,
+    lastFailure: {
+      stage: 'lint',
+      message: '린트 실패 2회',
+      cases: [{ file: 'test/s.test.js', name: 'slugify > lower', status: 'fail', why: 'AssertionError', diag: { file: 'test/s.test.js', line: 7, col: 3, rule: 'ERR_ASSERTION', message: '', hint: "expected: 'a-b' · actual: 'A-b'", hintKind: 'values' } }],
+      diags: [{ file: 'slugify.js', line: 2, col: 3, rule: 'no-var', message: 'Unexpected var', hint: 'var 대신 const를 쓴다' }],
+    },
+  };
+  const t = mkTask('M', 1, { phase: 'running', items: [item], plan: { version: 1, history: [] } });
+  t.reqs.draft = null;
+  await open(ui, t);
+  const m = ui.el('#d-matrix').innerHTML;
+  assert.match(m, /<th>실패 재현<\/th><th>구현<\/th>/);
+  assert.match(m, /test\/s\.test\.js › slugify &gt; lower — <b>단언 실패<\/b>/);
+  assert.match(m, /test\/s\.test\.js:7:3 · ERR_ASSERTION — 기대·실제: expected: &#39;a-b&#39; · actual: &#39;A-b&#39;/);
+  assert.match(m, /slugify\.js:2:3 · no-var · Unexpected var — 해결법: var 대신 const를 쓴다/);
+});
+
+test('M1b 수정1-7: 계획·재계획 승인 표는 케이스 판정 항목의 지정 케이스(파일 › 전체 이름)와 테스트 준비가 쓸 수 있는 승인 경로를 보인다', async () => {
+  const feature = {
+    id: 'T1',
+    kind: 'feature',
+    title: '기능',
+    reqs: ['REQ-1'],
+    acceptance: 'a',
+    verify: '',
+    testFiles: [],
+    tests: [],
+    testCases: [{ file: 'test/feature.test.mjs', name: 'feature > gets result' }],
+    allowProtected: [],
+  };
+  for (const kind of ['plan', 'replan']) {
+    const ui = boot();
+    const t = mkTask('K', 1, {
+      phase: 'plan_review',
+      config: { maxFailures: 3, profile: 'node' },
+      pendingPlan: { id: 'plan-1', kind, items: [feature], errors: [], notes: '', reason: 'r', trigger: kind === 'replan' ? { reason: 'x' } : null },
+    });
+    t.reqs.draft = null;
+    t.reqs.approved = [{ version: 1, at: '2026-12-13T00:00:00.000Z', items: [{ id: 'REQ-1', text: 'K 요구' }], diff: [], revisions: [] }];
+    await open(ui, t);
+    const h = ui.el('#d-review').innerHTML;
+    assert.match(h, /<th>검증 대상<\/th>/, kind);
+    assert.match(h, /<code>test\/feature\.test\.mjs › feature &gt; gets result<\/code>/, `${kind}: 지정 케이스`);
+    assert.match(h, /케이스 판정 — 앱이 실행 인수를 만듦/);
+    assert.match(h, /테스트 준비가 쓸 수 있는 파일[\s\S]*<code>test\/feature\.test\.mjs<\/code>/, `${kind}: 준비 단계 승인 경로`);
+  }
 });

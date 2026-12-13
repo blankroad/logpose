@@ -21,6 +21,7 @@ const PHASE = {
 };
 const ENDED = ['done', 'aborted', 'rejected'];
 const STAGES = [
+  ['red', '실패 재현'],
   ['implement', '구현'],
   ['verify', '검증'],
   ['lint', '린트'],
@@ -28,7 +29,9 @@ const STAGES = [
 ];
 const KIND_KO = { add: '추가', remove: '삭제', edit: '문장 변경', same: '그대로' };
 const approvedReqs = (t) => t.reqs?.approved?.at(-1)?.items || [];
-const STAGE_KO = { intent: '의도', 'intent-revise': '요구 수정안', plan: '계획', replan: '재계획', implement: '구현', verify: '검증', lint: '린트', 'lint-fix': '린트 수정', reverify: '재검증', docs: '문서', baseline: '시작 기준' };
+const STAGE_KO = { intent: '의도', 'intent-revise': '요구 수정안', plan: '계획', replan: '재계획', implement: '구현', verify: '검증', lint: '린트', 'lint-fix': '린트 수정', reverify: '재검증', docs: '문서', baseline: '시작 기준', red: '실패 재현', prepare: '테스트 준비' };
+const CASE_KO = { missing: '파일 없음', error: '실행 오류', none: '대상 0건', fail: '단언 실패', pass: '통과' };
+const EVIDENCE_KO = { 'fail-to-pass': '실패 재현 → 통과', 'same-before-after': '변경 전후 같은 케이스 통과', 'check-command': '검사 명령', 'existing-result': '기존 검사 결과 연결', 'no-case': '케이스 확인 없음 (검증 제한)' };
 
 let selected = null; // 목록에서 고른 작업 id
 let task = null; // 지금 화면에 그린 작업 (selected의 상세가 도착하기 전에는 null)
@@ -102,16 +105,43 @@ $('#btn-new').addEventListener('click', async () => {
 $('#form-new [name=repo]').addEventListener('change', async (e) => {
   const cfg = await api('GET', `/api/repo-config?repo=${encodeURIComponent(e.target.value.trim())}`).catch(() => ({}));
   const f = $('#form-new');
-  for (const [k, v] of Object.entries(cfg)) if (f[k] && !f[k].value && v) f[k].value = v;
+  for (const [k, v] of Object.entries(cfg)) {
+    if (!f[k] || !v) continue;
+    if (f[k].type === 'checkbox') f[k].checked = Boolean(v);
+    else if (!f[k].value) f[k].value = v;
+  }
+  showProfile();
 });
+/** node 프로필 전용 칸은 프로필을 고를 때만 보인다 */
+function showProfile() {
+  const node = $('#form-new [name=profile]')?.value === 'node';
+  for (const el of document.querySelectorAll?.('#form-new [data-profile]') || []) el.hidden = !node;
+}
+$('#form-new [name=profile]')?.addEventListener('change', showProfile);
+showProfile();
+/** 새 작업 폼 → 만들기 요청 본문. 프로필 승인과 빠진 검사의 사유(예외)는 설정이 아니라 승인 기록으로 간다. */
+function newTaskBody(f) {
+  const config = {};
+  for (const k of ['profile', 'testAll', 'testDir', 'lint', 'lintFix', 'typecheck', 'maxFailures', 'maxItemUsd', 'maxTaskUsd', 'docTemplate', 'docOutput', 'model', 'effort']) config[k] = f.get(k) ?? '';
+  config.typecheckOn = f.get('typecheckOn') === 'on';
+  const body = { repo: f.get('repo'), title: f.get('title'), request: f.get('request'), config };
+  if (config.profile === 'node') {
+    body.approveProfile = f.get('approveProfile') === 'on';
+    body.waivers = [
+      ['lint', f.get('waiveLint')],
+      ['typecheck', f.get('waiveTypecheck')],
+    ]
+      .filter(([, r]) => String(r || '').trim())
+      .map(([check, reason]) => ({ check, reason: String(reason).trim() }));
+  }
+  return body;
+}
 $('#form-new').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = new FormData(e.target);
-  const config = {};
-  for (const k of ['testAll', 'lint', 'lintFix', 'maxFailures', 'testReport', 'maxItemUsd', 'maxTaskUsd', 'docTemplate', 'docOutput', 'model', 'effort']) config[k] = f.get(k);
   $('#new-error').hidden = true;
   try {
-    const t = await api('POST', '/api/tasks', { repo: f.get('repo'), title: f.get('title'), request: f.get('request'), config });
+    const t = await api('POST', '/api/tasks', newTaskBody(f));
     e.target.reset();
     selectTask(t.id);
     show('task');
@@ -164,7 +194,7 @@ function renderHead(t) {
   $('#d-head').innerHTML = `<div class="head" data-task="${esc(t.id)}">
       <div>
         <h1>${esc(t.title)}</h1>
-        <div class="meta">${badge(t.phase, t.paused)} · ${esc(t.repo)} · 항목 ${p.itemsDone}/${p.items} · 단계 ${p.stagesDone}/${p.stages} · 요구 v${t.reqs?.approved?.at(-1)?.version || 0} · 계획 v${t.plan.version} · 비용 ${usd(t.costUsd)} · ${esc(budgetLine(t.config))} · 판정 ${t.config?.testReport === 'node' ? 'node --test 실행 보고' : '종료 코드'}</div>
+        <div class="meta">${badge(t.phase, t.paused)} · ${esc(t.repo)} · 항목 ${p.itemsDone}/${p.items} · 단계 ${p.stagesDone}/${p.stages} · 요구 v${t.reqs?.approved?.at(-1)?.version || 0} · 계획 v${t.plan.version} · 비용 ${usd(t.costUsd)} · ${esc(budgetLine(t.config))} · 판정 ${t.config?.profile === 'node' ? 'node 프로필 (케이스 단위)' : '종료 코드'}</div>
         ${cur}
         ${t.reqChange ? '<div class="now muted">요구 변경 대기 — 진행 중인 단계가 끝나면 요구 확인 화면이 열립니다</div>' : ''}
       </div>
@@ -219,9 +249,11 @@ function blockedPanel(t) {
       tamper: '쓰기 거부 위반 — 원본 저장소나 앱 상태가 바뀜 (확인 뒤 다시 시도)',
       procs: '자식 프로세스 종료를 확인하지 못함 — 기록·잠금 유지 (확인 뒤 다시 시도)',
       sandbox: '실행 경계(쓰기 차단)를 쓸 수 없음 — 보호되지 않은 실행을 하지 않음',
+      prefail: '기존 실패 — 항목 시작 때 이미 실패하던 케이스가 있음 (기본 차단)',
+      baseline: '시작 기준을 잴 수 없음 — 비교 기준 없이 진행하지 않음',
     }[kind] || '막힘';
   const fromRun = ['running', 'plan_review', 'replanning'].includes(t.blockedFrom);
-  const btns = [`<button class="primary" data-act="resume">${kind === 'agent' ? '그대로 재시도' : '다시 시도'}</button>`];
+  const btns = [`<button class="primary" data-act="resume">${kind === 'agent' ? '그대로 재시도' : ['prefail', 'baseline'].includes(kind) ? '다시 측정' : '다시 시도'}</button>`];
   if (fromRun && !t.reqChange) btns.push('<button data-act="req-change">요구 변경</button>');
   if (t.blockedFrom === 'running' && kind !== 'error') btns.push('<button data-act="block-replan">재계획 요청</button>');
   if (['intent_review', 'intent_revise'].includes(t.blockedFrom) && t.reqs?.draft?.resume) btns.push('<button data-act="req-change-cancel">요구 변경 취소 — 하던 단계로</button>');
@@ -233,7 +265,32 @@ function blockedPanel(t) {
          <label>작업당 상한 (USD)<input id="bg-task" type="number" min="0" step="0.01" value="${val(c.maxTaskUsd)}" placeholder="상한 없음"></label>
          <button data-act="budget">상한 저장</button></div><p class="muted">지금 ${esc(budgetLine(c))} · 작업 누적 ${usd(t.costUsd)}. 상한을 저장한 뒤 "다시 시도"를 누릅니다.</p>`
       : '';
-  return `<div class="panel bad" data-task="${esc(t.id)}" data-rev="${esc(t.reqs?.draft?.rev ?? '')}" data-kind="${esc(kind)}"><h3>${esc(title)}</h3><div class="error">${esc(t.blockReason)}</div>${budget}<div class="btns">${btns.join(' ')}</div></div>`;
+  // M1b-6: 기존 실패는 사유를 적어 예외로 승인할 수 있다 (검증 제한으로 기록·표시)
+  const waive =
+    kind === 'prefail'
+      ? `<label>예외 승인 사유 <span class="muted">(필수 — 수락 화면과 승인 기록에 남음)</span><textarea id="pf-reason" rows="2"></textarea></label>
+         <div class="btns"><button data-act="prefail-waive">사유와 함께 예외 승인 — 이 실패를 허용하고 진행</button></div>`
+      : '';
+  return `<div class="panel bad" data-task="${esc(t.id)}" data-rev="${esc(t.reqs?.draft?.rev ?? '')}" data-kind="${esc(kind)}"><h3>${esc(title)}</h3><div class="error">${esc(t.blockReason)}</div>${budget}${waive}<div class="btns">${btns.join(' ')}</div></div>`;
+}
+
+/**
+ * 계획 승인 표의 한 줄. 케이스 판정 항목(testCases)은 검증 명령 대신 지정 케이스(파일 › 전체 이름)를 보이고,
+ * 테스트 준비 호출이 쓸 수 있는 승인 경로(testFiles·케이스 파일·tests)를 함께 보인다 (M1b 수정 1차).
+ */
+function planRow(i) {
+  const none = '<span class="muted">없음</span>';
+  const cases = i.testCases || [];
+  const target = cases.length
+    ? `<div class="muted">케이스 판정 — 앱이 실행 인수를 만듦</div>${cases.map((c) => code(`${c.file} › ${c.name}`)).join('<br>')}`
+    : i.verify
+      ? code(i.verify)
+      : none;
+  const prep = [...new Set([...(i.testFiles || []), ...cases.map((c) => c.file), ...(i.tests || [])])];
+  const edit = cases.length
+    ? `<div class="muted">테스트 준비가 쓸 수 있는 파일</div>${prep.map(code).join(' ')}`
+    : (i.tests || []).map(code).join(' ') || none;
+  return `<tr><td>${esc(i.id)}</td><td>${esc(i.kind || '—')}</td><td>${esc(i.title)}</td><td>${esc(i.reqs.join(', '))}</td><td>${esc(i.acceptance)}</td><td>${target}</td><td>${(i.testFiles || []).map(code).join(' ') || none}</td><td>${edit}</td></tr>`;
 }
 
 function reqTable(t, items) {
@@ -328,13 +385,8 @@ function renderReview(t) {
       ${trig}${errs}
       ${protectedBlock(p.items)}
       ${frozen.length ? `<p class="muted">완료되어 유지되는 항목: ${esc(frozen.map((i) => i.id).join(', '))}</p>` : ''}
-      <table><tr><th>ID</th><th>유형</th><th>항목</th><th>요구사항</th><th>완료 조건</th><th>검증 명령</th><th>테스트 파일 (저장소에 남음)</th><th>고칠 수 있는 테스트</th></tr>
-      ${p.items
-        .map(
-          (i) =>
-            `<tr><td>${esc(i.id)}</td><td>${esc(i.kind || '—')}</td><td>${esc(i.title)}</td><td>${esc(i.reqs.join(', '))}</td><td>${esc(i.acceptance)}</td><td>${code(i.verify)}</td><td>${(i.testFiles || []).map(code).join(' ') || '<span class="muted">없음</span>'}</td><td>${i.tests.map(code).join(' ') || '<span class="muted">없음</span>'}</td></tr>`,
-        )
-        .join('')}</table>
+      <table><tr><th>ID</th><th>유형</th><th>항목</th><th>요구사항</th><th>완료 조건</th><th>검증 대상</th><th>테스트 파일 (저장소에 남음)</th><th>고칠 수 있는 테스트</th></tr>
+      ${p.items.map(planRow).join('')}</table>
       <h2>요구사항 연결</h2>${reqTable(t, [...frozen, ...p.items])}
       ${p.notes ? `<h2>참고</h2><p>${esc(p.notes)}</p>` : ''}
       <label>수정 요청 내용<textarea id="rv-text" rows="3"></textarea></label>
@@ -345,11 +397,17 @@ function renderReview(t) {
       </div></div>`;
     $('#rv-text').value = stash.get(t);
   } else if (t.phase === 'accept_review') {
-    // M1b 전: 자동 검사 통과 뒤에도 사용자가 수락해야 끝난다. 검증 제한을 함께 보인다.
+    // 자동 검사 통과 뒤에도 사용자가 수락해야 끝난다. 판정 근거(유형별)와, 있으면 검증 제한을 함께 보인다.
     const cps = t.checkpoints || [];
+    const ev = t.evidence || {};
+    const tally = Object.keys(EVIDENCE_KO)
+      .filter((k) => ev[k])
+      .map((k) => `${EVIDENCE_KO[k]} ${ev[k]}`)
+      .join(' · ');
     $('#d-review').innerHTML = `<div class="panel attn" data-task="${esc(t.id)}" data-panel="accept" data-rev="">
       <h3>사용자 수락 대기 — 모든 항목이 자동 검사를 통과함</h3>
-      <div class="warnbox" data-limit="1"><b>검증 제한:</b> ${esc(t.verifyLimit || '케이스 단위 실패→통과 확인은 아직 없음(검증 제한)')}</div>
+      ${tally ? `<p data-evidence="1"><b>판정 근거:</b> ${esc(tally)}</p>` : ''}
+      ${t.verifyLimit ? `<div class="warnbox" data-limit="1"><b>검증 제한:</b> ${esc(t.verifyLimit)}</div>` : ''}
       <p data-import-state="1">검증본 ${cps.length}개 · 가져오기 ${(t.imports || []).length}회. ${importState(t)}</p>
       <label>수락·반려 메모 <span class="muted">(반려는 사유 필수)</span><textarea id="rv-text" rows="2"></textarea></label>
       <div class="btns"><button class="primary" data-review="accept">수락 — 작업 완료</button> <button data-review="reject">반려</button></div></div>`;
@@ -507,7 +565,9 @@ document.addEventListener('click', (e) => {
       ? { rev: Number(holder.dataset.rev) }
       : a === 'budget'
         ? { maxItemUsd: $('#bg-item')?.value ?? '', maxTaskUsd: $('#bg-task')?.value ?? '' }
-        : a === 'import'
+        : a === 'prefail-waive'
+          ? { text: $('#pf-reason')?.value ?? '' }
+          : a === 'import'
           ? { checkpoint: $('#imp-cp')?.value || 'last', mode: $('#imp-mode')?.value || 'patch', cleanup: Boolean($('#imp-clean')?.checked) }
           : undefined;
   act(holder.dataset.task, a, body);
@@ -544,7 +604,12 @@ function renderMatrix(t) {
             ? `<span class="error">${esc(i.lastFailure.message.split('\n')[0])}</span>`
             : esc(i.lastSummary || '');
         const tf = i.stage === 'done' && i.testEvidence?.length ? `<div class="muted">테스트: ${i.testEvidence.map((e) => `${esc(e.file)} (${esc(e.how)})`).join(', ')}</div>` : '';
-        return `<tr data-item="${esc(i.id)}" class="${itemFilter === i.id ? 'sel' : ''}"><td><b>${esc(i.id)}</b> ${esc(i.title)}${i.kind ? ` <span class="muted">${esc(i.kind)}</span>` : ''}</td><td>${esc(i.reqs.join(', '))}</td>${STAGES.map(([s]) => cell(t, i, s)).join('')}<td class="c ${i.failures ? 'fail' : 'pend'}">${i.failures}/${t.config.maxFailures}</td><td class="c">${i.calls || 0}</td><td class="c">${usd(i.costUsd)}</td><td>${last}${tf}</td></tr>`;
+        const ev = i.evidence ? `<div class="muted" data-evidence="${esc(i.evidence.type)}">근거: ${esc(EVIDENCE_KO[i.evidence.type] || i.evidence.type)}${(() => {
+          const cs = i.evidence.green?.length ? i.evidence.green : i.evidence.cases || [];
+          return cs.length ? ` — ${esc(cs.map((c) => c.id).join(', '))}` : i.evidence.cmd ? ` — ${esc(i.evidence.cmd)}` : '';
+        })()}</div>` : '';
+        const diags = i.stage !== 'done' && !blocked ? diagList(i.lastFailure) : '';
+        return `<tr data-item="${esc(i.id)}" class="${itemFilter === i.id ? 'sel' : ''}"><td><b>${esc(i.id)}</b> ${esc(i.title)}${i.kind ? ` <span class="muted">${esc(i.kind)}</span>` : ''}</td><td>${esc(i.reqs.join(', '))}</td>${STAGES.map(([s]) => cell(t, i, s)).join('')}<td class="c ${i.failures ? 'fail' : 'pend'}">${i.failures}/${t.config.maxFailures}</td><td class="c">${i.calls || 0}</td><td class="c">${usd(i.costUsd)}</td><td>${last}${diags}${tf}${ev}</td></tr>`;
       })
       .join('')}</table>
     <p class="muted">✓ 통과 · ● 에이전트 작업 중 · ○ 다음 차례 · ✗ 실패 (위첨자 = 그 단계 누적 실패) · 호출·비용 = 그 항목의 에이전트 호출 수와 누적 비용 · 행을 누르면 그 항목 기록만 봅니다.</p>`;
@@ -636,6 +701,21 @@ function renderReqHistory(t) {
       .join('') || '<p class="muted">없음</p>');
 }
 
+/** 실패의 위치·규칙·해결법 (M1b-7): 케이스 분류와 린트·타입 검사 진단 */
+function diagText(d) {
+  const at = [d.file, d.line, d.col].filter((x) => x !== undefined && x !== '').join(':');
+  return [at, d.rule, d.message].filter(Boolean).join(' · ') + (d.hint ? ` — ${d.hintKind === 'values' ? '기대·실제' : '해결법'}: ${d.hint}` : '');
+}
+function diagList(f) {
+  if (!f) return '';
+  const cases = (f.cases || []).filter((c) => c.status !== 'pass');
+  const rows = [
+    ...cases.map((c) => `<li>${esc(`${c.file} › ${c.name}`)} — <b>${esc(CASE_KO[c.status] || c.status)}</b>${c.why ? `: ${esc(c.why)}` : ''}${c.diag ? `<br>${code(diagText(c.diag))}` : ''}</li>`),
+    ...(f.diags || []).slice(0, 10).map((d) => `<li>${code(diagText(d))}</li>`),
+  ];
+  return rows.length ? `<ul class="plain diag">${rows.join('')}</ul>` : '';
+}
+
 function renderEvents(t) {
   $('#d-filter').textContent = itemFilter ? `— ${itemFilter}만 보는 중` : '';
   const evs = t.events.filter((e) => !itemFilter || e.item === itemFilter).slice(-300).reverse();
@@ -644,7 +724,8 @@ function renderEvents(t) {
       const time = new Date(e.at).toLocaleTimeString('ko-KR', { hour12: false });
       const tag = [e.item, STAGE_KO[e.stage]].filter(Boolean).join(' · ');
       const detail = e.detail ? `<details><summary>${e.type === 'gate' || e.type === 'baseline' ? '출력 보기' : '자세히'}</summary><pre>${esc(e.detail)}</pre></details>` : '';
-      return `<li><span class="time">${time}</span><span class="dot ${esc(e.status)}"></span><div>${tag ? `<span class="tag">${esc(tag)}</span>` : ''}${esc(e.summary)}${detail}</div></li>`;
+      const where = diagList({ cases: e.cases || e.failedCases, diags: e.diags });
+      return `<li><span class="time">${time}</span><span class="dot ${esc(e.status)}"></span><div>${tag ? `<span class="tag">${esc(tag)}</span>` : ''}${esc(e.summary)}${where}${detail}</div></li>`;
     })
     .join(''));
 }

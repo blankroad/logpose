@@ -99,15 +99,17 @@ test('M1a-3: 검증 명령이 린트·린트 자동 수정 명령과 같으면(�
   assert.deepEqual(validatePlan([it({ verify: 'node --test test/a.test.js' })], reqs, [], cfg), []);
 });
 
-test('M1a-6: testReport=node 이면 검증 명령은 node --test 로 시작해야 한다', () => {
+test('M1a-6 (M1b 프로필): node 프로필 — 검증 명령으로 판정하는 항목의 node --test 명령에 reporter 옵션을 넣을 수 없고, 프로필은 node --test 테스트 명령이 필요하다', () => {
   const reqs = [{ id: 'REQ-1' }];
-  const cfg = { testReport: 'node' };
-  assert.deepEqual(validatePlan([it()], reqs, [], cfg), []);
-  assert.match(validatePlan([it({ verify: 'npm test' })], reqs, [], cfg).join('\n'), /T1: 검증 명령은 `node --test`로 시작해야 함/);
-  assert.deepEqual(configErrors({ testReport: 'node', testAll: 'node --test' }), []);
-  assert.match(configErrors({ testReport: 'node', testAll: 'npm test' }).join('\n'), /전체 테스트 명령은 `node --test`로 시작해야 함/);
-  assert.match(configErrors({ testReport: 'node', testAll: '' }).join('\n'), /전체 테스트 명령이 필요함/);
-  assert.match(configErrors({ testReport: 'jest' }).join('\n'), /testReport는 'node' 또는 빈 값/);
+  const cfg = { profile: 'node', lint: 'node lint.js' };
+  assert.deepEqual(validatePlan([it({ kind: 'chore' })], reqs, [], cfg), []);
+  assert.deepEqual(validatePlan([it({ kind: 'config', testFiles: [], verify: 'npm run check-config' })], reqs, [], cfg), [], 'config는 재현 가능한 검사 명령 (종료 코드)');
+  assert.match(validatePlan([it({ kind: 'chore', verify: 'node --test --test-reporter=tap' })], reqs, [], cfg).join('\n'), /보고 형식과 충돌하는 옵션.*--test-reporter=tap/);
+  assert.match(validatePlan([it()], reqs, [], cfg).join('\n'), /T1: feature 항목은 케이스 참조\(testCases/);
+  assert.deepEqual(configErrors({ profile: 'node', testAll: 'node --test', lint: 'x' }), []);
+  assert.match(configErrors({ profile: 'node', testAll: 'npm test', lint: 'x' }).join('\n'), /테스트 명령은 `node --test`로 시작해야 함/);
+  assert.match(configErrors({ profile: 'node', testAll: '', lint: 'x' }).join('\n'), /테스트 명령이 필요함/);
+  assert.match(configErrors({ profile: 'jest' }).join('\n'), /profile은 node 또는 빈 값/);
 });
 
 test('M1a-9·10: 보호 범위 확대, 계획에서 사유와 함께 허용한 경로만 고칠 수 있다', () => {

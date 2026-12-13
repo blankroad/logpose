@@ -1,8 +1,10 @@
 // 에이전트에게 주는 지시는 전부 이 파일에 둔다.
 // 모델이 좋아지면 가장 먼저 얇아져야 할 부분이라, 강제는 여기 두지 않고 runner/checks에 둔다.
 // 요구사항은 언제나 사용자가 승인한 최신 버전(approvedReqs)만 넣는다.
-import { ITEM_KINDS } from './checks.js';
+import { CASE_KINDS, ITEM_KINDS } from './checks.js';
+import { formatDiag, formatDiags } from './diag.js';
 import { approvedReqs } from './reqs.js';
+import { CASE_KO } from './testreport.js';
 
 export const SYSTEM = `너는 개발 하네스가 단계별로 호출하는 작업자다.
 - 지금 주어진 단계의 일만 한다. 다음 단계로 넘어갈지는 하네스가 테스트·린트를 직접 실행해서 판정한다.
@@ -39,6 +41,7 @@ const ITEM = obj({
   verify: str,
   tests: strArr,
   testFiles: strArr,
+  testCases: { type: 'array', items: obj({ file: str, name: str }) },
   allowProtected: { type: 'array', items: obj({ path: str, reason: str }) },
 });
 export const PLAN_SCHEMA = obj({ items: { type: 'array', items: ITEM }, notes: str });
@@ -70,7 +73,8 @@ function itemLine(t, i, status) {
   const head = `- ${i.id}${status ? ` (${status})` : ''}`;
   const reqs = `reqs=${liveReqs(t, i.reqs).join(',')}`;
   if (staleItem(t, i)) return `${head}: (바뀌거나 삭제된 요구에 연결됐던 항목 — 내용 생략, 지금 요구사항 기준으로 다시 설계) | ${reqs}`;
-  return `${head}: ${i.title} | kind=${i.kind || '-'} | ${reqs} | verify=\`${i.verify}\` | testFiles=${(i.testFiles || []).join(',') || '-'}`;
+  const cases = (i.testCases || []).length ? ` | testCases=${i.testCases.map((c) => `${c.file}#${c.name}`).join(', ')}` : '';
+  return `${head}: ${i.title} | kind=${i.kind || '-'} | ${reqs} | verify=\`${i.verify}\` | testFiles=${(i.testFiles || []).join(',') || '-'}${cases}`;
 }
 /** 재진술은 그때 에이전트가 낸 요구가 모두 그대로 승인됐을 때만 쓴다 (빠지거나 바뀐 요구가 문장에 남아 있을 수 있음). */
 function restatementFor(t) {
@@ -82,10 +86,12 @@ function restatementFor(t) {
 
 const gateInfo = (c) =>
   [
+    c.profile === 'node' && `- 프로필: node (사용자가 승인한 테스트 명령으로 하네스가 케이스 단위 실행 인수를 만든다${c.testDir ? `, 테스트 실행 경로 ${c.testDir}` : ''})`,
     c.testAll && `- 전체 테스트 (항목 시작 기준과 재검증 단계에서 하네스가 실행): \`${c.testAll}\``,
-    c.testReport === 'node' && '- 판정: 종료 코드가 아니라 node --test 실행 보고(junit)로 한다 (항목 테스트 파일의 통과 케이스, 테스트 수, 새 skip·todo)',
+    c.profile === 'node' && '- 판정: 종료 코드가 아니라 node --test 실행 보고(junit)로 한다 (지정 케이스의 결과, 테스트 수, 새 skip·todo)',
     c.lintFix && `- 린트 자동 수정 (하네스가 실행): \`${c.lintFix}\``,
     c.lint && `- 린트 (하네스가 실행): \`${c.lint}\``,
+    c.typecheckOn && c.typecheck && `- 타입 검사 (재검증 단계에서 하네스가 실행): \`${c.typecheck}\``,
   ]
     .filter(Boolean)
     .join('\n');
@@ -139,15 +145,28 @@ ${itemRules(t.config)}
 
 /** 계획·재계획 항목 필드 규칙. 하네스의 계획 검사(checks.validatePlan)와 같은 내용을 미리 알려 준다. */
 function itemRules(c) {
-  const node = c.testReport === 'node';
+  const node = c.profile === 'node';
+  const kinds = node
+    ? `- kind: ${ITEM_KINDS.join(' | ')}.
+  feature·fix: 지정 케이스가 구현 전에 단언 실패로 실패하고(실패 재현), 구현 뒤 같은 케이스가 통과해야 끝난다.
+  refactor: 지정 케이스가 변경 전과 뒤에 모두 통과해야 한다 (동작 동일). satisfied: 이미 충족된 요구 — 지정 기존 케이스가 지금 통과함을 연결한다 (구현 없음).
+  config·chore: verify(재현 가능한 검사 명령)로 판정한다.`
+    : `- kind: ${ITEM_KINDS.filter((k) => k !== 'satisfied').join(' | ')}. 동작을 더하거나(feature) 고치는(fix) 항목은 저장소에 남는 테스트가 있어야 한다.`;
+  const verify = node
+    ? `- testCases: ${CASE_KINDS.join('·')} 항목은 1개 이상 [{file, name}]. file은 테스트 파일 경로${c.testDir ? `(${c.testDir} 아래)` : ''}, name은 node --test의 테스트 이름 전체 경로를 \` > \`로 잇는다 (예: describe('slugify') 안의 test('lower') → "slugify > lower").
+  하네스가 이것으로 \`node --test --test-name-pattern=...\` 실행 인수를 만든다 (명령 문자열을 쓰지 않는다). 이 항목들의 verify는 빈 문자열로 둔다.
+  결과는 파일 없음·실행 오류(구문·import 오류, 단언이 아닌 예외, 비정상 종료)·대상 0건·단언 실패·통과로 나뉘고, 단언 실패만 실패 재현으로 인정한다.
+- verify: config·chore 항목의 완료를 판정하는 셸 명령 (저장소 루트에서 하네스가 실행, 종료 코드 0 = 통과. \`node --test\`면 실행 보고로 판정, reporter 옵션은 넣지 않는다).
+  린트 명령과 같은 검증 명령, 테스트 없이 통과하는 명령(true 등), 저장소에 남지 않는 일회성 단언(node -e 등)은 쓰지 않는다.`
+    : `- verify: 이 항목의 완료를 판정하는 셸 명령. 저장소 루트에서 하네스가 실행한다. 종료 코드 0이면 통과다.
+  린트 명령과 같은 검증 명령, 테스트 없이 통과하는 명령(true 등), 저장소에 남지 않는 일회성 단언(node -e 등)은 쓰지 않는다.
+- testCases: 빈 배열 (케이스 판정은 node 프로필에서만).`;
   return `- id: T1, T2 … 순서.
 - 각 항목은 한 번의 구현 → 검증으로 끝낼 수 있는 크기로 쪼갠다.
-- kind: ${ITEM_KINDS.join(' | ')}. 동작을 더하거나(feature) 고치는(fix) 항목은 저장소에 남는 테스트가 있어야 한다.
+${kinds}
 - reqs: 이 항목이 충족하는 요구사항 id. 모든 요구사항은 최소 한 항목에 연결되어야 한다.
 - acceptance: 완료 조건 한두 문장.
-- verify: 이 항목의 완료를 판정하는 셸 명령. 저장소 루트에서 하네스가 실행한다.
-  ${node ? '`node --test`로 시작해야 한다. 하네스가 실행 보고(junit)를 붙여 testFiles의 케이스가 실제로 실행·통과했는지, 테스트 수가 줄지 않았는지, 새 skip·todo가 없는지 본다.' : '종료 코드 0이면 통과다.'}
-  린트 명령과 같은 검증 명령, 테스트 없이 통과하는 명령(true 등), 저장소에 남지 않는 일회성 단언(node -e 등)은 쓰지 않는다.
+${verify}
 - testFiles: 이 항목의 동작을 확인하는 테스트 파일의 구체 경로 목록(glob 아님). feature·fix는 1개 이상.
   새로 만들 파일이면 이 항목에서 만들어야 하고, 기존 테스트를 재사용하면 이미 저장소에 있는 파일이어야 한다. 항목 완료 때 하네스가 확인한다.
 - tests: 이 항목에서 만들거나 고쳐도 되는 테스트 파일 경로(glob). testFiles는 자동으로 포함된다. 여기 없는 테스트 파일은 하네스가 되돌린다.
@@ -189,6 +208,42 @@ ${history || '- 없음'}
 ${itemRules(t.config)}`;
 }
 
+/** 지정 케이스 목록 (분류가 있으면 함께) */
+const caseList = (cases) => cases.map((c) => `- ${c.file} › ${c.name}${c.status ? ` — ${CASE_KO[c.status]}${c.why ? `: ${c.why}` : ''}${c.diag ? `\n  위치: ${formatDiag(c.why?.includes(c.diag.message) ? { ...c.diag, message: '' } : c.diag)}` : ''}` : ''}`).join('\n');
+
+/**
+ * 테스트 준비 (실패 재현): 승인된 테스트 파일만 써서 지정 케이스가 지금 코드에서 단언 실패로 실패하게 한다.
+ * 구현과 같은 세션을 쓴다 (준비한 테스트를 구현 때 기억).
+ */
+export function prepare(t, item) {
+  const reqs = approvedReqs(t).filter((r) => item.reqs.includes(r.id));
+  const files = [...new Set([...(item.testFiles || []), ...item.testCases.map((c) => c.file), ...(item.tests || [])])];
+  const last = item.lastFailure
+    ? `
+## 지금 상태 (하네스가 지정 케이스를 실행한 결과)
+${item.lastFailure.message}
+`
+    : '';
+  return `## 작업 항목 ${item.id}: ${item.title} — 테스트 준비 (실패 재현)
+충족할 요구사항:
+${reqs.map((r) => `- ${r.id}: ${r.text}`).join('\n')}
+완료 조건: ${item.acceptance}
+유형: ${item.kind}
+지정 케이스 (파일 › 테스트 이름 전체 경로):
+${caseList(item.testCases)}
+쓸 수 있는 파일 (이 밖의 변경은 하네스가 되돌리고 실패로 센다): ${files.join(', ')}
+${last}
+## 할 일: 테스트만 쓴다
+구현은 아직 하지 않는다. 위 테스트 파일만 고쳐서, 지정 케이스가 지금 코드에서 **단언 실패**로 실패하게 한다.
+- 하네스가 \`node --test --test-name-pattern=...\`로 지정 케이스만 실행해 분류한다: 파일 없음·실행 오류·대상 0건·단언 실패·통과. 단언 실패만 인정한다.
+- 케이스 이름은 지정한 전체 경로와 정확히 같아야 한다 (describe/test 이름을 \` > \`로 이은 것).
+- 구현 파일·함수가 아직 없으면 정적 import는 파일을 불러오지 못해 실행 오류가 된다. 테스트 안에서 동적 import(\`await import(...).catch(() => ({}))\`) 뒤
+  \`assert.equal(typeof m.fn, 'function')\`처럼 단언으로 확인한다. TypeError 같은 예외로 실패하게 두지 않는다.
+- 요구된 동작을 확인하는 단언을 쓴다. 이 테스트는 실패가 확인되면 잠기고, 구현 뒤 같은 케이스가 통과해야 항목이 끝난다.
+- 동작이 이미 있어서 실패하게 만들 수 없으면 억지로 만들지 말고 needsReplan=true와 replanReason(이미 충족됨)을 반환한다.
+${t.config.lint || t.config.lintFix ? `- 테스트 파일도 린트를 통과해야 한다 (린트: ${t.config.lint ? `\`${t.config.lint}\`` : '없음'}${t.config.lintFix ? `, 자동 수정: \`${t.config.lintFix}\` — 하네스가 잠그기 전에 준비한 테스트에 돌리고 실패 재현을 다시 확인한다` : ''}).\n` : ''}needsReplan·blocked 규칙은 구현과 같다. summary에 무엇을 썼는지 쓴다.`;
+}
+
 export function implement(t, item) {
   const reqs = approvedReqs(t).filter((r) => item.reqs.includes(r.id));
   const testFiles = item.testFiles || [];
@@ -203,17 +258,25 @@ ${item.lastFailure.message}
     : '';
   // M2 수정 1차: 재계획 승인으로 격리 공간을 검증본 상태로 되돌렸으면, 이어지는 세션에 알린다 (기억과 파일이 다름)
   const reset = item.resetNote ? `\n## 알림\n${item.resetNote}\n` : '';
+  // M1b: 실패를 재현한(또는 변경 전 통과를 확인한) 지정 케이스. 케이스 파일은 잠겨 있다.
+  const red = item.red?.cases?.length
+    ? `
+## 지정 케이스 (${item.kind === 'refactor' ? '변경 전 통과 확인됨 — 변경 뒤에도 통과해야 함' : '실패 재현됨 — 구현 뒤 같은 케이스가 통과해야 함'})
+${caseList(item.red.cases)}
+이 케이스의 테스트 파일(${[...new Set(item.red.cases.map((c) => c.file))].join(', ')})은 잠겨 있다. 고치면 하네스가 재현 때 내용으로 되돌리고 실패로 센다.
+`
+    : '';
   return `## 작업 항목 ${item.id}: ${item.title}
 충족할 요구사항:
 ${reqs.map((r) => `- ${r.id}: ${r.text}`).join('\n')}
 완료 조건: ${item.acceptance}
 유형: ${item.kind || '(없음)'}
 검증 명령 (하네스가 실행): \`${item.verify}\`
-이 항목의 테스트 파일 (완료 때 저장소에 있어야 함${t.config.testReport === 'node' ? ', 케이스가 실제로 실행·통과해야 함' : ''}): ${testFiles.length ? testFiles.join(', ') : '없음'}
+이 항목의 테스트 파일 (완료 때 저장소에 있어야 함${t.config.profile === 'node' ? ', 케이스가 실제로 실행·통과해야 함' : ''}): ${testFiles.length ? testFiles.join(', ') : '없음'}
 고쳐도 되는 테스트 파일: ${allowedTests.length ? allowedTests.join(', ') : '없음'}
 고쳐도 되는 보호 파일 (사용자가 승인함): ${allowProtected.length ? allowProtected.map((a) => `${a.path} (${a.reason})`).join(', ') : '없음'}
 ${gateInfo(t.config)}
-${fail}${reset}
+${red}${fail}${reset}
 ## 할 일: 구현
 이 항목만 구현한다. 다른 항목의 일은 하지 않는다. 검증 명령을 직접 돌려 봐도 된다.
 구현하다가 계획 자체가 틀렸다고 판단되면(항목을 나눠야 함, 요구사항과 충돌, 선행 작업 누락 등)
@@ -223,19 +286,26 @@ ${fail}${reset}
 summary에는 무엇을 바꿨는지, changedFiles에는 바꾼 파일을 쓴다.`;
 }
 
-export function lintFix(t, item, cmd, output) {
+export function lintFix(t, item, cmd, output, diags = []) {
   const reqs = approvedReqs(t).filter((r) => item.reqs.includes(r.id));
+  const where = diags?.length ? `위치·규칙·해결법 (도구 출력에서 읽음):\n${formatDiags(diags)}\n` : '';
+  const recheck = t.config.profile === 'node' ? '\n고친 뒤 하네스가 같은 케이스(항목 재검증)와 전체 테스트·타입 검사(프로젝트 재검증)를 다시 돌린다. 동작이 바뀌면 완료되지 않는다.' : '';
+  // 실패 재현 뒤 잠긴 케이스 파일: 린트 때문에만 고칠 수 있고, 하네스가 구현을 뺀 코드에서 실패 재현을 다시 확인한다
+  const lockedFiles = item.red?.tree ? [...new Set((item.testCases || []).map((c) => c.file))] : [];
+  const locked = lockedFiles.length
+    ? `\n잠긴 테스트(실패 재현 뒤 잠긴 케이스 파일: ${lockedFiles.join(', ')})도 린트 오류를 고치기 위해서만 고칠 수 있다. 고치면 하네스가 구현을 뺀 코드에서 같은 케이스를 다시 실행해 ${item.kind === 'feature' || item.kind === 'fix' ? '여전히 단언 실패' : '여전히 통과'}하는지 확인하고, 아니면 잠근 내용으로 되돌리고 실패로 센다. 단언을 바꾸거나 약하게 하지 않는다.`
+    : '';
   return `## ${item.id} 린트 실패
 이 항목이 충족하는 요구사항 (고치면서 이 동작을 깨지 않는다):
 ${reqs.map((r) => `- ${r.id}: ${r.text}`).join('\n') || '- 없음'}
 명령: \`${cmd}\`
-출력:
+${where}출력:
 \`\`\`
 ${output.slice(-6000)}
 \`\`\`
 
 ## 할 일
-린트 에러의 근본 원인을 고친다. 규칙을 끄거나 예외 표시를 추가하지 않고, 동작은 바꾸지 않는다.
+린트 에러의 근본 원인을 고친다. 규칙을 끄거나 예외 표시를 추가하지 않고, 동작은 바꾸지 않는다.${recheck}${locked}
 summary에 무엇을 고쳤는지 쓴다.`;
 }
 
@@ -287,5 +357,6 @@ export function summarize(stage, out) {
   if (stage === 'intent') return `요구사항 ${out.reqs?.length ?? 0}개, 질문 ${out.questions?.length ?? 0}개`;
   if (stage === 'intent-revise') return `수정안 요구사항 ${out.reqs?.length ?? 0}개${out.notes ? ` — ${out.notes}` : ''}`;
   if (stage === 'plan' || stage === 'replan') return `항목 ${out.items?.length ?? 0}개${out.reason ? ` — ${out.reason}` : ''}`;
+  if (stage === 'prepare') return out.summary || '';
   return out.summary || '';
 }

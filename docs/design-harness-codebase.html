@@ -330,7 +330,7 @@
       <dt>상태</dt><dd><span class="status draft">Draft</span></dd>
       <dt>작성자</dt><dd>[작성자 확인] · 초안 작성 Claude (Opus 5.5)</dd>
       <dt>리뷰어</dt><dd>[작성자 확인]</dd>
-      <dt>최종 수정</dt><dd>2026-12-13</dd>
+      <dt>최종 수정</dt><dd>2026-12-14</dd>
       <dt>대상</dt><dd><span class="mono">todo/</span> v0.1 · 소스 해시 <span class="mono">7a6cc3a7d74565ba</span> · Node 25.6.1</dd>
       <dt>관련 문서</dt><dd><a href="../README.md">README.md</a>, <a href="../team-plan/PLAN-final.md">team-plan/PLAN-final.md</a></dd>
     </dl>
@@ -408,10 +408,12 @@
         <thead><tr><th>파일</th><th class="num">줄</th><th>역할</th></tr></thead>
         <tbody>
           <tr><td class="mono">src/reqs.js</td><td class="num">214</td><td>요구 합의본: 초안, 수정안 ID별 비교, 채택 적용, 승인 버전, 예전 작업 JSON 변환 (순수 함수)</td></tr>
-          <tr><td class="mono">src/runner.js</td><td class="num">1814</td><td>작업 상태 머신. 단계 실행, 사용자 동작 처리, 실패·재계획·차단 판정. M2: 격리 공간, 검증본, 미완료 패치, 중단 마무리, 늦은 응답, 쓰기 검출, 가져오기, 수락</td></tr>
-          <tr><td class="mono">src/checks.js</td><td class="num">201</td><td>기본 설정, diff 규칙 검사, 계획 검사, 문서 제목 검사 (순수 함수)</td></tr>
-          <tr><td class="mono">src/prompts.js</td><td class="num">253</td><td>공통 시스템 프롬프트, 단계별 프롬프트, 출력 JSON 스키마</td></tr>
-          <tr><td class="mono">src/server.js</td><td class="num">126</td><td>HTTP API와 정적 UI 제공</td></tr>
+          <tr><td class="mono">src/runner.js</td><td class="num">2629</td><td>작업 상태 머신. 단계 실행, 사용자 동작 처리, 실패·재계획·차단 판정. M2: 격리 공간, 검증본, 미완료 패치, 중단 마무리, 늦은 응답, 쓰기 검출, 가져오기, 수락. M1b: 실패 재현·테스트 준비·케이스 검증·항목/프로젝트 재검증, 기존 실패 차단·예외, 근거 유형(<code>evidenceOf</code>·<code>evidenceTally</code>), 검증 제한 문구(<code>limitText</code>). 수정 1차: 잠그기 전 린트 자동 수정(<code>redLintFix</code>), 잠근 뒤 구현 제외 재확인(<code>relock</code>), 대상 재판정(<code>isTarget</code>), 항목 한정 예외(<code>waivedCases(t, item)</code>)</td></tr>
+          <tr><td class="mono">src/checks.js</td><td class="num">347</td><td>기본 설정, diff 규칙 검사, 계획 검사(M1b: 케이스 참조·프로필), 설정 검사(M1b: 프로필 필수 검사·예외, 예전 설정 변환 <code>upgradeConfig</code>), 문서 제목 검사 (순수 함수)</td></tr>
+          <tr><td class="mono">src/testreport.js</td><td class="num">432</td><td>node --test 실행 보고(junit) 붙이기·해석·판정. M1b: 케이스 실행 인수(<code>caseCommand</code>, 이름 패턴 이스케이프), 케이스 분류(<code>classifyCases</code>·<code>resolveProbe</code>·<code>classifyFailures</code>), reporter 옵션 충돌 검출</td></tr>
+          <tr><td class="mono">src/diag.js</td><td class="num">180</td><td>M1b: 도구 출력(eslint stylish·unix, ruff, tsc, <code>help:</code>)·테스트 실패 스택에서 위치(파일:줄:열)·규칙·해결법을 읽고 한 줄로 만든다</td></tr>
+          <tr><td class="mono">src/prompts.js</td><td class="num">357</td><td>공통 시스템 프롬프트, 단계별 프롬프트(M1b: 테스트 준비 <code>prepare</code>, 케이스 참조 규칙, 위치·해결법이 붙은 린트 수정), 출력 JSON 스키마</td></tr>
+          <tr><td class="mono">src/server.js</td><td class="num">130</td><td>HTTP API와 정적 UI 제공</td></tr>
           <tr><td class="mono">src/git.js</td><td class="num">288</td><td>스냅샷(tree 객체, 제외 경로), 변경 목록, 추가된 줄, 파일 복원. M2: 원본 상태(HEAD·브랜치·index 서명·작업 트리)와 차이, 격리 공간 만들기(복제), 커밋 객체·앱 전용 ref, 바이너리 패치 만들기·적용, 전용 브랜치 가져오기</td></tr>
           <tr><td class="mono">src/store.js</td><td class="num">294</td><td>작업 JSON 저장, 로그 파일 경로, 저장소별 설정 기억. M2: 시도 번호(lease), 앱이 쓴 파일의 지문과 변조 검사·복구, 승인 기록(<code>approvals.jsonl</code>), 늦은 응답 기록(<code>late.jsonl</code>)</td></tr>
           <tr><td class="mono">src/agent.js</td><td class="num">94</td><td><code>claude -p</code> 실행과 결과 해석. 백엔드 교체 지점. M2: 쓰기 거부 규칙, 중단 신호, 프로세스 그룹 종료 대기</td></tr>
@@ -464,7 +466,7 @@ accept_review -- req-change --&gt; intent_review (재계획)</code></pre></div>
     </ul>
 
     <h3>항목 루프</h3>
-<div class="code"><div class="code-head">item stages (runner.js stepRunning)</div><pre><code> pending -&gt; implement --ok--&gt; verify --ok--&gt; lint --ok--&gt; reverify --ok--&gt; done
+<div class="code"><div class="code-head">item stages (runner.js stepRunning) — node 프로필의 케이스 항목은 implement 앞에 red(실패 재현)</div><pre><code> pending -&gt; [red] -&gt; implement --ok--&gt; verify --ok--&gt; lint --ok--&gt; reverify --ok--&gt; done
                ^                |             |  ^            |
                |                | fail        |  | fix (agent, max 2)
                |                v             v  |            | fail
@@ -475,18 +477,34 @@ accept_review -- req-change --&gt; intent_review (재계획)</code></pre></div>
       <table>
         <thead><tr><th>단계</th><th>누가</th><th>무엇을</th><th>통과 조건</th></tr></thead>
         <tbody>
-          <tr><td class="nw">시작 기준</td><td class="nw">앱</td><td>항목을 처음 시작할 때 <code>testAll</code>을 한 번 실행해 테스트 수·파일별 케이스 수·skip·todo·사전 실패를 <code>item.baseline</code>에 기록 (같은 id로 이어지면 유지)</td><td>판정 없음 (실패는 <code>원인 미분류</code>로 기록)</td></tr>
+          <tr><td class="nw">시작 기준</td><td class="nw">앱</td><td>항목을 처음 시작할 때 <code>testAll</code>을 한 번 실행해 테스트 수·파일별 케이스 수·skip·todo·사전 실패를 <code>item.baseline</code>에 기록 (같은 id로 이어지면 유지). M1b node 프로필: 실패 케이스를 분류해 <code>baseline.failedCases</code>(대상 케이스는 <code>target</code>)에 남김</td><td>프로필 없음: 판정 없음(<code>원인 미분류</code>). node 프로필: 대상 밖 실패가 있으면 막힘(<code>prefail</code>), 기준을 잴 수 없으면 막힘(<code>baseline</code>). "다시 시도" = 다시 잼</td></tr>
+          <tr><td class="nw">실패 재현 (M1b)</td><td class="nw">앱 (+ 에이전트 테스트 준비)</td><td>feature·fix: 지정 케이스를 앱이 만든 인수로 실행해 분류. 단언 실패가 아니면 같은 세션의 <code>prepare</code> 호출(승인된 테스트 파일만, 그 밖 변경은 되돌림+실패) 뒤 다시 실행. refactor: 변경 전 통과. satisfied: 지금 통과(구현·검증 생략)</td><td>모두 단언 실패(feature·fix) / 모두 통과(refactor·satisfied). 재현 tree(<code>item.red.tree</code>)로 케이스 파일을 잠근다</td></tr>
           <tr><td class="nw">구현</td><td class="nw">에이전트</td><td>편집 도구(Edit, Write, Bash)로 항목 구현. 이전 실패 내용을 프롬프트에 포함. 요구가 모순·불가능하면 <code>blocked</code>+<code>blockedReason</code>로 멈출 수 있음(실패로 세지 않음)</td><td>호출 성공, diff 규칙 위반 없음</td></tr>
-          <tr><td class="nw">검증</td><td class="nw">앱</td><td><code>testFiles</code> 확인 뒤 항목의 <code>verify</code> 명령 실행</td><td>종료 코드 0. <code>testReport: 'node'</code>면 추가로 실행 보고 판정 ①③</td></tr>
+          <tr><td class="nw">검증</td><td class="nw">앱</td><td><code>testFiles</code> 확인 뒤 케이스 항목은 같은 케이스 실행, 그 밖은 항목의 <code>verify</code> 명령 실행</td><td>케이스 항목: 지정 케이스 모두 통과. 그 밖: 종료 코드 0, <code>node --test</code>면 추가로 실행 보고 판정 ①③</td></tr>
           <tr><td class="nw">린트</td><td class="nw">앱 → 에이전트</td><td><code>lintFix</code>(자동 수정) 한 번 → 변경 검사, <code>lint</code> 실행. 실패하면 에이전트가 고치고 다시 검사</td><td>종료 코드 0 (설정이 없으면 생략 표시)</td></tr>
-          <tr><td class="nw">재검증</td><td class="nw">앱</td><td><code>testAll</code>(없으면 항목 <code>verify</code>) 실행, 완료 직전 <code>testFiles</code> 다시 확인</td><td>종료 코드 0. <code>testReport: 'node'</code>면 실행 보고 판정 ①②③</td></tr>
+          <tr><td class="nw">재검증</td><td class="nw">앱</td><td>node 프로필: 항목 재검증(같은 케이스·검사 명령 다시 실행) → 프로젝트 재검증(<code>testAll</code> 실행 보고 + 켰으면 타입 검사). 그 밖: <code>testAll</code>(없으면 항목 <code>verify</code>). 완료 직전 <code>testFiles</code> 다시 확인</td><td>종료 코드 0과 실행 보고 판정 ①②③. 승인한 기존 실패 케이스만 허용(<code>allowFail</code>). 린트 수정이 동작을 깨면 여기서 막힘</td></tr>
         </tbody>
       </table>
     </div>
     <p>실패하면 <code>fail()</code>이 실패 횟수를 올리고, 실패 메시지(명령 출력 꼬리 포함)를 <code>lastFailure</code>에 남긴 뒤 구현으로 되돌린다. 같은 항목의 구현 호출은 <code>--resume &lt;session_id&gt;</code>로 이전 세션을 이어 쓴다. 재계획 승인 뒤 같은 id로 이어지는 항목은 세션과 함께 <code>baseTree</code>·<code>baseline</code>·비용·호출 수를 유지한다. 항목이 완료되면 그 결과(<code>t.completions</code>: 항목·기준 tree·완료 tree)를 남기고, 이어지는 항목의 검사 기준은 <code>itemBase()</code>가 <code>baseTree</code> 위에 그 뒤 완료된 다른 항목의 결과를 경로별로 덮어 만든다(<code>git.overlay</code>, 임시 인덱스). 재계획으로 앞에 들어온 항목이 끝낸 새 테스트·승인된 보호 파일은 뒤 항목의 위반이 아니고, 뒤 항목이 허용 없이 건드리면 앞 항목의 완료 내용으로 되돌린다. 덮은 기준은 파일 단위 규칙에만 쓰고, 우회 표시(추가된 줄)는 원래 <code>baseTree</code>와 비교한다(<code>itemEnforce</code> → <code>enforce(…, linesBase)</code>): 앞 항목이 같은 파일의 다른 줄만 고쳐도 뒤 항목이 남긴 표시가 기준에 묻히지 않는다.</p>
     <p><b>testFiles 확인</b>(검증 전, 완료 직전): 디스크(<code>lstat</code>, 링크를 따라가지 않음)와 현재 스냅샷 트리 모두에서 일반 파일이어야 하고(디렉터리·심볼릭 링크·<code>realpath</code>가 저장소 밖인 경로·<code>.gitignore</code> 대상 불가, <code>git.isFile</code>은 <code>ls-tree</code> 모드 100644·100755만; 경로는 <code>repoPath()</code>로 <code>./</code>·겹친 <code>/</code>를 지운 저장소 상대 경로로 맞춰 완료 확인·변경 검사 허용·실행 보고 판정에서 같은 값으로 대조), 항목 기준(<code>itemBase</code>) 대비 변경분에 있거나 기준에 이미 있던 파일이어야 한다. 완료 기록(<code>item.testEvidence</code>)에 파일별로 "이 항목에서 추가·변경" 또는 "기존 테스트 재사용"을 남긴다.</p>
-    <p><b>실행 보고 판정</b>(<code>src/testreport.js</code>, <code>testReport: 'node'</code>): 앱이 <code>node --test</code> 바로 뒤에 <code>--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=&lt;data/tasks/&lt;id&gt;/logs/NNNN-&lt;item&gt;-&lt;stage&gt;.junit.xml&gt;</code>를 붙인다. 실제 경로는 실행마다 <code>mkdtemp</code>로 새로 만든 폴더 안이다(로그 폴더 아래, 그 실제 위치(<code>realpath</code>)가 대상 저장소 안이면 시스템 임시 폴더 아래). 둘 다 저장소 밖에 둘 수 없으면 사유와 함께 실패한다(<code>reportPath()</code>, 저장소 밖 판정은 <code>..</code> 경로 요소만 봄). 실행 뒤 <code>safeReport()</code>가 목적지가 링크 아닌 일반 파일이고 실제 위치가 저장소 밖인지 확인한다. junit 해석은 태그 전체를 스택으로 짝 맞춰 읽고(주석·선언은 지움, 상태 태그는 케이스 안에서만), 구조가 깨지면 해석 불가다. junit은 케이스마다 <code>file</code> 속성이 있어 항목의 테스트 파일이 실행됐는지 알 수 있다(tap은 통과 케이스에 위치가 없어 제외). Node 25.6.1에서 테스트 도중 <code>process.exit(0)</code>이 불리면 <code>node --test</code>는 exit 0으로 끝나고 그 파일을 이름이 파일 경로인 케이스 하나("파일 단위 결과")로 보고하는 것을 확인했다. 판정은 ① <code>testFiles</code>마다 통과한 실제 케이스 ≥ 1 ② (전체 실행) 실제 케이스 수 ≥ 시작 기준, 시작 때 케이스가 있던 파일이 파일 단위 결과로만 끝나지 않음 ③ skip·todo가 시작 기준보다 늘지 않음(같은 식별자는 건수로 비교). 보고 없음·해석 불가(닫히지 않은 스위트·짝 없는 닫기·케이스 안 케이스·루트 뒤 요소 등 구조 오류 포함), 시작 기준 보고 없음·해석 불가(<code>baseline.error</code>, 0건 기준으로 쓰지 않음), 실패 케이스(<code>|| true</code>로 종료 코드를 숨겨도), 통과 케이스 0건도 실패다. 관문 명령은 <code>NODE_TEST_CONTEXT</code>를 물려받지 않게 실행한다(물려받으면 보고 형식이 무시됨).</p>
-    <p><b>사전 실패</b>: 시작 기준에서 실패하던 테스트(실행 보고가 없으면 "전체 테스트 명령")는 검증·재검증 통과 기록에 <code>원인 미분류</code>로 표시한다. 케이스 단위 실패→통과 확인은 M1b다.</p>
+    <p><b>실행 보고 판정</b>(<code>src/testreport.js</code>, node 프로필의 <code>node --test</code> 명령 — M1a의 <code>testReport: 'node'</code>): 앱이 <code>node --test</code> 바로 뒤에 <code>--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=&lt;data/tasks/&lt;id&gt;/logs/NNNN-&lt;item&gt;-&lt;stage&gt;.junit.xml&gt;</code>를 붙인다. 실제 경로는 실행마다 <code>mkdtemp</code>로 새로 만든 폴더 안이다(로그 폴더 아래, 그 실제 위치(<code>realpath</code>)가 대상 저장소 안이면 시스템 임시 폴더 아래). 둘 다 저장소 밖에 둘 수 없으면 사유와 함께 실패한다(<code>reportPath()</code>, 저장소 밖 판정은 <code>..</code> 경로 요소만 봄). 실행 뒤 <code>safeReport()</code>가 목적지가 링크 아닌 일반 파일이고 실제 위치가 저장소 밖인지 확인한다. junit 해석은 태그 전체를 스택으로 짝 맞춰 읽고(주석·선언은 지움, 상태 태그는 케이스 안에서만), 구조가 깨지면 해석 불가다. junit은 케이스마다 <code>file</code> 속성이 있어 항목의 테스트 파일이 실행됐는지 알 수 있다(tap은 통과 케이스에 위치가 없어 제외). Node 25.6.1에서 테스트 도중 <code>process.exit(0)</code>이 불리면 <code>node --test</code>는 exit 0으로 끝나고 그 파일을 이름이 파일 경로인 케이스 하나("파일 단위 결과")로 보고하는 것을 확인했다. 판정은 ① <code>testFiles</code>마다 통과한 실제 케이스 ≥ 1 ② (전체 실행) 실제 케이스 수 ≥ 시작 기준, 시작 때 케이스가 있던 파일이 파일 단위 결과로만 끝나지 않음 ③ skip·todo가 시작 기준보다 늘지 않음(같은 식별자는 건수로 비교). 보고 없음·해석 불가(닫히지 않은 스위트·짝 없는 닫기·케이스 안 케이스·루트 뒤 요소 등 구조 오류 포함), 시작 기준 보고 없음·해석 불가(<code>baseline.error</code>, 0건 기준으로 쓰지 않음), 실패 케이스(<code>|| true</code>로 종료 코드를 숨겨도), 통과 케이스 0건도 실패다. 관문 명령은 <code>NODE_TEST_CONTEXT</code>를 물려받지 않게 실행한다(물려받으면 보고 형식이 무시됨).</p>
+    <p><b>사전 실패</b>: 프로필 없음 — 시작 기준에서 실패하던 테스트(실행 보고가 없으면 "전체 테스트 명령")는 검증·재검증 통과 기록에 <code>원인 미분류</code>로 표시한다. node 프로필 — 실패 케이스를 아래 분류로 보이고 막는다. 사용자가 사유를 적어 <code>prefail-waive</code>로 승인하면 그 케이스 id만 <code>t.limits</code>(<code>kind: 'prefail'</code>)와 승인 기록에 남기고 전체 실행 판정에서 허용한다. 허용은 그 항목 시작 기준에서도 실패한 케이스로 한정하고(<code>waivedCases(t, item)</code>), 기준의 대상 여부는 지금 항목의 케이스 참조로 다시 판정한다(<code>isTarget</code>, 같은 id 재계획 대비). 새 실패는 막는다. 판정한 전체 실행의 실패도 케이스 단위로 분류해(<code>failedCases</code>) 실패 기록·이벤트·다음 구현 프롬프트에 위치·규칙을 남긴다.</p>
+    <p><b>잠금과 린트 수정</b>(수정 1–3차): 준비한 테스트에는 잠그기 전에 승인한 <code>lintFix</code>를 돌리고(승인 경로 밖 변경은 되돌림) 바뀌었으면 실패 재현을 다시 확인한다. 잠근 뒤 <code>lintFix</code>·린트 수정 호출 뒤에는 먼저 일반 변경 검사(<code>generalEnforce</code>: 테스트 경로·보호 파일·우회 표시)를 돌리고, 그 검사를 통과해 남은 케이스 파일 변경이 있으면 <code>relock()</code>이 잠근 tree에 바뀐 케이스 파일과 같은 호출이 바꾼 승인된 테스트 경로(<code>testFiles</code>·<code>tests</code>)를 얹어 같은 케이스를 실행한다(구현 제외). 나머지 차이(구현)는 작업 트리만 잠시 잠근 시점 내용으로 돌렸다가 되살린다 — 임시 index로 tree 단위 전환(<code>git.pickPaths</code>·<code>git.checkoutTree</code>)을 하므로 파일↔디렉터리 교체도 왕복되고 격리 공간 index는 건드리지 않으며, 중단·예외여도 재확인 실행이 바꾼 파일까지 되살린 뒤 미완료 패치를 남긴다. 바뀐 케이스 파일이나 함께 얹을 보조 파일에 일반 검사 위반이 남아 있으면(되돌리지 않는 우회 표시 등) 재확인·재잠금 없이 케이스 파일을 잠근 내용으로 되돌려 다음 호출이 위반 없이 다시 고치게 한다. 잠금 검사(<code>enforceLock</code>)는 그 뒤에 한다. feature·fix는 단언 실패, refactor·satisfied는 통과가 그대로면 그 tree로 다시 잠그고 구현을 되살리며, 아니면 케이스 파일을 되돌리고 <code>test-locked</code> 위반·실패로 센다. 테스트 명령의 옵션은 <code>testFlags()</code>가 값을 받는 Node 옵션(<code>VALUE_OPTS</code>)의 띄어 쓴 값까지 보존하고, 값이 없으면 <code>configErrors()</code>가 거절한다.</p>
+    <p><b>케이스 단위 판정</b>(M1b, <code>src/testreport.js</code>): 계획 항목의 <code>testCases: [{file, name}]</code>로 앱이 인수를 만든다. 승인한 테스트 명령에서 옵션만 남기고(<code>testFlags</code>, 경로 인수 제거) 케이스마다 <code>--test-name-pattern=^&lt;이름&gt;$</code>, 끝에 파일을 붙이며 모든 인수는 작은따옴표로 감싼다. 이름은 <code> &gt; </code>로 이은 전체 경로를 node가 맞추는 형태(조상 이름을 공백으로 이음, Node 25.6.1에서 확인)로 바꾸고 정규식 특수 문자를 이스케이프한다. 실행 보고(junit)를 붙여 다음으로 분류한다.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>분류</th><th>판정 근거</th><th>실패 재현</th></tr></thead>
+        <tbody>
+          <tr><td class="nw">파일 없음</td><td>케이스 파일이 격리 공간에 없음</td><td>아니오</td></tr>
+          <tr><td class="nw">실행 오류</td><td>파일 단위 실패(구문·import 오류), 훅 실패(<code>hookFailed</code>: <code>before</code>·<code>beforeEach</code>의 단언 포함, 본문 미실행), 실패 원인이 단언이 아님(메시지에 <code>ERR_ASSERTION</code> 글자가 든 TypeError 포함), 보고 없음(시간 초과·비정상 종료), 케이스 없이 끝난 파일을 패턴 없이 다시 실행해도 케이스가 없음(조기 종료). node는 패턴에 맞는 케이스가 없을 때도 파일을 "파일 단위 통과"로 보고하므로 패턴 없는 확인 실행(<code>resolveProbe</code>)으로 가른다</td><td>아니오</td></tr>
+          <tr><td class="nw">대상 0건</td><td>확인 실행에 다른 케이스는 있으나 그 이름은 없음(있는 이름을 함께 보임), skip·todo. 계층이 있는 이름은 확인 실행(부모 포함)에서 파일·전체 계층이 같은 케이스로 판정 — <code>t.test()</code> 동적 하위 케이스는 부모가 실행돼야 등록되므로</td><td>아니오</td></tr>
+          <tr><td class="nw">단언 실패</td><td>실패 종류 <code>testCodeFailure</code>(본문)이고 junit 실패 본문의 첫 <code>cause</code>가 <code>AssertionError</code></td><td><b>예</b></td></tr>
+          <tr><td class="nw">통과</td><td>그 케이스가 실행돼 통과</td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>유형별 근거(<code>item.evidence</code>)는 <code>fail-to-pass</code>(재현 출처 <code>start</code>/<code>prepare</code>, 재현·검증·재검증 케이스), <code>same-before-after</code>(refactor), <code>existing-result</code>(satisfied), <code>check-command</code>(config·chore의 검사 명령과 종료 코드), <code>no-case</code>(프로필 없음)로 나누고, 수락 화면과 <code>GET /api/tasks/:id</code>의 <code>evidence</code>에 유형별로 센다. 실패 위치·규칙·해결법(<code>src/diag.js</code>)은 실패 이력(<code>item.history</code>, 단계마다 남음)·이벤트(<code>cases</code>·<code>diags</code>)·다음 구현/린트 수정 프롬프트에 들어간다.</p>
 
 <div class="code"><div class="code-head">src/runner.js (발췌)</div><pre><code><span class="k">async</span> doGate(t, item, stage, cmd, next) {
   <span class="k">const</span> r = <span class="k">await</span> <span class="k">this</span>.gate(t, item, stage, cmd);
@@ -565,10 +583,10 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
       <li>허용 테스트 패턴이 <code>*</code>, <code>**</code>, <code>.</code>처럼 전체를 가리키지 않음</li>
       <li>(M1a) <code>kind</code>가 <code>feature | fix | refactor | config | chore</code> 중 하나. <code>feature</code>·<code>fix</code>는 <code>testFiles</code>(glob·절대 경로·<code>..</code>가 아닌 구체 경로) 1개 이상 — 저장소에 남지 않는 <code>node -e</code> 단언 항목을 거름</li>
       <li>(M1a) 검증 명령이 <code>lint</code>·<code>lintFix</code>와 같지 않음(공백 정규화) — 린트만 반복하는 항목(slugify T4)을 거름</li>
-      <li>(M1a) <code>testReport: 'node'</code>면 검증 명령이 <code>node --test</code>로 시작</li>
+      <li>(M1b) node 프로필: feature·fix·refactor·satisfied는 <code>testCases</code> 1개 이상(파일은 <code>testDir</code> 아래 구체 경로, 이름은 빈 단계 없는 전체 경로), 검증 명령은 앱이 만듦. config·chore는 검증 명령 필수. <code>node --test</code> 명령에 reporter·이름 패턴 등 앱이 붙이는 옵션과 충돌하는 옵션이 있으면 거절. satisfied와 <code>testCases</code>는 node 프로필에서만</li>
       <li>(M1a) <code>allowProtected</code>의 각 경로는 구체 경로이고 보호 대상이며 사유가 있음. 승인 화면에 별도 상자로 강조</li>
     </ul>
-    <p>새 작업을 만들 때 <code>configErrors()</code>가 설정을 검사한다: <code>testReport</code>는 <code>''</code>·<code>'node'</code>만, <code>'node'</code>면 <code>testAll</code>이 있고 <code>node --test</code>로 시작해야 한다. 비용 상한은 비우거나 0보다 큰 숫자여야 한다.</p>
+    <p>새 작업을 만들 때 <code>configErrors(config, waivers)</code>가 설정을 검사한다: <code>profile</code>은 <code>''</code>·<code>'node'</code>만. <code>'node'</code>면 테스트 명령(<code>testAll</code>, <code>node --test</code>로 시작, 충돌 옵션 없음)이 있어야 하고, 린트와 (켰으면) 타입 검사 명령은 있거나 사유를 적은 예외여야 한다(테스트는 예외 불가). 프로필은 <code>approveProfile: true</code>로 승인해야 만들며 승인과 예외는 <code>profile-approve</code> 승인 기록과 <code>t.limits</code>(<code>missing-check</code>)에 남는다. 예전 설정 <code>testReport: 'node'</code>는 저장소 설정·저장된 작업을 읽을 때 <code>upgradeConfig()</code>가 node 프로필로 바꾼다(<code>legacyReport</code> 표시, 검증 제한에 보임). 비용 상한은 비우거나 0보다 큰 숫자여야 한다.</p>
 
     <h3>문서 단계</h3>
     <p>작업 설정에 문서 템플릿이 있으면 모든 항목이 끝난 뒤 실행한다. 에이전트는 템플릿과 승인된 REQ·항목 요약을 받아 <code>docOutput</code> 경로에 문서를 쓴다. 이 단계에서 다른 경로를 고치면 <code>out-of-scope</code>로 되돌린다. 앱은 파일이 있는지, 템플릿의 제목(코드 블록 밖의 마크다운 제목)이 모두 있는지 검사한다. 3번 실패하면 <code>blocked</code>가 된다. 기본 템플릿은 <code>templates/docs/tech-note.md</code>(개요, 배경, 변경 내용, 설계 결정, 검증, 영향 범위와 주의사항)이다.</p>
@@ -632,14 +650,14 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
 
     <h3>화면</h3>
     <ul>
-      <li>왼쪽: 작업 목록과 진행 막대, 새 작업 폼 (저장소, 요청, 전체 테스트·린트·자동 수정 명령, 실패 한도, 문서 템플릿과 경로, 모델·effort)</li>
+      <li>왼쪽: 작업 목록과 진행 막대, 새 작업 폼 (저장소, 요청, 프로필·테스트 명령·테스트 실행 경로·린트·자동 수정·타입 검사(켜기) 명령, 빠진 검사의 사유, 프로필 승인 체크, 실패 한도, 문서 템플릿과 경로, 모델·effort)</li>
       <li>의도 확인 패널: 재진술, REQ(체크 해제 = 삭제), 수정안 변경 표(변경마다 채택·거절), 가정, 질문, 승인(못 하면 버튼 꺼짐 + 사유, 보내지 않은 수정 요청 글이 있어도 꺼짐)·수정안 받기·요구 변경 취소. 입력 글은 작업·패널 단위로 보존(<code>ui/review.js</code>). 버튼은 그린 작업 ID·초안 번호(채택은 수정안 표, 계획 승인·반려는 계획안 식별자까지)에 묶이고 서버가 다르면 거부하며, 작업을 바꾸면 이전 버튼을 즉시 치우며, 선택이 바뀐 뒤 도착한 응답은 버린다</li>
       <li>요구 이력: 승인한 요구 버전마다 시각, REQ 목록, 바뀐 점, 수정 요청</li>
-      <li>계획 확인 패널: 항목 표(유형·testFiles 포함), 보호 파일 수정 허용 요청 강조 상자, REQ별 담당 항목 표, 검사 오류(있으면 승인 버튼 꺼짐), 의도로 돌아가기</li>
-      <li>진행 매트릭스: 항목 × 구현·검증·린트·재검증, 완료 ✓ · 진행 ● · 대기 ○ · 실패 ✗, 위첨자로 실패 횟수, 항목별 호출 수·비용(상한 표시), 완료 항목의 테스트 파일 근거</li>
-      <li>막힘 패널: 진행 불가(그대로 재시도·요구 변경·재계획 요청), 비용 상한(상한 입력·저장 → 다시 시도), 쓰기 거부 위반, 그 밖의 막힘(다시 시도)</li>
-      <li>M2 수락 대기 패널: 검증 제한 문구, 수락·반려(사유 필수). 격리 공간·검증본·가져오기 절: 격리 공간 경로, 검증본 표(항목 diff·누적 diff·패치 내려받기), 미완료 패치 표, 가져오기(검증본·방식·정리 선택), 격리 공간 정리, 가져오기 기록, 늦은 응답</li>
-      <li>머리: 누적 비용, 비용 상한(없으면 <code>비용 상한 없음</code>), 판정 방식</li>
+      <li>계획 확인 패널: 항목 표(유형·testFiles, M1b 수정 1차: 검증 대상 — 지정 케이스(파일 › 전체 이름)와 테스트 준비가 쓸 수 있는 경로), 보호 파일 수정 허용 요청 강조 상자, REQ별 담당 항목 표, 검사 오류(있으면 승인 버튼 꺼짐), 의도로 돌아가기</li>
+      <li>진행 매트릭스: 항목 × 실패 재현·구현·검증·린트·재검증, 실패의 케이스 분류·위치·규칙·해결법, 완료 항목의 근거 유형, 완료 ✓ · 진행 ● · 대기 ○ · 실패 ✗, 위첨자로 실패 횟수, 항목별 호출 수·비용(상한 표시), 완료 항목의 테스트 파일 근거</li>
+      <li>막힘 패널: 진행 불가(그대로 재시도·요구 변경·재계획 요청), 비용 상한(상한 입력·저장 → 다시 시도), 쓰기 거부 위반, M1b 기존 실패(케이스 목록, 다시 측정, 사유를 적은 예외 승인)·시작 기준 측정 불가(다시 측정), 그 밖의 막힘(다시 시도)</li>
+      <li>M2 수락 대기 패널: 판정 근거(유형별 수), 검증 제한 문구(있을 때만 — node 프로필에서 예외·케이스 확인 없는 항목이 없으면 표시하지 않음), 수락·반려(사유 필수). 격리 공간·검증본·가져오기 절: 격리 공간 경로, 검증본 표(항목 diff·누적 diff·패치 내려받기), 미완료 패치 표, 가져오기(검증본·방식·정리 선택), 격리 공간 정리, 가져오기 기록, 늦은 응답</li>
+      <li>머리: 누적 비용, 비용 상한(없으면 <code>비용 상한 없음</code>), 판정 방식(프로필)</li>
       <li>피드백 입력, 변경 검사 위반 기록, 계획 이력, 이벤트 로그(검사 명령 출력 펼치기)</li>
     </ul>
     <p>화면은 1.5초마다 상태를 다시 읽는다. 펼친 로그와 작성 중인 입력란은 새로 그릴 때 유지한다.</p>
@@ -651,7 +669,10 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
   testAll: <span class="c">''</span>,          <span class="c">// 재검증 명령. 비우면 항목 verify를 다시 실행</span>
   lint: <span class="c">''</span>,             <span class="c">// 비우면 린트 단계 생략 표시</span>
   lintFix: <span class="c">''</span>,          <span class="c">// 린트 전 한 번 실행하는 자동 수정 명령 (뒤에 변경 검사)</span>
-  testReport: <span class="c">''</span>,       <span class="c">// 'node': 검증·재검증을 node --test 의 junit 보고로 판정</span>
+  profile: <span class="c">''</span>,          <span class="c">// M1b 'node': 케이스 단위 판정 (예전 testReport: 'node'는 읽을 때 변환)</span>
+  testDir: <span class="c">''</span>,          <span class="c">// node: 케이스 파일은 이 경로 아래만</span>
+  typecheck: <span class="c">''</span>,        <span class="c">// 타입 검사 명령 (프로젝트 재검증)</span>
+  typecheckOn: <span class="k">false</span>,     <span class="c">// 켜면 typecheck 필수 (없으면 사유 있는 예외)</span>
   maxItemUsd: <span class="c">''</span>,       <span class="c">// 항목당 비용 상한 USD (비우면 상한 없음)</span>
   maxTaskUsd: <span class="c">''</span>,       <span class="c">// 작업당 비용 상한 USD (비우면 상한 없음)</span>
   maxFailures: 3,        <span class="c">// 항목 실패 누적 한도 → 재계획</span>
@@ -702,11 +723,15 @@ docs          check ok     docs/slug.md headings ok -&gt; done</code></pre></div
       <li><input type="checkbox" checked><span>M2 수정 1차 (<code>test/m2.test.js</code> +16, <code>test/ui-app.test.js</code> +2): 재계획(에이전트 요청·실패 누적·요구 변경) 뒤 버린 변경이 검증본·가져오기에 없음, 비 UTF-8 바이트의 검증본·미완료 패치 내려받기·가져오기, 후보 불일치 시 원본 보존, 그룹 종료 미확인(모의)·중단 재확인, <code>ps</code> 불가(모의) 때 신호 없음·막힘, 리더 없는 그룹 정리, lease 변조(구현·관문) 검출·중단, 재시작 뒤 패치·늦은 응답 기록 검사, 손상 패치 내보내기 거부·복구, <b>[OS 경계]</b> 에이전트·관문 쓰기 거부·허용(실제 <code>sandbox-exec</code>, 경계를 쓸 수 있는 환경에서만), 경계 없음 → 실행 전 막힘, 운영 진입점 fail-closed. 경계·<code>ps</code>를 쓸 수 없는 검증 환경 구분은 <code>test/support/boundary.js</code></span></li>
       <li><input type="checkbox" checked><span>M2 수정 3차 (<code>test/m2.test.js</code> +6, <code>test/ui-app.test.js</code> +1): 정리 선행 검사 실패 시 원본(작업 트리·HEAD·index·브랜치)·가져오기 기록·승인 기록 보존(패치·브랜치 방식), 적용 뒤 정리만 실패(모의 EBUSY) 시 가져오기 성공과 정리 실패를 기록·재시작 뒤까지 남김, 정리 성공 기록, 확인한 늦은 응답 기록의 재시작 사이 축소·삭제·기준 삭제 검출, 작업 시작 뒤 생긴 예전 형식 파일 거부(실행 중·재시작 뒤), 예전 형식 호환 범위 한정, 화면 표시</span></li>
       <li><input type="checkbox" checked><span>M2 수정 2차 (<code>test/m2.test.js</code> +11, <code>test/ui-app.test.js</code> +1): 앱이 꺼진 동안 손상된 미완료 패치를 재시작 뒤 되돌리기 전에 되살림·정리·내려받기, 중복 보관 판정 때 지워진 패치 되살림, 되살리지도 새로 보관하지도 못하면 되돌리지 않음(모의), 되살릴 수 없는 패치가 있으면 정리 거부, exec로 바뀐 리더(모의·실제), 번호 재사용, 증거 없는 리더 없는 그룹(신호 없음·막힘), 인계 뒤 이전 실행기 쓰기 차단, 두 실행기 늦은 응답 기록의 앱 밖 추가·삭제 검출과 서명된 추가 허용, 예전 형식 호환, 화면 표시</span></li>
+      <li><input type="checkbox" checked><span>M1b (<code>test/m1b-units.test.js</code> 12개, <code>test/m1b.test.js</code> 11개, <code>test/ui-app.test.js</code> +4): 실제 <code>node --test</code>로 이름 패턴 이스케이프·정확 일치(특수 문자·접두 이름·중첩 describe), 실행 인수 생성, 다섯 분류(구문·import·예외·조기 종료·오타·skip 포함)와 확인 실행, reporter 옵션 충돌, 린트·타입 검사 출력의 위치·규칙·해결법, 프로필 설정 검사·예전 설정 변환, 케이스 참조 계획 검사. 흐름: feature 준비 호출(범위 밖 되돌림, 실행 오류 거절, 단언 실패 재현, 재현 뒤 테스트 잠금) → 같은 케이스 통과, fix 시작 상태 재현, refactor 전후 통과·실패 시 재계획, satisfied·config 근거와 유형별 집계, 린트 수정 회귀(slugify·다른 모듈)를 항목·프로젝트 재검증이 차단, 기존 실패 분류·차단·다시 측정·사유 예외·검증 제한 기록, 필수 검사 누락·프로필 미승인 거절, 예전 설정·작업 변환, 위치·해결법이 다음 프롬프트·기록에 들어감, 시작 기준 시간 초과 재측정. M1a 실행 보고 시험은 node 프로필(프로필 승인 + 린트 예외)로 옮김</span></li>
+      <li><input type="checkbox" checked><span>M1b 수정 1차 (<code>test/m1b-fix1.test.js</code> 11개, <code>test/ui-app.test.js</code> +1): 실제 <code>node --test</code>로 훅 실패·메시지에 ERR_ASSERTION이 든 TypeError는 실행 오류, 동적 하위 케이스의 부모 포함 판정(이웃 실패 무시), 띄어 쓴 옵션 값 보존과 값 없는 옵션 거절. 흐름: 훅 실패 fix 미재현, 고쳐진 뒤 재발한 예외 케이스를 프로젝트 재검증이 차단, 같은 id 재계획 뒤 기존 실패 차단, 전체 재검증 실패의 위치·규칙이 다음 구현 프롬프트로, 잠그기 전 자동 수정·잠근 뒤 린트 수정의 구현 제외 재확인·되돌림, satisfied 실패 시 구현 없이 재확인, 계획 승인 표의 지정 케이스</span></li>
+      <li><input type="checkbox" checked><span>M1b 수정 3차 (<code>test/m1b-fix1.test.js</code> +4, <code>test/m1b-units.test.js</code> +1): 린트 수정 호출·자동 수정이 잠긴 테스트에 넣은 우회 주석은 잠금에 들어가지 않고 되돌려져 다음 수정이 정상으로 고침, 재확인 중 실제 <code>abort</code> 뒤 재확인이 쓴 파일이 작업 트리·미완료 패치에 남지 않고 구현 변경은 패치에 남음(index 불변), <code>config</code> ↔ <code>config/default.cjs</code> 양방향 교체에서 재확인 뒤 수락 대기(index 불변)</span></li>
+      <li><input type="checkbox" checked><span>M1b 수정 2차 (<code>test/m1b-fix1.test.js</code> +3): 잠긴 테스트 재확인 전후 격리 공간 index 보존(<code>git diff --check</code> 린트가 공백 오류를 계속 막음), 같은 린트 수정이 바꾼 승인 보조 테스트(<code>sample</code>→<code>example</code>)를 함께 재확인·완료, 허용 없는 보호 파일(<code>test/setupTests.js</code>) 린트 수정은 실제로 되돌리고 잠금을 갱신하지 않음</span></li>
       <li><input type="checkbox" checked><span>실제 <code>claude -p</code>(haiku) 끝까지 실행: slugify 4항목 완료, 화면 확인 (v0.1)</span></li>
       <li><input type="checkbox"><span>실제 <code>claude -p</code>에서 쓰기 거부 규칙이 막는지 확인, 실제 저장소 파일럿 (M2 검토 통과 뒤)</span></li>
     </ul>
-<div class="code log"><div class="code-head">npm test — node --test test/*.test.js (2026-12-13, M2 수정 3차 후, macOS 네이티브)</div><pre><code>ℹ tests 173
-ℹ pass 173
+<div class="code log"><div class="code-head">npm test — node --test test/*.test.js (2026-12-14, M1b 수정 3차 후, macOS 네이티브)</div><pre><code>ℹ tests 225
+ℹ pass 225
 ℹ fail 0</code></pre></div>
 
     <h2>실행 및 운영</h2>
@@ -731,18 +756,19 @@ npm test</code></pre></div>
         <thead><tr><th>한계</th><th>영향</th><th>해결 단계</th></tr></thead>
         <tbody>
           <tr><td>REQ 목록에서 직접 추가·문장 편집은 없음(삭제는 체크 해제, 추가·수정은 자연어 수정안). 요구를 고쳐도 의도 재진술은 다시 쓰지 않음</td><td>요구가 빠지거나 바뀌면 재진술을 계획 입력에서 생략하므로 계획 에이전트가 받는 맥락이 줄어듦</td><td class="nw">후속</td></tr>
-          <tr><td>기본 판정(종료 코드)에서는 <code>testFiles</code>가 저장소에 있는지만 확인하고 검증 명령이 그 파일을 실행했는지는 모름. 실행 확인은 <code>testReport: 'node'</code>(Node 테스트 러너)에서만</td><td>다른 러너·언어에서는 파일만 있고 실행되지 않는 테스트로 완료 가능</td><td class="nw">M1b 프로필</td></tr>
-          <tr><td>케이스 단위 실패→통과 확인과 사전 실패의 원인 분류가 없음 (<code>원인 미분류</code>로만 표시). 사전 실패가 있으면 재검증이 계속 실패해 항목을 끝낼 수 없음</td><td>처음부터 통과하는 테스트로 완료 가능, 기존 실패 저장소에서 진행 불가</td><td class="nw">M1b</td></tr>
+          <tr><td>케이스 단위 판정 프로필은 node(Node 내장 테스트 러너)만. 프로필 없음은 종료 코드 판정(<code>testFiles</code> 존재만 확인, 케이스 실패→통과 없음, 사전 실패 <code>원인 미분류</code>)이고 수락 화면에 검증 제한 표시</td><td>jest·vitest·pytest 등 저장소는 케이스 단위 확인 없이 진행</td><td class="nw">후속 프로필</td></tr>
+          <tr><td>케이스 이름은 <code> &gt; </code>로 잇고 node는 조상 이름을 공백으로 이어 맞춤 — 이름에 <code> &gt; </code>가 있거나 공백 경계가 겹치는 다른 케이스는 구분 못 할 수 있음. 케이스는 잎이어야 함. 테스트 명령의 띄어 쓴 옵션 값은 Node가 값을 받는 옵션(<code>VALUE_OPTS</code>, Node 25 기준)만 값으로 봄 — 값이 선택인 옵션(<code>--inspect</code> 등)·목록 밖 옵션의 값은 <code>--opt=값</code>으로 붙여 써야 함</td><td>드문 이름에서 다른 케이스까지 함께 실행</td><td class="nw">후속</td></tr>
+          <tr><td>실패 재현은 "지정 케이스가 지금 코드에서 단언 실패"까지만 확인. 단언이 요구를 제대로 표현하는지(테스트 질, 역검증·변이)는 보지 않음</td><td>약한 단언으로 재현·통과 가능 — 계획·수락에서 사람이 봄</td><td class="nw">M3·M5</td></tr>
+          <tr><td>위치·규칙·해결법은 도구 출력(eslint stylish·unix, ruff, tsc, <code>help:</code>, node 스택)에서 읽을 수 있는 만큼만</td><td>형식이 다른 도구는 출력 꼬리만 보임</td><td class="nw">후속</td></tr>
           <tr><td>관문은 격리 공간에서 돌고 끝나면 남은 백그라운드 프로세스를 종료하지만, 에이전트가 만든 같은 격리 공간에서 실행(깨끗한 사본에 허용된 diff만 적용해 다시 돌리지는 않음). 케이스가 실제로 통과한 뒤의 조기 종료는 잡지 않음</td><td>격리 공간 안 무시 경로 변조로 결과를 위조할 여지</td><td class="nw">후속 (깨끗한 사본 검증)</td></tr>
-          <tr><td>격리 공간에 무시 파일(<code>node_modules</code>, venv 등)을 복사하지 않음</td><td>관문 명령이 의존성을 직접 설치해야 함</td><td class="nw">M1b 프로필</td></tr>
+          <tr><td>격리 공간에 무시 파일(<code>node_modules</code>, venv 등)을 복사하지 않음</td><td>관문 명령이 의존성을 직접 설치해야 함</td><td class="nw">후속</td></tr>
           <tr><td>실행 경계는 macOS <code>sandbox-exec</code>만 지원. 다른 OS·중첩 샌드박스(Codex 검증 환경)에서는 실행하지 않고 막음. 실제 <code>claude</code> 바이너리를 경계 안에서 끝까지 돌린 확인은 아직 없음(가짜 실행 파일로 확인)</td><td>Linux 등에서는 작업을 진행할 수 없음. 시험은 실제 경계 시험만 건너뛰고 나머지는 시험 전용 무경계로 돎</td><td class="nw">후속 (Linux 경계)</td></tr>
           <tr><td>경계 밖 쓰기(호출 중 사용자의 원본 수정 등)는 호출 뒤 검사로만 잡음</td><td>막고 사유 표시. 원본은 앱이 되돌리지 않음</td><td class="nw">—</td></tr>
           <tr><td>원본 상태 검사는 호출·관문마다 앞뒤로 원본 작업 트리 전체를 스냅샷(해시)함. 앱 상태 검사는 앱이 쓴 파일만 봄(관문 로그 제외)</td><td>큰 저장소에서 호출마다 수백 ms~수 초</td><td class="nw">후속</td></tr>
           <tr><td>프로세스 그룹을 새로 만드는(setsid) 손자는 중단·정리에서 빠짐. 재시작 때 리더가 살아 있는 그룹은 <code>ps</code>(시작 시각·명령) 대조에 의존 — <code>ps</code>를 못 쓰면 막고 정리하지 않음</td><td>드문 경우 백그라운드 프로세스가 남음</td><td class="nw">후속</td></tr>
           <tr><td>보호 파일 허용은 경로 단위 (<code>package.json</code>의 scripts만 허용하는 식의 부분 허용 없음)</td><td>의존성 추가 같은 정당한 변경도 파일 전체 허용이 필요</td><td class="nw">후속</td></tr>
           <tr><td>비용 상한은 호출 전에 검사하고 호출 중에는 <code>--max-budget-usd</code>에 맡김. 시간 상한 없음</td><td>상한을 넘긴 호출의 비용도 누적됨</td><td class="nw">후속</td></tr>
-          <tr><td>스냅샷이 무시 파일(<code>.gitignore</code> 대상)을 포함하지 않음</td><td>무시 경로의 설정·의존성 변경을 못 봄</td><td class="nw">M1b</td></tr>
-          <tr><td>실패 전 → 통과 후를 같은 테스트로 확인하지 않음</td><td>처음부터 통과하는 테스트로 항목 완료 가능</td><td class="nw">M1b</td></tr>
+          <tr><td>스냅샷이 무시 파일(<code>.gitignore</code> 대상)을 포함하지 않음</td><td>무시 경로의 설정·의존성 변경을 못 봄</td><td class="nw">후속</td></tr>
           <tr><td>문서 검사는 제목만 확인</td><td>빈 섹션, 틀린 참조를 못 잡음</td><td class="nw">M4</td></tr>
           <tr><td>저장소당 끝나지 않은 작업 하나(격리 공간은 작업마다 따로지만 같은 저장소 병렬 작업은 M6), 모노레포 미지원, Claude 단일 백엔드</td><td>—</td><td class="nw">M5·M6</td></tr>
         </tbody>
@@ -758,7 +784,7 @@ npm test</code></pre></div>
           <tr><td class="nw">M0</td><td>요구 합의본: 목록에서 삭제, 자연어 수정은 변경점 확인 후 승인, 버전 고정</td><td class="center">M</td></tr>
           <tr><td class="nw">M1a <span class="muted">(구현됨, 검토 중)</span></td><td>기능·결함 항목은 테스트 파일 경로 필수, 완료 시 파일이 저장소와 항목 변경분에 있어야 함, 검증 = 린트면 거절, 공통 변경 검사 확대. 종료 코드 대신 테스트 실행 결과로 판정(지정 테스트 실행·테스트 수 유지·새 skip 없음), 보호 범위 확대(<code>package.json</code>, 러너 설정, <code>.pth</code>, CI 등), 에이전트의 진행 불가 출구, 항목·작업 비용 상한</td><td class="center">M</td></tr>
           <tr><td class="nw">M2 <span class="muted">(구현됨, 검토 중)</span></td><td>격리 공간, 통과 항목별 복구 지점, 미완료 패치 보관, 실제 중단, 늦은 응답 무시, 쓰기 거부·검출, 충돌 시 적용 전 중단, 전용 브랜치 인계, 검증 제한 표시와 전체 수락 → 실제 저장소 파일럿</td><td class="center">L</td></tr>
-          <tr><td class="nw">M1b</td><td>같은 테스트 케이스의 실패 → 통과 확인, 등록된 테스트·린트 프로필, 기존 실패 기본 차단</td><td class="center nw">M–L</td></tr>
+          <tr><td class="nw">M1b <span class="muted">(구현됨, 검토 중)</span></td><td>같은 테스트 케이스의 실패 → 통과 확인(node 프로필, 케이스 참조·분류·테스트 준비·잠금), refactor·satisfied·config 근거, 등록된 테스트·린트·타입 검사 프로필과 승인, 기존 실패 기본 차단과 사유 있는 예외, 위치·규칙·해결법 표시</td><td class="center nw">M–L</td></tr>
           <tr><td class="nw">M3</td><td>요구별 진척, 요구·계획·코드 버전별 시도와 증거, 수락 기록</td><td class="center">M</td></tr>
           <tr><td class="nw">M4</td><td>여러 파일 양식(SADS/SUDS 등), 본문·참조 검사</td><td class="center">M</td></tr>
           <tr><td class="nw">M5</td><td>다른 계열 모델의 읽기 전용 검토, 제약별 효과 측정</td><td class="center">M</td></tr>
@@ -779,6 +805,10 @@ npm test</code></pre></div>
       <table>
         <thead><tr><th>날짜</th><th>버전</th><th>내용</th><th>작성</th></tr></thead>
         <tbody>
+          <tr><td class="mono">2026-12-14</td><td class="mono">0.11</td><td>M1b 수정 3차(중재 3차) 반영: 위반이 남은 잠긴 테스트를 다시 잠그지 않음, 재확인 중 중단 시 작업 트리 정리, 파일↔디렉터리 교체 왕복, 테스트 수</td><td>Claude (초안)</td></tr>
+          <tr><td class="mono">2026-12-14</td><td class="mono">0.10</td><td>M1b 수정 2차(중재 2차) 반영: 린트 재확인 설명(일반 검사 먼저, 승인 보조 테스트 함께, index 보존), 옵션 표기 한계 문구 정정, 테스트 수</td><td>Claude (초안)</td></tr>
+          <tr><td class="mono">2026-12-14</td><td class="mono">0.9</td><td>M1b 수정 1차(중재 1차 1–9) 반영: 판정 표(훅 실패·다른 예외·동적 하위 케이스), 띄어 쓴 옵션 값, 예외 적용 범위·대상 재분류, 재검증 진단, 계획 승인 표, 테스트 린트 수정 경로, satisfied 실패 경로, 테스트 수</td><td>Claude (초안)</td></tr>
+          <tr><td class="mono">2026-12-14</td><td class="mono">0.8</td><td>M1b 구현 반영: 구성 요소(<code>src/diag.js</code>), 항목 루프(실패 재현·테스트 준비·항목/프로젝트 재검증), 케이스 단위 판정 표, 사전 실패 차단·예외, 계획·설정 검사(프로필·<code>testCases</code>·예전 설정 변환), 화면, 설정, 테스트, 알려진 한계, 로드맵</td><td>Claude (초안)</td></tr>
           <tr><td class="mono">2026-12-13</td><td class="mono">0.7</td><td>M2 수정 3차(중재 3차) 반영: 가져오기와 함께 요청한 정리의 선행 검사를 원본 적용 전에, 적용 뒤 정리만 실패하면 가져오기 기록에 정리 결과(<code>cleanup</code>)를 함께 남김. 늦은 응답 기록 확인 기준을 서명한 <code>late-seen.json</code>에 남겨 재시작 뒤에도 삭제·축소를 드러내고, 예전 형식 호환은 처음 확인한 범위로 한정</td><td>Claude (초안)</td></tr>
           <tr><td class="mono">2026-12-13</td><td class="mono">0.6</td><td>M2 수정 2차(중재 2차) 반영: 패치 무결성 확인을 되돌리기·중복 판정·정리까지, 그룹 신원은 리더 시작 시각·리더 없는 그룹은 격리 공간 증거, 늦은 응답 기록 서명 사슬과 인계 뒤 이전 실행기 쓰기 차단. 본문(미완료 패치·중단·늦은 응답·쓰기 거부)을 실제 동작에 맞춤</td><td>Claude (초안)</td></tr>
           <tr><td class="mono">2026-12-13</td><td class="mono">0.5</td><td>M2 수정 1차(중재 1차) 반영: 재계획 뒤 격리 공간 되돌림, 패치 바이트·후보 tree 확인, 자식 종료 미확인 처리·재시작 그룹 판정, 서명된 시도 기록·패치 해시, OS 실행 경계(<code>src/sandbox.js</code>), 수락 대기 안내, 테스트·알려진 한계</td><td>Claude (초안)</td></tr>
