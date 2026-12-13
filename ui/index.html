@@ -42,6 +42,11 @@
         <label>작업당<input name="maxTaskUsd" type="number" min="0" step="0.01" placeholder="상한 없음"></label>
       </fieldset>
       <fieldset>
+        <legend>수락 방식 <span class="muted">(저장소 설정으로 남음. 파일럿 기본은 전체 수락)</span></legend>
+        <label>방식<select name="acceptMode"><option value="all">전체 수락 — 모든 작업을 사용자가 수락·반려 (기본)</option><option value="exceptions">예외만 확인 — 예외 없는 작업은 자동 완료(사용자 미확인), 요구 변경·검증 제한·이견은 보류</option></select></label>
+        <p class="muted">전환은 아래 "파일럿 집계 (F8)"의 연속 수락·수동 확인에서만 발견한 문제를 보고 사용자가 정합니다. 앱은 자동으로 바꾸지 않습니다.</p>
+      </fieldset>
+      <fieldset>
         <legend>문서화 <span class="muted">(선택: 모든 항목이 끝난 뒤 한 번)</span></legend>
         <label>형식<select name="docTemplate"><option value="">문서화 안 함</option></select></label>
         <label>문서 경로 <span class="muted">(저장소 기준)</span><input name="docOutput" placeholder="docs/design/login.md"></label>
@@ -60,16 +65,27 @@
     <div id="d-head"></div>
     <div id="d-alert"></div>
     <div id="d-review"></div>
+    <h2>요구별 진척 <span class="muted">— 승인 요구(현재 버전)마다 연결 항목·마지막 통과 검증본·케이스 증거</span></h2>
+    <div id="d-progress"></div>
     <h2>진행 상황</h2>
+    <div id="d-results"></div>
     <div id="d-matrix"></div>
     <div class="cols">
       <div>
-        <h2>피드백 <span class="muted">— 다음 에이전트 호출에 그대로 전달됩니다</span></h2>
+        <h2>피드백 <span class="muted">— 작업 전체: 다음 에이전트 호출에 · 항목: 그 항목의 다음 호출에만</span></h2>
         <form id="form-feedback" class="row">
+          <select name="item" id="fb-item" class="fb-item"><option value="">작업 전체</option></select>
           <textarea name="text" rows="2" placeholder="예: 리프레시 토큰은 DB에 저장해줘"></textarea>
           <button type="submit">보내기</button>
         </form>
         <ul id="d-feedback" class="plain"></ul>
+        <h2>후속 제안 <span class="muted">— 에이전트가 낸 범위 확대 제안. 기록만 되고, 채택해 요구·계획을 다시 승인해야 작업 대상이 됩니다</span></h2>
+        <div id="d-followups"></div>
+        <h2>시도 기록 <span class="muted">— 시도마다 요구·계획 버전, 검사한 코드(tree/커밋), 로그와 요약</span></h2>
+        <div id="d-runs"></div>
+        <div id="d-log"></div>
+        <h2>파일럿 집계 (F8) <span class="muted">— 예외 없음으로 분류된 작업의 수락·반려 (모든 작업)</span></h2>
+        <div id="d-f8"></div>
         <h2>격리 공간 · 검증본 · 가져오기 <span class="muted">— 통과한 항목마다 돌아갈 지점, 미완료 변경은 따로 보관</span></h2>
         <div id="d-handoff"></div>
         <div id="d-diff"></div>

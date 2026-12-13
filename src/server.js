@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { f8Tally, itemOutcome, reqProgress, resultTally } from './ledger.js';
 import { UserError, evidenceTally, limitText, progress } from './runner.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
@@ -43,9 +44,24 @@ function summary(t, runner) {
     current: t.current,
     costUsd: t.costUsd,
     progress: progress(t),
+    unconfirmed: t.acceptance?.decision === 'auto',
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
   };
+}
+
+/** M3: 작업 로그 폴더(data/tasks/<id>/logs)의 파일 하나. 이름은 그 폴더 바로 아래 일반 파일만 (경로 구분자·..·링크 거부) */
+function logPath(store, id, name) {
+  if (!store.get(id) || !/^[\w][\w.-]*$/.test(name) || name.includes('..')) return null;
+  const dir = store.taskFile(id, 'logs');
+  const file = path.join(dir, name);
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || path.dirname(fs.realpathSync(file)) !== fs.realpathSync(dir)) return null;
+  } catch {
+    return null;
+  }
+  return file;
 }
 
 function detail(t, runner) {
@@ -54,13 +70,17 @@ function detail(t, runner) {
     ...rest,
     active: runner.isActive(t.id),
     progress: progress(t),
-    items: t.items.map(({ baseTree, sessionId, ...i }) => i),
+    items: t.items.map(({ baseTree, sessionId, ...i }) => ({ ...i, outcome: itemOutcome(t, i) })),
     // 늦게 도착해 상태에 반영하지 않은 응답 (재시작 전 프로세스의 응답 포함)
     late: runner.store.readLate(t.id).slice(-50),
     lateProblems: runner.store.lateProblems(t.id).map((p) => ({ name: path.basename(p.file), message: p.message })),
     // M1b: 검증 제한은 작업마다 다르다 (예전 작업·검증 명령만으로 판정한 항목·사유를 적은 예외). 없으면 null
     verifyLimit: limitText(t),
     evidence: evidenceTally(t),
+    // M3: 요구별 진척(승인 요구마다 연결 항목·검증본·케이스 증거와 상태), 결과 구분 집계, F8 파일럿 집계(모든 작업)
+    reqProgress: reqProgress(t),
+    results: resultTally(t),
+    f8: f8Tally(runner.store.list()),
   };
 }
 
@@ -100,6 +120,17 @@ export function createServer({ store, runner, uiDir, templatesDir }) {
         const name = `${parts[2]}-${path.basename(v.file)}`;
         res.writeHead(200, { 'content-type': 'text/x-diff', 'content-disposition': `attachment; filename="${name}"`, 'cache-control': 'no-store', 'content-length': v.bytes.length });
         return res.end(v.bytes);
+      }
+      // M3: 시도 기록의 로그 열기 (관문 출력·에이전트 호출의 프롬프트와 응답)
+      if (req.method === 'GET' && parts[1] === 'tasks' && parts[3] === 'logs' && parts.length === 5) {
+        const file = logPath(store, parts[2], parts[4]);
+        if (!file) return send(res, 404, { error: '없는 로그' });
+        return send(res, 200, fs.readFileSync(file, 'utf8'), 'text/plain; charset=utf-8');
+      }
+      // M3: F8 파일럿 집계 (모든 작업, ?repo=로 저장소 하나만)
+      if (req.method === 'GET' && parts[1] === 'f8') {
+        const repo = url.searchParams.get('repo');
+        return send(res, 200, f8Tally(store.list().filter((t) => !repo || t.repo === repo)));
       }
       if (req.method === 'GET' && parts[1] === 'tasks' && parts.length === 3) {
         const t = store.get(parts[2]);

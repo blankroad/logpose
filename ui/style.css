@@ -90,7 +90,7 @@ td.nw { white-space: nowrap; }
 td input[type=checkbox] { width: auto; margin: 0; }
 
 .events { list-style: none; padding: 0; margin: 0; }
-.events li { padding: 6px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 64px 18px 1fr; gap: 6px; }
+.events > li { padding: 6px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 64px 18px 1fr; gap: 6px; }
 .events .time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; padding-top: 1px; }
 .events .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--muted); }
 .events .dot.ok { background: var(--ok); }
@@ -101,3 +101,14 @@ td input[type=checkbox] { width: auto; margin: 0; }
 .events details { margin-top: 4px; }
 .events pre, .detail-pre { white-space: pre-wrap; word-break: break-all; background: #1c1b19; color: #eceae4; padding: 8px 10px; border-radius: 6px; font-size: 12px; max-height: 360px; overflow: auto; margin: 4px 0 0; }
 #d-diff pre { max-height: 480px; overflow: auto; }
+#d-log pre { max-height: 480px; overflow: auto; }
+#form-feedback select.fb-item { width: 140px; flex: none; }
+.st { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--line); white-space: nowrap; }
+.st.pass, .st.accepted { background: #e3f4ea; color: var(--ok); }
+.st.limited { background: #fdf1dc; color: var(--warn); }
+.st.rejected { background: #fbe7e4; color: var(--fail); }
+.st.active { background: #e6edfb; color: var(--cur); }
+.tally span { margin-right: 12px; }
+#d-runs .tscroll { overflow-x: auto; max-width: 100%; }
+#d-runs .cmd { max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+#d-runs td button { white-space: nowrap; }

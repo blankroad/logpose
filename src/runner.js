@@ -12,6 +12,9 @@
 //
 // M2: 모든 실행(에이전트·관문·문서)은 원본 저장소가 아니라 격리 공간(t.workspace.path)에서 한다. 항목이 통과할 때마다
 // 검증본(앱 전용 ref + 패치 파일)을 남기고, 사용자 동작 import로 통과한 변경만 원본 작업 트리에 적용한다.
+// M3: 시도(t.attempt)마다 실행 기록(t.runs: 그때의 요구·계획 버전, 호출·관문 로그와 검사한 코드 tree, 검증본, 요약)을 남긴다.
+// 항목 피드백은 그 항목의 다음 호출에만, 에이전트의 후속 제안(t.followups)은 기록만 하고 사용자가 채택해 요구·계획을 다시
+// 승인해야 작업 대상이 된다. 수락 방식(config.acceptMode): all(기본, 전체 수락) | exceptions(예외 없는 작업은 자동 완료·사용자 미확인).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,6 +42,7 @@ import {
 import { formatDiag, formatDiags, parseDiagnostics } from './diag.js';
 import * as P from './prompts.js';
 import * as R from './reqs.js';
+import { EXCEPTION_KO, acceptExceptions, openFollowups } from './ledger.js';
 import {
   CASE_KO,
   baselineOf,
@@ -130,6 +134,15 @@ const safeName = (s) => String(s || 'x').replace(/[^\w.-]/g, '_').slice(0, 60);
 /** 요구 초안을 다루는 단계 (의도 확인 대기, 수정안 생성 중) */
 const REQ_DRAFT = new Set(['intent_review', 'intent_revise']);
 const now = () => new Date().toISOString();
+/** M3: 작업당 실행 기록(시도) 수, 시도당 로그·요약 수 상한 (작업 JSON 크기) */
+const MAX_RUNS = 200;
+const MAX_RUN_LOGS = 400;
+const MAX_RUN_SUMMARIES = 100;
+/** 수락 방식: all(전체 수락, 기본·예전 작업) | exceptions(예외만 확인) */
+const acceptModeOf = (t) => (t.config?.acceptMode === 'exceptions' ? 'exceptions' : 'all');
+export const FOLLOWUP_KO = { proposed: '미결정', adopted: '채택 (요구 변경 대기)', drafted: '요구 초안에 들어감', approved: '요구 승인됨 (계획 승인 대기)', active: '활성 (계획에 연결)', dismissed: '접음', dropped: '요구 승인 때 빠짐' };
+/** 시도 하나의 실행 기록: 그때의 요구·계획 버전, 에이전트 호출 수·비용, 로그(관문·에이전트), 검증본, 요약 */
+const newRun = (attempt, why, phase, reqVersion, planVersion) => ({ attempt, at: now(), why, phase, reqVersion, planVersion, calls: 0, costUsd: 0, logs: [], checkpoints: [], summaries: [] });
 
 export class UserError extends Error {}
 
@@ -220,6 +233,30 @@ function cleanSpec(i) {
  * prev: 같은 id로 이어지는 이전 항목. 세션과 함께 항목 시작 시점(baseTree)·그때 잰 테스트 기준(baseline)을 유지한다
  * (재계획 승인 뒤에도 변경 검사와 testFiles 확인이 항목이 처음 시작된 시점을 기준으로 한다). 비용·호출 수도 이어 센다.
  */
+/** 수정 2차: 항목 의견의 대상 대조에 쓰는 작업 내용 (계획이 정한 필드만, 실행 상태는 제외) */
+const CONTENT_KO = { title: '제목', acceptance: '완료 조건', verify: '검증 명령', tests: '테스트', testFiles: '테스트 파일', testCases: '테스트 케이스' };
+function itemContent(it) {
+  const c = cleanSpec(it);
+  return { title: c.title, acceptance: c.acceptance, verify: c.verify, tests: c.tests, testFiles: c.testFiles, testCases: c.testCases };
+}
+/**
+ * 수정 3차: 대조용 정규형. 테스트 범위·테스트 파일·테스트 케이스는 순서에 뜻이 없는 목록(허용 범위는 matchAny, 케이스는 집합)이라
+ * 중복을 없애고 정렬해 비교한다. 저장값(의견의 target.content, 이미 저장된 예전 의견 포함)과 지금 항목 양쪽에 같은 기준을 쓰고,
+ * 계획·실행에 쓰는 순서는 건드리지 않는다 (비교할 때만 만든다).
+ */
+const SET_KEYS = new Set(['tests', 'testFiles', 'testCases']);
+function contentKey(c, k) {
+  const v = c?.[k] ?? null;
+  if (!SET_KEYS.has(k) || !Array.isArray(v)) return JSON.stringify(v);
+  const keys = v.map((x) => (k === 'testCases' ? JSON.stringify([String(x?.file ?? ''), String(x?.name ?? '')]) : JSON.stringify(String(x))));
+  return `[${[...new Set(keys)].sort().join(',')}]`;
+}
+const contentDiff = (a, b) =>
+  Object.keys(CONTENT_KO)
+    .filter((k) => contentKey(a, k) !== contentKey(b, k))
+    .map((k) => CONTENT_KO[k])
+    .join('·');
+
 function newItem(spec, prev) {
   return {
     ...spec,
@@ -294,6 +331,7 @@ export class Runner {
     delete config.legacyReport;
     for (const k of BUDGET_KEYS) config[k] = parseBudget(k, config[k]);
     config.testDir = normDir(config.testDir);
+    config.acceptMode ||= 'all';
     // 필수 검사 예외: 빈 명령만 뺄 수 있고 사유가 있어야 한다 (검증 제한으로 기록)
     const waivers = (Array.isArray(fields.waivers) ? fields.waivers : [])
       .map((w) => ({ check: String(w?.check || '').trim(), reason: String(w?.reason || '').trim() }))
@@ -313,7 +351,7 @@ export class Runner {
     }
     const busy = this.store.list().find((x) => x.repo === root && !END.has(x.phase));
     if (busy) throw new UserError(`이 저장소에서 끝나지 않은 작업이 있음: ${busy.title} (중단하거나 끝낸 뒤 시작)`);
-    const { model, effort, testAll, lint, lintFix, profile, testDir, typecheck, typecheckOn, maxItemUsd, maxTaskUsd, docTemplate, docOutput } = config;
+    const { model, effort, testAll, lint, lintFix, profile, testDir, typecheck, typecheckOn, maxItemUsd, maxTaskUsd, docTemplate, docOutput, acceptMode } = config;
     // 격리 공간: 원본의 지금 작업 트리(커밋 안 한 변경 포함)로 만든다. 원본 상태는 가져오기 전 확인에 쓴다.
     const id = this.store.newId();
     let made;
@@ -322,7 +360,7 @@ export class Runner {
     } catch (e) {
       throw new UserError(`격리 공간을 만들 수 없음: ${e.message}`);
     }
-    this.store.setRepoConfig(root, { model, effort, testAll, lint, lintFix, profile, testDir, typecheck, typecheckOn, maxItemUsd, maxTaskUsd, docTemplate, docOutput });
+    this.store.setRepoConfig(root, { model, effort, testAll, lint, lintFix, profile, testDir, typecheck, typecheckOn, maxItemUsd, maxTaskUsd, docTemplate, docOutput, acceptMode });
     const at = now();
     const node = profile === 'node';
     const t = this.store.create({
@@ -334,6 +372,9 @@ export class Runner {
       phase: 'intent',
       limits: node ? waivers.map((w) => ({ at, kind: 'missing-check', check: w.check, reason: w.reason })) : [],
       profileApproval: node && fields.approveProfile === true ? { at, profile, testAll, testDir, lint, typecheck, typecheckOn, waivers } : null,
+      runs: [newRun(1, '작업 생성', 'intent', 0, 0)],
+      followups: [],
+      dissents: [],
       ...made,
     });
     if (t.profileApproval) this.store.appendApproval(t.id, { action: 'profile-approve', profile, testAll, testDir, lint, typecheck, typecheckOn, waivers });
@@ -474,6 +515,14 @@ export class Runner {
         // 요구 변경 화면(초안·의도 단계)에서 받은 피드백은 검사 없이 들어왔다: 유지되는 승인본에 대조해 거른다.
         this.screenFeedback(t, d, R.approvedReqs(t), R.approvedVersion(t), '요구 변경 취소');
         t.reqs.draft = null;
+        // 이 초안에 넣었던 후속 제안은 다시 미결정으로
+        for (const f of t.followups || []) {
+          if (f.status !== 'drafted' && f.status !== 'adopted') continue;
+          f.status = 'proposed';
+          delete f.reqId;
+          delete f.draftRev;
+          delete f.adoptedAt;
+        }
         t.phase = d.resume.phase;
         t.pendingPlan = d.resume.pendingPlan || null;
         // 변경 중 "다시 이해시키기"로 받은 의도는 승인되지 않았다: 변경 전 의도로 돌리고, 그 대화가 담긴 계획 세션은 끊는다.
@@ -516,7 +565,13 @@ export class Runner {
         t.pendingPlan = null;
         t.replan = null;
         t.phase = 'running';
-        this.bump(t); // 새 계획: 이전 계획의 시도에서 늦게 온 응답은 반영하지 않는다
+        // 수정 1차: 이 계획에서 같은 ID가 다른 항목이 된 항목 의견은 보류
+        this.holdItemFeedback(t, `계획 v${t.plan.version} 승인`);
+        // 요구가 승인된 후속 제안: 이 계획이 그 요구를 항목에 연결했으면 활성
+        for (const f of t.followups || []) {
+          if (f.status === 'approved' && t.items.some((i) => (i.reqs || []).includes(f.reqId))) Object.assign(f, { status: 'active', planVersion: t.plan.version, activeAt: now() });
+        }
+        this.bump(t, `계획 v${t.plan.version} 승인${p.kind === 'replan' ? ' (재계획안)' : ''}`); // 새 계획: 이전 계획의 시도에서 늦게 온 응답은 반영하지 않는다
         this.store.appendApproval(t.id, { action: 'plan-approve', version: t.plan.version, kind: p.kind, items: p.items.map((i) => i.id) });
         this.event(t, { type: 'review', stage: p.kind === 'replan' ? 'replan' : 'plan', status: 'ok', summary: `계획 v${t.plan.version} 승인 → 구현 시작 (시도 ${t.attempt})` });
         break;
@@ -533,12 +588,29 @@ export class Runner {
         this.event(t, { type: 'review', stage: 'plan', status: 'fail', summary: body.toIntent ? '사용자가 의도부터 다시 하기로 함' : '사용자가 계획 수정을 요청함' });
         break;
       }
-      case 'feedback':
+      case 'feedback': {
         if (!text) throw new UserError('내용을 적어야 함');
+        // M3: 항목 의견 — 지금 계획에 있는 끝나지 않은 항목에만, 그 항목의 다음 호출에만 전달된다
+        const target = String(body.item || '').trim();
+        if (target) {
+          // 계획 확인 중이면 화면이 보여 주는 계획안의 항목(승인되면 그 항목의 첫 호출에 전달), 아니면 승인된 계획의 항목
+          const pending = t.phase === 'plan_review' ? t.pendingPlan?.items.find((i) => i.id === target) : null;
+          const it = pending || t.items.find((i) => i.id === target);
+          if (!it) throw new UserError(`지금 계획에 없는 항목: ${target}`);
+          if (it.stage === 'done') throw new UserError(`${target}는 이미 완료된 항목 — 의견을 전달할 다음 호출이 없음 (작업 전체 피드백이나 요구 변경을 쓴다)`);
+          this.checkFeedback(t, text);
+          // 수정 1차: 고른 항목이 무엇이었는지(요구 연결·요구 문장·유형·제목, 계획안) 함께 남긴다. 계획이 바뀌어 같은 ID가
+          // 다른 항목이 되면 전달하지 않고 보류한다 (holdItemFeedback)
+          const plan = pending ? t.pendingPlan.id : `v${t.plan.version}`;
+          this.addFeedback(t, text, target, { ...this.itemTarget(t, it), title: it.title, plan });
+          this.save(t);
+          return t;
+        }
         this.checkFeedback(t, text);
-        this.addFeedback(t, text);
+        this.addFeedback(t, text, null);
         this.save(t);
         return t;
+      }
       case 'pause':
         t.paused = true;
         this.event(t, { type: 'phase', status: 'warn', summary: '일시정지 (진행 중인 단계가 끝나면 멈춤)' });
@@ -553,9 +625,10 @@ export class Runner {
             if (it) it.baseline = null;
           }
           t.phase = t.blockedFrom || 'running';
+          const why = `막힘 해제 — 다시 시도 (${t.blockKind || 'error'})`;
           this.clearBlock(t);
           t.docAttempts = 0;
-          this.bump(t);
+          this.bump(t, why);
         }
         this.event(t, { type: 'phase', status: 'ok', summary: '재개' });
         break;
@@ -573,7 +646,7 @@ export class Runner {
         // 종료를 확인하지 못하면 aborting(잠금·기록 유지)에 머물고 사유를 보인다 → 다시 abort로 재확인.
         const abortFrom = t.phase === 'blocked' ? t.blockedFrom : t.phase;
         const abortItem = t.current?.item || (t.phase === 'blocked' ? t.blockItem : null);
-        this.bump(t);
+        this.bump(t, '사용자 중단');
         Object.assign(t, { abortFrom, abortItem, phase: 'aborting', paused: false });
         this.store.appendApproval(t.id, { action: 'abort', from: t.abortFrom });
         const entry = this.active.get(id);
@@ -598,24 +671,69 @@ export class Runner {
         this.store.appendApproval(t.id, { action: 'prefail-waive', item: it.id, cases, reason: text });
         t.phase = t.blockedFrom || 'running';
         this.clearBlock(t);
-        this.bump(t);
+        this.bump(t, `기존 실패 예외 승인 (${it.id})`);
         this.event(t, { type: 'review', item: it.id, status: 'warn', summary: `기존 실패 ${cases.length}건을 사유와 함께 허용 (검증 제한) — ${text}`, detail: cases.map((c) => `- ${c}`).join('\n') });
         break;
       }
       case 'accept':
       case 'reject': {
-        need('accept_review');
+        // 예외만 확인 설정에서 자동 완료된 작업(사용자 미확인)은 나중에 사용자가 확인해 수락·반려할 수 있다
+        const late = t.phase === 'done' && t.acceptance?.decision === 'auto';
+        if (!late) need('accept_review');
         if (action === 'reject' && !text) throw new UserError('반려 사유를 적어야 함');
         const limit = limitText(t);
-        t.acceptance = { decision: action, text, at: now(), limit, evidence: evidenceTally(t), checkpoints: (t.checkpoints || []).length };
-        this.store.appendApproval(t.id, { action, text, limit, evidence: t.acceptance.evidence });
+        const check = t.acceptCheck || { mode: acceptModeOf(t), exceptions: acceptExceptions(t) };
+        t.acceptance = {
+          decision: action,
+          text,
+          at: now(),
+          mode: check.mode,
+          exceptions: check.exceptions,
+          limit,
+          evidence: evidenceTally(t),
+          checkpoints: (t.checkpoints || []).length,
+          ...(late ? { late: true, autoAt: t.acceptance.at } : {}),
+        };
+        this.store.appendApproval(t.id, { action, text, limit, evidence: t.acceptance.evidence, mode: check.mode, exceptions: check.exceptions, ...(late ? { late: true } : {}) });
         t.phase = action === 'accept' ? 'done' : 'rejected';
-        t.doneAt = now();
+        if (!late || action === 'reject') t.doneAt = now();
+        const after = late ? ' (자동 완료 뒤 사용자 확인)' : '';
         this.event(t, {
           type: 'review',
           status: action === 'accept' ? 'ok' : 'fail',
-          summary: action === 'accept' ? `사용자 수락 → 작업 완료${limit ? ` (${limit})` : ''}` : `사용자 반려: ${text}`,
+          summary: action === 'accept' ? `사용자 수락 → 작업 완료${after}${limit ? ` (${limit})` : ''}` : `사용자 반려${after}: ${text}`,
         });
+        return t;
+      }
+      case 'followup-adopt': {
+        // 후속 제안 채택 = 요구 변경 시작. 다음 요구 초안에 새 요구로 들어가고, 요구 버전과 계획을 다시 승인해야 활성화된다.
+        const f = this.followup(t, body.id);
+        if (f.status !== 'proposed') throw new UserError(`${f.id}는 지금 채택할 수 없음 (${FOLLOWUP_KO[f.status] || f.status})`);
+        const draftOpen = t.phase === 'intent_review' && t.reqs.draft?.resume;
+        const fromBlock = t.phase === 'blocked' && REQ_CHANGE_FROM.has(t.blockedFrom);
+        if (!draftOpen && !REQ_CHANGE_FROM.has(t.phase) && !fromBlock) throw new UserError(`지금 단계(${t.phase})에서는 요구를 바꿀 수 없어 후속 제안을 채택할 수 없음`);
+        Object.assign(f, { status: 'adopted', adoptedAt: now() });
+        this.store.appendApproval(t.id, { action: 'followup-adopt', id: f.id, text: f.text });
+        if (draftOpen) {
+          this.draftFollowups(t);
+          R.bump(t);
+          this.event(t, { type: 'review', stage: 'intent', status: 'ok', summary: `후속 제안 ${f.id} 채택 → 요구 초안에 ${f.reqId}로 추가 (승인해야 반영)` });
+          return t;
+        }
+        if (fromBlock) {
+          t.phase = t.blockedFrom;
+          this.clearBlock(t);
+        }
+        if (!t.reqChange) t.reqChange = { at: now(), from: t.phase };
+        this.event(t, { type: 'review', stage: 'intent', status: 'warn', summary: `후속 제안 ${f.id} 채택 → 요구 변경 (진행 중인 단계가 끝나면 요구 확인으로 돌아감)` });
+        break;
+      }
+      case 'followup-dismiss': {
+        const f = this.followup(t, body.id);
+        if (f.status !== 'proposed') throw new UserError(`${f.id}는 지금 접을 수 없음 (${FOLLOWUP_KO[f.status] || f.status})`);
+        Object.assign(f, { status: 'dismissed', dismissedAt: now(), note: text || '' });
+        this.store.appendApproval(t.id, { action: 'followup-dismiss', id: f.id, text });
+        this.event(t, { type: 'review', status: 'ok', summary: `후속 제안 ${f.id} 접음${text ? ` — ${text}` : ''}` });
         return t;
       }
       case 'import':
@@ -640,6 +758,7 @@ export class Runner {
     for (const t of this.store.list()) {
       if (END.has(t.phase)) continue;
       this.store.claim(t);
+      this.startRun(t, '앱 재시작');
       // 이전 실행이 남긴 자식 그룹(t.procs)은 루프 시작 때 확인·종료한다(sweepProcs). 확인하지 못하면 막고 기록·잠금을 유지한다.
       // 중단 도중 죽었으면 루프가 바로 끝나고 finishAbort가 같은 확인 뒤에 마무리한다.
       if (t.phase === 'aborting') {
@@ -677,13 +796,42 @@ export class Runner {
   }
 
   /** 시도 번호를 올린다. 디스크의 시도 기록이 앱 밖에서 바뀌어 있으면(서명 없음·틀림) 변조로 남기고 앱 기록으로 덮는다 */
-  bump(t) {
+  bump(t, why = '') {
     if (this.store.leaseTampered(t)) {
       const msg = '시도 기록(lease.json)이 앱 밖에서 바뀜 (서명 없음·틀림) — 앱 기록으로 덮음';
       t.tamper = [...(t.tamper || []), { at: now(), what: '시도 번호 올림', origin: [], app: [msg] }].slice(-50);
       this.event(t, { type: 'check', status: 'fail', summary: msg });
     }
-    return this.store.bump(t);
+    const n = this.store.bump(t);
+    this.startRun(t, why);
+    return n;
+  }
+
+  /** M3: 새 시도의 실행 기록을 연다 (그때의 요구·계획 버전). 시도 번호가 오를 때마다 (bump·재시작) */
+  startRun(t, why) {
+    const runs = (t.runs ||= []);
+    if (runs.length && runs.at(-1).attempt === t.attempt) return runs.at(-1);
+    runs.push(newRun(t.attempt, why || '새 시도', t.phase, R.approvedVersion(t), t.plan?.version || 0));
+    if (runs.length > MAX_RUNS) t.runs = runs.slice(-MAX_RUNS);
+    return t.runs.at(-1);
+  }
+
+  /** 지금 시도의 실행 기록 (예전 작업처럼 없으면 연다) */
+  run(t) {
+    const last = t.runs?.at(-1);
+    return last && last.attempt === t.attempt ? last : this.startRun(t, '기록 시작 (이 시도 전의 기록 없음)');
+  }
+
+  /** 수정 1차: 지금 승인된 요구·계획 버전 (시도 안에서 바뀔 수 있어 로그·요약마다 남긴다) */
+  versions(t) {
+    return { reqVersion: R.approvedVersion(t), planVersion: t.plan?.version || 0 };
+  }
+
+  /** 실행 기록에 로그 한 줄 (관문 명령·에이전트 호출). 버전은 호출·검사 시작 때 값을 넘기면 그것을 쓴다 */
+  runLog(t, entry) {
+    const r = this.run(t);
+    r.logs.push({ at: now(), ...this.versions(t), ...entry });
+    if (r.logs.length > MAX_RUN_LOGS) r.logs = r.logs.slice(-MAX_RUN_LOGS);
   }
 
   // ───────────── 루프 ─────────────
@@ -834,10 +982,11 @@ export class Runner {
     // intent: 변경 전 의도(재진술·기준 요구). 변경 중 "다시 이해시키기"가 t.intent를 덮어써도 취소하면 이것으로 돌린다.
     const resume = { phase: t.phase, pendingPlan: t.pendingPlan, intent: t.intent };
     const cur = R.approvedReqs(t);
-    this.bump(t);
+    this.bump(t, `요구 변경 (요구 v${R.approvedVersion(t)}에서)`);
     t.reqChange = null;
     t.pendingPlan = null;
     R.openDraft(t, cur, { resume });
+    this.draftFollowups(t);
     t.phase = 'intent_review';
     this.event(t, {
       type: 'review',
@@ -868,6 +1017,12 @@ export class Runner {
     this.screenFeedback(t, d, items, version);
     t.reqs.draft = null;
     t.reqs.approved.push({ version, at: now(), items, diff, revisions: d.revisions });
+    // 후속 제안: 이 버전에 들어갔으면 요구 승인됨 (계획 승인 뒤 활성), 초안에서 빠졌으면 제외
+    for (const f of t.followups || []) {
+      if (f.status !== 'drafted') continue;
+      const live = items.find((r) => r.id === f.reqId);
+      Object.assign(f, live ? { status: 'approved', reqVersion: version, reqText: live.text } : { status: 'dropped', droppedAt: now() });
+    }
     this.dropStaleSession(t, items);
     if (diff.length) t.docSession = null;
     // 바뀌거나 삭제된 요구에 연결된 항목: 세션을 끊고, 완료 항목은 완료 고정을 풀어 재계획 대상으로 돌린다.
@@ -1140,11 +1295,13 @@ export class Runner {
       }
       // 실패 횟수를 올리지 않고 멈춘다. 사용자가 요구 변경 / 재계획 / 그대로 재시도 중에서 고른다.
       item.lastBlocked = { at: now(), reason };
+      this.noteDissent(t, item, 'blocked', reason);
       const undone = violations.length ? ` (규칙 위반 ${violations.length}건은 처리함)` : '';
       this.block(t, `${item.id} 진행 불가 — 에이전트: ${reason}${undone}`, { kind: 'agent', item: item.id });
       return;
     }
     if (res.output.needsReplan) {
+      this.noteDissent(t, item, 'replan', res.output.replanReason || '사유 없음');
       this.toReplan(t, item, `${item.id} 구현 중 에이전트가 재계획을 요청함: ${res.output.replanReason || '사유 없음'}`);
       return;
     }
@@ -1524,10 +1681,12 @@ export class Runner {
         return { stop: true };
       }
       item.lastBlocked = { at: now(), reason };
+      this.noteDissent(t, item, 'blocked', reason);
       this.block(t, `${item.id} 진행 불가 (테스트 준비) — 에이전트: ${reason}`, { kind: 'agent', item: item.id });
       return { stop: true };
     }
     if (res.output.needsReplan) {
+      this.noteDissent(t, item, 'replan', res.output.replanReason || '사유 없음');
       this.toReplan(t, item, `${item.id} 테스트 준비 중 에이전트가 재계획을 요청함: ${res.output.replanReason || '사유 없음'}`);
       return { stop: true };
     }
@@ -1825,8 +1984,9 @@ export class Runner {
     this.store.writeFile(this.store.taskFile(t.id, files.item), one);
     // 패치 무결성: 내보내기·표시 전에 이 해시와 대조한다 (from: 항목 패치의 기준 tree, 다시 만들 때 씀)
     const hash = { all: sha256(all), item: sha256(one) };
-    const cp = { n, item: itemId, title, at: now(), tree, commit, ref, from, files: git.changes(ws, from, tree), filesAll: git.changes(ws, start, tree), patch: files, hash };
+    const cp = { n, item: itemId, title, at: now(), attempt: t.attempt, tree, commit, ref, from, files: git.changes(ws, from, tree), filesAll: git.changes(ws, start, tree), patch: files, hash };
     t.checkpoints = [...(t.checkpoints || []), cp];
+    this.run(t).checkpoints.push({ n, item: itemId, tree, commit, at: cp.at });
     this.event(t, { type: 'checkpoint', item: itemId, status: 'ok', summary: `검증본 ${n} 저장 (${itemId}) — 변경 ${cp.files.length}개, 시작 대비 ${cp.filesAll.length}개`, detail: `ref ${ref}\ncommit ${commit}` });
     return cp;
   }
@@ -1866,12 +2026,24 @@ export class Runner {
       .filter(([k]) => n[k])
       .map(([k, ko]) => `${ko} ${n[k]}`)
       .join(' · ');
+    // M3 (F4·F8): 수락을 사용자 판단까지 보류하는 예외를 분류해 남긴다. 예외만 확인 설정이어도 예외가 있으면 보류한다.
+    const mode = acceptModeOf(t);
+    const exceptions = acceptExceptions(t);
+    t.acceptCheck = { at: now(), mode, exceptions };
+    const held = exceptions.length ? `수락 보류 예외 ${exceptions.length}건 (설정과 무관하게 사용자 판단까지 보류):\n${exceptions.map((e) => `- ${EXCEPTION_KO[e.kind]}: ${e.text}`).join('\n')}` : '';
     this.event(t, {
       type: 'phase',
       status: 'warn',
       summary: `${why} → 사용자 수락 대기 — ${limit || '케이스 단위 실패→통과 확인 적용'}`,
-      detail: counts ? `유형별 증거: ${counts}` : undefined,
+      detail: [counts ? `유형별 증거: ${counts}` : '', held].filter(Boolean).join('\n\n') || undefined,
     });
+    if (mode !== 'exceptions' || exceptions.length) return;
+    // 예외만 확인 + 예외 없음: 자동 완료, 사용자 미확인으로 표시 (나중에 사용자가 확인해 수락·반려할 수 있다)
+    t.acceptance = { decision: 'auto', unconfirmed: true, text: '', at: now(), mode, exceptions, limit, evidence: n, checkpoints: (t.checkpoints || []).length };
+    this.store.appendApproval(t.id, { action: 'auto-complete', mode, exceptions, limit, evidence: n });
+    t.phase = 'done';
+    t.doneAt = now();
+    this.event(t, { type: 'review', status: 'ok', summary: '예외 없음 → 자동 완료 (예외만 확인 설정) — 사용자 미확인' });
   }
 
   /**
@@ -2245,13 +2417,18 @@ export class Runner {
     const maxBudgetUsd = Number.isFinite(left) ? Math.floor(left * 1e6) / 1e6 : undefined;
     // 수정안 호출은 초안 전용 세션이라 계획 대화에 남지 않는다: 여기서 피드백을 쓰면 계획에 전달되지 않고 사라지므로 소모하지 않는다.
     // excluded: 요구 승인 때 폐기된 요구를 가리켜 에이전트 입력에서 뺀 피드백 (사용자 기록에만 남음)
-    const fb = stage === 'intent-revise' ? [] : t.feedback.filter((f) => !f.consumed && !f.excluded);
-    if (fb.length) {
-      prompt += P.feedbackBlock(fb.map((f) => f.text), { reqsLocked: stage !== 'intent' });
-      for (const f of fb) Object.assign(f, { consumed: true, consumedAt: now(), consumedBy: stage });
-    }
+    // M3: 항목에 단 의견(f.item)은 그 항목의 호출에만 붙인다. 작업 전체 피드백은 지금처럼 다음 호출에.
+    if (item && stage !== 'intent-revise') this.holdItemFeedback(t, `${STAGE_KO[stage]} 호출 전`);
+    const fb = stage === 'intent-revise' ? [] : t.feedback.filter((f) => !f.consumed && !f.excluded && !f.held && (!f.item || f.item === item?.id));
+    const general = fb.filter((f) => !f.item);
+    const scoped = fb.filter((f) => f.item);
+    if (general.length) prompt += P.feedbackBlock(general.map((f) => f.text), { reqsLocked: stage !== 'intent' });
+    if (scoped.length) prompt += P.feedbackBlock(scoped.map((f) => f.text), { reqsLocked: true, item: item.id });
+    for (const f of fb) Object.assign(f, { consumed: true, consumedAt: now(), consumedBy: stage, consumedItem: item?.id || null });
     const att = t.attempt;
     const call = `${t.id}:${att}.${++this.seq}`;
+    // 수정 1차: 이 호출이 본 요구·계획 버전 (계획·재계획 호출은 만들 계획안 번호도)
+    const ver = { ...this.versions(t), ...(stage === 'plan' || stage === 'replan' ? { planFor: (t.plan?.version || 0) + 1 } : {}) };
     const cur = { stage, item: item?.id || null, startedAt: now(), call };
     t.current = cur;
     this.event(t, { type: 'agent', stage, item: item?.id, status: 'run', call, summary: `${STAGE_KO[stage]} — 에이전트 호출 (${call})` });
@@ -2282,7 +2459,7 @@ export class Runner {
     if (this.isStale(t, att)) {
       if (this.owns(t)) {
         if (t.current === cur) t.current = null;
-        for (const f of fb) Object.assign(f, { consumed: false, consumedAt: null, consumedBy: null });
+        for (const f of fb) Object.assign(f, { consumed: false, consumedAt: null, consumedBy: null, consumedItem: null });
         t.costUsd = (t.costUsd || 0) + (res.costUsd || 0); // 실제로 쓴 비용은 누적한다
         this.tamperCheck(t, watch, `${STAGE_KO[stage]} 호출(늦은 응답)`, { block: false });
       }
@@ -2295,8 +2472,13 @@ export class Runner {
       item.costUsd = (item.costUsd || 0) + (res.costUsd || 0);
       item.calls = (item.calls || 0) + 1;
     }
+    // M3: 이 시도의 호출 수·비용과 호출 로그(프롬프트·응답)를 남긴다
+    const run = this.run(t);
+    run.calls += 1;
+    run.costUsd += res.costUsd || 0;
+    this.runLog(t, { ...ver, kind: 'agent', stage, item: item?.id || null, call, status: res.ok ? 'ok' : 'fail', log: this.agentLog(t, { call, stage, item, prompt, res, ver }) });
     if (still && !still()) {
-      for (const f of fb) Object.assign(f, { consumed: false, consumedAt: null, consumedBy: null });
+      for (const f of fb) Object.assign(f, { consumed: false, consumedAt: null, consumedBy: null, consumedItem: null });
       this.event(t, {
         type: 'agent',
         stage,
@@ -2310,19 +2492,27 @@ export class Runner {
     }
     // 쓰기 거부 검출: 원본 저장소·앱 상태가 바뀌었으면 응답을 쓰지 않고 막는다
     if (this.tamperCheck(t, watch, `${STAGE_KO[stage]} 호출`, { item: item?.id })) {
-      for (const f of fb) Object.assign(f, { consumed: false, consumedAt: null, consumedBy: null });
+      for (const f of fb) Object.assign(f, { consumed: false, consumedAt: null, consumedBy: null, consumedItem: null });
       return { ok: false, tampered: true, halt: true, error: '원본·앱 상태 변경 검출' };
     }
     // 자식 그룹이 끝났는지 확인하지 못함: 남은 프로세스가 격리 공간을 계속 바꿀 수 있으니 결과를 쓰지 않고 막는다 (기록 유지)
     if (res.reaped === false) {
-      for (const f of fb) Object.assign(f, { consumed: false, consumedAt: null, consumedBy: null });
+      for (const f of fb) Object.assign(f, { consumed: false, consumedAt: null, consumedBy: null, consumedItem: null });
       this.block(t, `${STAGE_KO[stage]} 호출 뒤 ${this.procsReason((t.procs || []).filter((p) => p.stuck))}`, { kind: 'procs', item: item?.id || null });
       return { ok: false, halt: true, error: '자식 프로세스 종료 미확인' };
     }
     if (!res.ok) {
-      for (const f of fb) Object.assign(f, { consumed: false, consumedAt: null, consumedBy: null });
+      for (const f of fb) Object.assign(f, { consumed: false, consumedAt: null, consumedBy: null, consumedItem: null });
     }
     t.agentErrors = res.ok ? 0 : (t.agentErrors || 0) + 1;
+    if (res.ok) {
+      const text = P.summarize(stage, res.output);
+      if (text) {
+        run.summaries.push({ at: now(), ...ver, stage, item: item?.id || null, text: String(text).slice(0, 1000) });
+        if (run.summaries.length > MAX_RUN_SUMMARIES) run.summaries = run.summaries.slice(-MAX_RUN_SUMMARIES);
+      }
+      this.recordFollowups(t, item, stage, call, res.output?.followups);
+    }
     this.event(t, {
       type: 'agent',
       stage,
@@ -2337,6 +2527,49 @@ export class Runner {
   }
 
   // ───────────── M2: 시도·자식 프로세스·쓰기 거부 ─────────────
+
+  /** M3: 에이전트 호출 로그 (프롬프트·응답)를 관문 로그와 같은 폴더에 쓴다. 돌려주는 값: 파일 이름 (못 쓰면 null) */
+  agentLog(t, { call, stage, item, prompt, res, ver = this.versions(t) }) {
+    try {
+      const file = this.store.logFile(t, `${item?.id || 'task'}-${stage}-agent`);
+      const out = res.ok ? JSON.stringify(res.output, null, 2) : `오류: ${res.error || ''}`;
+      const head = [`호출 ${call}`, `단계 ${STAGE_KO[stage] || stage}${item ? ` · 항목 ${item.id}` : ''}`, `시도 ${t.attempt} · 요구 v${ver.reqVersion} · 계획 v${ver.planVersion}${ver.planFor ? ` (계획안 v${ver.planFor}을 만드는 호출)` : ''}`, `비용 ${usd(res.costUsd)}${res.sessionId ? ` · 세션 ${res.sessionId}` : ''}`];
+      fs.writeFileSync(file, `${head.join('\n')}\n\n## 프롬프트\n${prompt}\n\n## 응답 (${res.ok ? '성공' : '실패'})\n${out}\n`);
+      return path.basename(file);
+    } catch {
+      return null;
+    }
+  }
+
+  /** M3: 에이전트의 범위 확대 제안: 기록만 한다 (사용자가 채택해 요구·계획을 다시 승인해야 작업 대상이 됨) */
+  recordFollowups(t, item, stage, call, list) {
+    const texts = (Array.isArray(list) ? list : []).map((x) => String(x || '').trim()).filter(Boolean);
+    if (!texts.length) return;
+    t.followups ||= [];
+    const open = new Set(openFollowups(t).map((f) => f.text));
+    const added = [];
+    for (const text of texts) {
+      if (open.has(text)) continue;
+      open.add(text);
+      const f = { id: `F-${t.followups.length + 1}`, at: now(), item: item?.id || null, stage, call, text: text.slice(0, 2000), status: 'proposed' };
+      t.followups.push(f);
+      added.push(f);
+    }
+    if (!added.length) return;
+    this.event(t, {
+      type: 'review',
+      stage,
+      item: item?.id,
+      status: 'warn',
+      summary: `에이전트 후속 제안 ${added.length}건 기록 — 채택해 요구·계획을 다시 승인하기 전에는 작업 대상이 아님`,
+      detail: added.map((f) => `- ${f.id}: ${f.text}`).join('\n'),
+    });
+  }
+
+  /** M3: 에이전트가 사유를 들어 낸 이견 (진행 불가·재계획 요청). 수락 보류 예외로 센다 */
+  noteDissent(t, item, kind, reason) {
+    t.dissents = [...(t.dissents || []), { at: now(), item: item?.id || null, kind, reason: String(reason || '').slice(0, 1000) }];
+  }
 
   /** 호출 때의 시도 번호(att)가 지금과 다르면 늦은 응답 */
   isStale(t, att) {
@@ -2497,6 +2730,12 @@ export class Runner {
       return { ok: false, halt: true, skipped: true, code: -1, tail: '', durationMs: 0, logFile };
     }
     const watch = this.watch(t);
+    // M3: 검사한 코드 버전 (명령을 돌리기 직전 격리 공간의 tree)와 그때의 요구·계획 버전
+    const ver = this.versions(t);
+    let tree = null;
+    try {
+      tree = git.snapshot(this.dir(t));
+    } catch {}
     const r = await runCommand(reportFile ? withNodeReport(cmd, reportFile) : cmd, this.dir(t), {
       timeoutMs: t.config.gateTimeoutSec * 1000,
       logFile,
@@ -2571,10 +2810,12 @@ export class Runner {
       r.diags?.length ? `위치·규칙·해결법:\n${formatDiags(r.diags)}` : '',
       r.tail.slice(-4000),
     ].filter(Boolean);
+    this.runLog(t, { ...ver, kind: baseline ? 'baseline' : 'gate', stage, item: item.id, call, cmd, code: r.code, status: r.ok ? 'ok' : soft || baseline ? 'warn' : 'fail', tree, log: path.basename(r.logFile) });
     this.event(t, {
       type: baseline ? 'baseline' : 'gate',
       stage,
       item: item.id,
+      tree: tree || undefined,
       status: r.ok ? 'ok' : soft || baseline ? 'warn' : 'fail',
       cmd,
       code: r.code,
@@ -2724,7 +2965,7 @@ export class Runner {
   toReplan(t, item, reason) {
     // 이 항목의 미완료 변경을 보관하고, 새 시도로 (이전 시도의 늦은 응답은 반영하지 않음)
     this.savePartial(t, item.id, 'replan');
-    this.bump(t);
+    this.bump(t, `재계획: ${reason}`.slice(0, 300));
     t.replan = { item: item.id, reason, at: now(), history: item.history.slice(-5) };
     t.phase = 'replanning';
     this.event(t, { type: 'phase', stage: 'replan', item: item.id, status: 'warn', summary: `재계획: ${reason}` });
@@ -2753,8 +2994,71 @@ export class Runner {
     Object.assign(t, { blockReason: null, blockKind: null, blockItem: null, agentErrors: 0 });
   }
 
-  addFeedback(t, text) {
-    t.feedback.push({ at: now(), text, consumed: false });
+  addFeedback(t, text, item = null, target = null) {
+    t.feedback.push({ at: now(), text, consumed: false, ...(item ? { item } : {}), ...(target ? { target } : {}) });
+  }
+
+  /**
+   * 항목의 정체: 연결 요구(정렬)와 그 요구의 승인 문장, 유형, 작업 내용(수정 2차: 제목·완료 조건·검증 명령·테스트·케이스).
+   * 같은 ID라도 이것이 다르면 다른 항목이다 — 같은 요구·유형에 연결된 항목끼리는 작업 내용으로만 구분된다.
+   */
+  itemTarget(t, it) {
+    const reqs = [...new Set((it.reqs || []).map(String))].sort();
+    const texts = new Map(R.approvedReqs(t).map((r) => [r.id, r.text]));
+    return { reqs, reqTexts: reqs.map((id) => texts.get(id) ?? null), kind: it.kind || '', content: itemContent(it) };
+  }
+
+  /**
+   * 수정 1차: 아직 전달하지 않은 항목 의견 중, 그 ID의 지금 항목이 의견을 단 항목과 같은지 확인할 수 없는 것은 보류한다
+   * (계획에서 빠짐, 같은 ID가 다른 요구·유형으로 바뀜, 연결 요구의 문장이 바뀜, 수정 2차: 작업 내용이 바뀜). 보류한 의견은 어느 호출에도 전달하지 않고 기록에 남긴다.
+   */
+  holdItemFeedback(t, when) {
+    // 항목 호출은 실행 중에만 있다. 계획 확인·재계획 중에는 새 계획이 승인될 때(plan-approve → running) 판정한다
+    if (t.phase !== 'running') return [];
+    const held = [];
+    for (const f of t.feedback || []) {
+      if (!f.item || !f.target || f.consumed || f.excluded || f.held) continue;
+      const it = t.items.find((i) => i.id === f.item);
+      let reason = '';
+      if (!it) reason = '그 ID의 항목이 지금 계획에 없음';
+      else {
+        const now_ = this.itemTarget(t, it);
+        if (now_.kind !== f.target.kind || now_.reqs.join('\u0000') !== f.target.reqs.join('\u0000')) reason = '같은 ID의 항목이 다른 요구·유형으로 바뀜';
+        else if (f.target.reqTexts && now_.reqTexts.join('\u0000') !== f.target.reqTexts.join('\u0000')) reason = '연결 요구의 문장이 바뀜';
+        // 수정 2차: 요구·유형이 같아도 작업 내용이 다르면 다른 항목 (내용을 기록하지 않은 예전 의견은 이 대조를 건너뛴다)
+        else if (f.target.content && contentDiff(f.target.content, now_.content)) reason = `같은 ID의 항목이 다른 작업 내용으로 바뀜 (${contentDiff(f.target.content, now_.content)})`;
+      }
+      if (!reason) continue;
+      f.held = { at: now(), when, reason, plan: t.plan.version };
+      held.push(f);
+    }
+    if (held.length) {
+      this.event(t, {
+        type: 'review',
+        status: 'warn',
+        summary: `항목 의견 ${held.length}건 전달 보류 (${when}) — ${held.map((f) => `${f.item}: ${f.held.reason}`).join(' / ')}`,
+        detail: held.map((f) => `- [${f.item}] ${f.text}`).join('\n'),
+      });
+    }
+    return held;
+  }
+
+  followup(t, id) {
+    const f = (t.followups || []).find((x) => x.id === id);
+    if (!f) throw new UserError(`없는 후속 제안: ${id}`);
+    return f;
+  }
+
+  /** 채택한 후속 제안을 열린 요구 초안에 새 요구로 넣는다 (아직 승인 전: 초안의 체크를 풀면 승인 때 빠짐) */
+  draftFollowups(t) {
+    const d = t.reqs.draft;
+    if (!d) return;
+    for (const f of t.followups || []) {
+      if (f.status !== 'adopted') continue;
+      const id = R.nextId([...d.items.map((r) => r.id), ...t.reqs.approved.flatMap((v) => v.items.map((r) => r.id))]);
+      d.items.push({ id, text: f.text, on: true, followup: f.id });
+      Object.assign(f, { status: 'drafted', reqId: id, draftRev: d.rev });
+    }
   }
 
   /**
@@ -2811,7 +3115,7 @@ export class Runner {
   }
 
   event(t, ev) {
-    t.events.push({ at: now(), ...ev });
+    t.events.push({ at: now(), attempt: t.attempt, ...ev });
     this.save(t);
   }
 

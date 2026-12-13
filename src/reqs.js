@@ -99,7 +99,7 @@ export const activeItems = (d) => strip(d.items.filter((r) => r.on));
 export const undecided = (d) => (d?.pending?.changes || []).filter((c) => c.kind !== 'same' && !c.decision);
 
 /** 쓰인 ID 문자열 집합에 없는 가장 작은 REQ-n. 숫자 크기와 상관없이 문자열로 비교하므로 항상 고유하다. */
-function nextId(used) {
+export function nextId(used) {
   const set = used instanceof Set ? used : new Set(used);
   let n = 1;
   while (set.has(`REQ-${n}`)) n += 1;

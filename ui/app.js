@@ -46,7 +46,7 @@ function selectTask(id) {
   task = null;
   itemFilter = null;
   reviewKey = '';
-  for (const s of ['#d-head', '#d-alert', '#d-review', '#d-matrix', '#d-feedback', '#d-handoff', '#d-diff', '#d-violations', '#d-history', '#d-reqs', '#d-events']) $(s).innerHTML = '';
+  for (const s of ['#d-head', '#d-alert', '#d-review', '#d-progress', '#d-results', '#d-matrix', '#d-feedback', '#d-followups', '#d-runs', '#d-log', '#d-f8', '#d-handoff', '#d-diff', '#d-violations', '#d-history', '#d-reqs', '#d-events']) $(s).innerHTML = '';
   for (const k of Object.keys(drawn)) delete drawn[k];
   location.hash = id || '';
 }
@@ -80,7 +80,7 @@ async function refreshList() {
       const pct = p.stages ? Math.round((p.stagesDone / p.stages) * 100) : 0;
       return `<li data-id="${esc(t.id)}" class="${t.id === selected ? 'sel' : ''}">
         <div class="t">${esc(t.title)}</div>
-        <div>${badge(t.phase, t.paused)} <span class="muted">${p.itemsDone}/${p.items} 항목</span></div>
+        <div>${badge(t.phase, t.paused)}${t.unconfirmed ? ' <span class="badge wait">사용자 미확인</span>' : ''} <span class="muted">${p.itemsDone}/${p.items} 항목</span></div>
         <div class="bar"><i style="width:${pct}%"></i></div>
       </li>`;
     })
@@ -122,7 +122,7 @@ showProfile();
 /** 새 작업 폼 → 만들기 요청 본문. 프로필 승인과 빠진 검사의 사유(예외)는 설정이 아니라 승인 기록으로 간다. */
 function newTaskBody(f) {
   const config = {};
-  for (const k of ['profile', 'testAll', 'testDir', 'lint', 'lintFix', 'typecheck', 'maxFailures', 'maxItemUsd', 'maxTaskUsd', 'docTemplate', 'docOutput', 'model', 'effort']) config[k] = f.get(k) ?? '';
+  for (const k of ['profile', 'testAll', 'testDir', 'lint', 'lintFix', 'typecheck', 'maxFailures', 'maxItemUsd', 'maxTaskUsd', 'docTemplate', 'docOutput', 'model', 'effort', 'acceptMode']) config[k] = f.get(k) ?? '';
   config.typecheckOn = f.get('typecheckOn') === 'on';
   const body = { repo: f.get('repo'), title: f.get('title'), request: f.get('request'), config };
   if (config.profile === 'node') {
@@ -367,7 +367,7 @@ function syncApprove() {
 }
 
 function renderReview(t) {
-  const key = `${t.id}|${t.phase}|${JSON.stringify(t.reqs?.draft || null)}|${JSON.stringify(t.pendingPlan || null)}|${t.plan.version}`;
+  const key = `${t.id}|${t.phase}|${JSON.stringify(t.reqs?.draft || null)}|${JSON.stringify(t.pendingPlan || null)}|${t.plan.version}|${t.acceptance?.decision || ''}|${(t.acceptCheck?.exceptions || []).length}`;
   if (key === reviewKey) return;
   reviewKey = key;
   if (panelOf(t) === 'intent' && t.reqs?.draft) {
@@ -406,11 +406,20 @@ function renderReview(t) {
       .join(' · ');
     $('#d-review').innerHTML = `<div class="panel attn" data-task="${esc(t.id)}" data-panel="accept" data-rev="">
       <h3>사용자 수락 대기 — 모든 항목이 자동 검사를 통과함</h3>
+      ${acceptCheckLine(t)}
       ${tally ? `<p data-evidence="1"><b>판정 근거:</b> ${esc(tally)}</p>` : ''}
       ${t.verifyLimit ? `<div class="warnbox" data-limit="1"><b>검증 제한:</b> ${esc(t.verifyLimit)}</div>` : ''}
       <p data-import-state="1">검증본 ${cps.length}개 · 가져오기 ${(t.imports || []).length}회. ${importState(t)}</p>
-      <label>수락·반려 메모 <span class="muted">(반려는 사유 필수)</span><textarea id="rv-text" rows="2"></textarea></label>
+      <label>수락·반려 메모 <span class="muted">(반려는 사유 필수 — 자동 검사가 놓친 문제면 그 내용을 적습니다. 파일럿 집계에 남음)</span><textarea id="rv-text" rows="2"></textarea></label>
       <div class="btns"><button class="primary" data-review="accept">수락 — 작업 완료</button> <button data-review="reject">반려</button></div></div>`;
+    $('#rv-text').value = stash.get(t);
+  } else if (t.phase === 'done' && t.acceptance?.decision === 'auto') {
+    // 예외만 확인: 예외 없는 작업은 자동 완료되고 사용자 미확인으로 남는다. 나중에 확인해 수락·반려를 기록할 수 있다
+    $('#d-review').innerHTML = `<div class="panel" data-task="${esc(t.id)}" data-panel="accept" data-rev="" data-unconfirmed="1">
+      <h3>자동 완료 — 사용자 미확인 <span class="muted">(예외만 확인 설정, 예외 없음 · ${esc(String(t.acceptance.at || '').slice(0, 19).replace('T', ' '))})</span></h3>
+      <p class="muted">확인한 뒤 수락하거나, 문제가 있으면 사유를 적어 반려합니다 (반려 사유는 "수동 확인에서만 발견한 문제"로 집계).</p>
+      <label>확인 메모 <span class="muted">(반려는 사유 필수)</span><textarea id="rv-text" rows="2"></textarea></label>
+      <div class="btns"><button class="primary" data-review="accept">확인 — 수락</button> <button data-review="reject">반려</button></div></div>`;
     $('#rv-text').value = stash.get(t);
   } else {
     $('#d-review').innerHTML = '';
@@ -569,7 +578,9 @@ document.addEventListener('click', (e) => {
           ? { text: $('#pf-reason')?.value ?? '' }
           : a === 'import'
           ? { checkpoint: $('#imp-cp')?.value || 'last', mode: $('#imp-mode')?.value || 'patch', cleanup: Boolean($('#imp-clean')?.checked) }
-          : undefined;
+          : a === 'followup-adopt' || a === 'followup-dismiss'
+            ? { id: b.dataset.id }
+            : undefined;
   act(holder.dataset.task, a, body);
 });
 
@@ -594,7 +605,7 @@ function renderMatrix(t) {
     return;
   }
   const cap = capText(t.config.maxItemUsd);
-  $('#d-matrix').innerHTML = `<table class="matrix"><tr><th>항목</th><th>요구사항</th>${STAGES.map(([, ko]) => `<th>${ko}</th>`).join('')}<th>실패</th><th>호출</th><th>비용 <span class="muted">/ ${esc(cap)}</span></th><th>최근 내용</th></tr>
+  $('#d-matrix').innerHTML = `<table class="matrix"><tr><th>항목</th><th>요구사항</th>${STAGES.map(([, ko]) => `<th>${ko}</th>`).join('')}<th>실패</th><th>호출</th><th>비용 <span class="muted">/ ${esc(cap)}</span></th><th>결과</th><th>최근 내용</th></tr>
     ${t.items
       .map((i) => {
         const blocked = t.phase === 'blocked' && t.blockItem === i.id && t.blockKind === 'agent';
@@ -609,7 +620,7 @@ function renderMatrix(t) {
           return cs.length ? ` — ${esc(cs.map((c) => c.id).join(', '))}` : i.evidence.cmd ? ` — ${esc(i.evidence.cmd)}` : '';
         })()}</div>` : '';
         const diags = i.stage !== 'done' && !blocked ? diagList(i.lastFailure) : '';
-        return `<tr data-item="${esc(i.id)}" class="${itemFilter === i.id ? 'sel' : ''}"><td><b>${esc(i.id)}</b> ${esc(i.title)}${i.kind ? ` <span class="muted">${esc(i.kind)}</span>` : ''}</td><td>${esc(i.reqs.join(', '))}</td>${STAGES.map(([s]) => cell(t, i, s)).join('')}<td class="c ${i.failures ? 'fail' : 'pend'}">${i.failures}/${t.config.maxFailures}</td><td class="c">${i.calls || 0}</td><td class="c">${usd(i.costUsd)}</td><td>${last}${diags}${tf}${ev}</td></tr>`;
+        return `<tr data-item="${esc(i.id)}" class="${itemFilter === i.id ? 'sel' : ''}"><td><b>${esc(i.id)}</b> ${esc(i.title)}${i.kind ? ` <span class="muted">${esc(i.kind)}</span>` : ''}</td><td>${esc(i.reqs.join(', '))}</td>${STAGES.map(([s]) => cell(t, i, s)).join('')}<td class="c ${i.failures ? 'fail' : 'pend'}">${i.failures}/${t.config.maxFailures}</td><td class="c">${i.calls || 0}</td><td class="c">${usd(i.costUsd)}</td><td class="nw" data-outcome="${esc(outcomeOf(t, i).key)}">${esc(outcomeOf(t, i).ko)}</td><td>${last}${diags}${tf}${ev}</td></tr>`;
       })
       .join('')}</table>
     <p class="muted">✓ 통과 · ● 에이전트 작업 중 · ○ 다음 차례 · ✗ 실패 (위첨자 = 그 단계 누적 실패) · 호출·비용 = 그 항목의 에이전트 호출 수와 누적 비용 · 행을 누르면 그 항목 기록만 봅니다.</p>`;
@@ -626,15 +637,172 @@ function renderFeedback(t) {
     t.feedback
       .slice()
       .reverse()
-      .map((f) => `<li>${esc(f.text)} <span class="muted">— ${feedbackState(f)}</span></li>`)
+      .map((f) => `<li>${f.item ? `<span class="tag" data-fb-item="${esc(f.item)}">${esc(f.item)} 항목</span> ` : ''}${esc(f.text)} <span class="muted">— ${feedbackState(f)}</span></li>`)
       .join('') || '<li class="muted">없음</li>';
+  // 항목 의견 대상: 지금 계획의 끝나지 않은 항목 (계획 확인 중이면 계획안의 항목). 고른 값은 목록이 바뀌어도 유지
+  const ids = [...new Set([...t.items.filter((i) => i.stage !== 'done').map((i) => i.id), ...(t.phase === 'plan_review' ? (t.pendingPlan?.items || []).map((i) => i.id) : [])])];
+  once('#fb-item', `${t.id}|${ids.join(',')}`, () => `<option value="">작업 전체</option>${ids.map((id) => `<option value="${esc(id)}">항목 ${esc(id)}</option>`).join('')}`);
 }
 
 /** 피드백 상태. 요구 승인 때 폐기된 요구를 가리켜 뺀 글은 그 사유를 보여 준다 (글은 그대로 남음). */
 function feedbackState(f) {
-  if (f.consumed) return `전달됨 (${esc(STAGE_KO[f.consumedBy] || f.consumedBy)})`;
+  if (f.consumed) return `전달됨 (${esc(STAGE_KO[f.consumedBy] || f.consumedBy)}${f.consumedItem ? ` · ${esc(f.consumedItem)}` : ''})`;
+  if (f.held) return `전달 보류 — ${esc(f.held.reason)} (의견을 단 항목과 같은지 확인할 수 없어 어느 호출에도 보내지 않음)`;
+  if (f.item && !f.excluded) return `대기 중 — ${esc(f.item)}의 다음 호출에 전달`;
   if (f.excluded) return `에이전트에 보내지 않음 (요구 v${esc(f.excluded.version)} ${esc(f.excluded.when || '승인')} 때 — ${esc(f.excluded.reason)})`;
   return '대기 중';
+}
+
+// ───────── M3: 요구별 진척·결과 구분·후속 제안·시도 기록·F8 ─────────
+const OUTCOME_KO = { pending: '대기', active: '진행', fail: '실패', pass: '통과', limited: '검증 제한', refactor: '예외 · 변경 전후', config: '예외 · 설정', satisfied: '예외 · 이미 충족' };
+/** 항목 결과 (서버가 계산해 보냄 — 예전 응답이면 빈 값) */
+const outcomeOf = (t, i) => i.outcome || { key: '', ko: '' };
+const EXCEPTION_KO = { 'req-change': '요구 변경', limit: '검증 제한', followup: '후속 제안 미결정', dissent: '에이전트 이견' };
+const FOLLOWUP_KO = { proposed: '미결정', adopted: '채택 (요구 변경 대기)', drafted: '요구 초안에 들어감', approved: '요구 승인됨 (계획 승인 대기)', active: '활성 (계획에 연결)', dismissed: '접음', dropped: '요구 승인 때 빠짐' };
+const short = (h) => (h ? String(h).slice(0, 8) : '');
+const when = (iso) => (iso ? new Date(iso).toLocaleString('ko-KR') : '');
+
+/** 수락 화면: 수락 방식과 보류 예외 (예외가 있으면 설정과 무관하게 사용자가 판단) */
+function acceptCheckLine(t) {
+  const c = t.acceptCheck;
+  if (!c) return '';
+  const mode = c.mode === 'exceptions' ? '예외만 확인' : '전체 수락';
+  const ex = c.exceptions || [];
+  if (!ex.length) return `<p data-accept-mode="${esc(c.mode)}"><b>수락 방식:</b> ${mode} · <span class="muted">예외 없음으로 분류 (파일럿 집계에 들어감)</span></p>`;
+  return `<div class="warnbox" data-exceptions="${ex.length}"><b>수락 방식: ${mode} — 예외 ${ex.length}건이라 사용자 판단까지 보류</b><ul class="plain">${ex
+    .map((e) => `<li><b>${esc(EXCEPTION_KO[e.kind] || e.kind)}</b> — ${esc(e.text)}</li>`)
+    .join('')}</ul></div>`;
+}
+
+/** 요구별 진척: 승인 요구(현재 버전)마다 상태·연결 항목·마지막 통과 검증본·케이스 증거 */
+function renderProgress(t) {
+  const rows = t.reqProgress || [];
+  once('#d-progress', `${t.id}|${JSON.stringify(rows)}`, () => {
+    if (!rows.length) return '<p class="muted">요구가 승인되면 요구별 진척이 보입니다.</p>';
+    const itemCell = (i) => {
+      const cp = i.checkpoint ? `${i.checkpoint.current ? '' : '이전 '}검증본 ${esc(i.checkpoint.n)} <span class="muted">tree ${code(short(i.checkpoint.tree))} · commit ${code(short(i.checkpoint.commit))}</span>` : '<span class="muted">검증본 없음</span>';
+      const cs = i.cases
+        ? `<div class="muted">${i.cases.red.length ? `변경 전 ${esc(i.cases.red.join(', '))} → ` : ''}통과 ${esc(i.cases.green.join(', ') || '없음')}</div>`
+        : i.evidence?.cmd
+          ? `<div class="muted">검사 명령 ${code(i.evidence.cmd)} → exit ${esc(i.evidence.code)}</div>`
+          : '';
+      return `<div data-req-item="${esc(i.id)}"><b>${esc(i.id)}</b> ${esc(i.title)} <span class="muted">${esc(i.kind)}</span> — ${esc(i.outcome?.ko || i.stage)} · ${cp}${cs}</div>`;
+    };
+    return `<table data-req-progress="1"><tr><th>요구 <span class="muted">(v${esc(rows[0].version)})</span></th><th>내용</th><th>상태</th><th>연결 항목 · 마지막 통과 검증본 · 케이스 증거</th></tr>${rows
+      .map(
+        (r) => `<tr data-req="${esc(r.id)}"><td>${esc(r.id)}</td><td>${esc(r.text)}</td><td class="nw"><span class="st ${esc(r.status)}">${esc(r.statusKo)}</span>${r.unconfirmed ? '<div class="muted">사용자 미확인</div>' : ''}</td><td>${r.items.map(itemCell).join('') || '<span class="uncovered">연결 항목 없음</span>'}</td></tr>`,
+      )
+      .join('')}</table>`;
+  });
+}
+
+/** 결과 구분 집계: 통과·실패·생략·검증 제한·유형별 예외와 호출 수·비용 */
+function renderResults(t) {
+  const r = t.results;
+  once('#d-results', `${t.id}|${JSON.stringify(r || null)}`, () => {
+    if (!r || !t.items.length) return '';
+    const parts = [
+      ['pass', `통과 ${r.pass}`],
+      ['fail', `실패 중 ${r.failingNow} (누적 실패 ${r.failures})`],
+      ['skip', `생략 단계 ${r.skipped}`],
+      ['limited', `항목 검증 제한 ${r.limited}`],
+      ['refactor', `예외 · 변경 전후 ${r.exceptions.refactor}`],
+      ['config', `예외 · 설정 ${r.exceptions.config}`],
+      ['satisfied', `예외 · 이미 충족 ${r.exceptions.satisfied}`],
+      ['calls', `호출 ${r.calls} · ${usd(r.costUsd)}`],
+    ];
+    // 수정 1차: 작업 전체에 걸린 검증 제한(프로필 없음·필수 검사 예외)은 항목 집계와 따로, 범위(완료 항목 전부)와 함께 보인다
+    const tl = r.taskLimit?.limited
+      ? `<div class="warnbox" data-task-limit="1"><b>작업 전체 검증 제한: ${esc(r.taskLimit.text)} — 완료 항목 ${esc(r.taskLimit.items)}개 모두 해당</b> <span class="muted">(아래 통과·예외 수는 항목 판정 기준)</span></div>`
+      : '';
+    return `${tl}<p class="tally" data-results="1">${parts.map(([k, v]) => `<span data-k="${k}">${esc(v)}</span>`).join('')}</p>`;
+  });
+}
+
+/** 에이전트 후속 제안 (범위 확대): 채택하면 요구 변경으로 가고, 요구·계획을 다시 승인해야 활성화된다 */
+function renderFollowups(t) {
+  const list = t.followups || [];
+  once('#d-followups', `${t.id}|${t.phase}|${JSON.stringify(list)}`, () => {
+    if (!list.length) return '<p class="muted">없음</p>';
+    const canAdopt = ['running', 'plan_review', 'replanning', 'accept_review', 'blocked'].includes(t.phase) || (t.phase === 'intent_review' && t.reqs?.draft?.resume);
+    return `<ul class="plain" data-task="${esc(t.id)}">${list
+      .slice()
+      .reverse()
+      .map((f) => {
+        const btns =
+          f.status === 'proposed'
+            ? `${canAdopt ? `<button data-act="followup-adopt" data-id="${esc(f.id)}">채택 — 요구 변경으로</button> ` : ''}<button data-act="followup-dismiss" data-id="${esc(f.id)}">접기</button>`
+            : '';
+        const link = f.reqId ? ` · ${esc(f.reqId)}${f.reqVersion ? ` (요구 v${esc(f.reqVersion)})` : ''}${f.planVersion ? ` · 계획 v${esc(f.planVersion)}` : ''}` : '';
+        return `<li data-followup="${esc(f.id)}"><b>${esc(f.id)}</b> ${esc(f.text)} <span class="muted">— ${esc(f.item || '작업')} ${esc(STAGE_KO[f.stage] || f.stage)} · ${esc(FOLLOWUP_KO[f.status] || f.status)}${link}</span> ${btns}</li>`;
+      })
+      .join('')}</ul>`;
+  });
+}
+
+/** 수정 1차: 로그 한 줄의 요구·계획 버전 (호출·검사 때 값. 계획·재계획 호출은 만들 계획안 번호). 예전 기록은 비움 */
+const verCell = (l) =>
+  l.reqVersion === undefined ? '<td class="muted">—</td>' : `<td class="nw" data-ver="1">요구 v${esc(l.reqVersion)} · ${l.planFor ? `계획안 v${esc(l.planFor)}` : `계획 v${esc(l.planVersion)}`}</td>`;
+/** 시도 기록: 시도마다 그때의 요구·계획 버전, 검사한 코드(관문 tree·검증본 커밋), 로그(열기)와 요약 */
+function renderRuns(t) {
+  const runs = t.runs || [];
+  once('#d-runs', `${t.id}|${runs.length}|${JSON.stringify(runs.at(-1) || null).length}|${t.phase}`, () => {
+    if (!runs.length) return '<p class="muted">없음</p>';
+    return runs
+      .slice()
+      .reverse()
+      .map((r, k) => {
+        const cps = r.checkpoints.length
+          ? `<p><b>검증본</b> ${r.checkpoints.map((c) => `${esc(c.n)} (${esc(c.item)}) tree ${code(short(c.tree))} · commit ${code(short(c.commit))}`).join(' · ')}</p>`
+          : '';
+        const logs = r.logs.length
+          ? `<div class="tscroll"><table><tr><th>시각</th><th>종류</th><th>항목 · 단계</th><th>요구 · 계획</th><th>결과</th><th>검사한 코드</th><th>로그</th></tr>${r.logs
+              .map(
+                (l) => `<tr><td class="nw">${esc(new Date(l.at).toLocaleTimeString('ko-KR', { hour12: false }))}</td><td>${l.kind === 'agent' ? '에이전트' : l.kind === 'baseline' ? '시작 기준' : '관문'}</td><td>${esc([l.item, STAGE_KO[l.stage] || l.stage].filter(Boolean).join(' · '))}${l.cmd ? `<div class="cmd" title="${esc(l.cmd)}">${code(l.cmd)}</div>` : ''}</td>${verCell(l)}<td>${esc(l.status)}${l.code !== undefined && l.kind !== 'agent' ? ` (exit ${esc(l.code)})` : ''}</td><td>${l.tree ? `tree ${code(short(l.tree))}` : ''}</td><td>${l.log ? `<button data-log="${esc(l.log)}">열기</button>` : ''}</td></tr>`,
+              )
+              .join('')}</table></div>`
+          : '<p class="muted">로그 없음</p>';
+        const sums = r.summaries.length ? `<p><b>요약</b></p><ul class="plain">${r.summaries.map((x) => `<li>${esc([x.item, STAGE_KO[x.stage] || x.stage].filter(Boolean).join(' · '))}${x.reqVersion !== undefined ? ` <span class="muted">(요구 v${esc(x.reqVersion)} · 계획 v${esc(x.planVersion)})</span>` : ''}: ${esc(x.text)}</li>`).join('')}</ul>` : '';
+        return `<details data-run="${esc(r.attempt)}"${k === 0 ? ' open' : ''}><summary>시도 ${esc(r.attempt)} · ${esc(r.why)} · 시작 때 요구 v${esc(r.reqVersion)} · 계획 v${esc(r.planVersion)} · 호출 ${esc(r.calls)} · ${usd(r.costUsd)} · ${esc(when(r.at))}</summary>${cps}${logs}${sums}</details>`;
+      })
+      .join('');
+  });
+}
+/** 시도 기록의 로그 열기 */
+$('#d-runs').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-log]');
+  if (!b || !task) return;
+  const id = task.id;
+  const v = view;
+  try {
+    const res = await fetch(`/api/tasks/${encodeURIComponent(id)}/logs/${encodeURIComponent(b.dataset.log)}`);
+    const body = await res.text();
+    if (v !== view || selected !== id) return;
+    if (!res.ok) throw new Error('로그를 열 수 없음');
+    $('#d-log').innerHTML = `<details open><summary>로그 ${esc(b.dataset.log)}</summary><pre>${esc(body)}</pre></details>`;
+  } catch (err) {
+    if (v === view) alert(err.message);
+  }
+});
+
+/** F8 파일럿 집계: 예외 없음으로 분류된 작업의 수락·반려·사용자 미확인·연속 수락, 수동 확인에서만 발견한 문제. 자동 전환 없음 */
+function renderF8(t) {
+  const f = t.f8;
+  once('#d-f8', `${t.id}|${JSON.stringify(f || null)}|${t.config?.acceptMode}`, () => {
+    if (!f) return '<p class="muted">없음</p>';
+    const n = f.noException;
+    const w = f.withException;
+    const finds = f.manualFindings.length
+      ? `<p><b>수동 확인에서만 발견한 문제</b> <span class="muted">(예외 없음 작업의 반려 사유)</span></p><ul class="plain">${f.manualFindings.map((m) => `<li data-finding="${esc(m.task)}">${esc(when(m.at))} · ${esc(m.title || m.task)} — ${esc(m.reason)}</li>`).join('')}</ul>`
+      : '<p class="muted">수동 확인에서만 발견한 문제: 없음</p>';
+    const hint = f.suggest
+      ? `<div class="warnbox">반려 없이 ${esc(n.streak)}건 연속 수락 (기준 ${esc(f.threshold)}건). 알려진 누락을 앱이 잡는지 확인한 뒤 새 작업의 수락 방식을 "예외만 확인"으로 바꿀 수 있습니다 — 앱은 자동으로 바꾸지 않습니다.</div>`
+      : `<p class="muted">전환 검토 기준: 반려 없이 ${esc(f.threshold)}건 연속 수락 (지금 ${esc(n.streak)}건). 앱은 설정을 자동으로 바꾸지 않습니다.</p>`;
+    return `<table data-f8="1"><tr><th></th><th>작업</th><th>수락</th><th>반려</th><th>사용자 미확인</th><th>판단 대기</th><th>연속 수락</th></tr>
+      <tr><td>예외 없음</td><td>${esc(n.total)}</td><td>${esc(n.accepted)}</td><td>${esc(n.rejected)}</td><td>${esc(n.unconfirmed)}</td><td>${esc(n.pending)}</td><td>${esc(n.streak)}</td></tr>
+      <tr><td class="muted">예외 있음 (보류)</td><td>${esc(w.total)}</td><td>${esc(w.accepted)}</td><td>${esc(w.rejected)}</td><td>${esc(w.unconfirmed)}</td><td>${esc(w.pending)}</td><td class="muted">—</td></tr></table>
+      <p class="muted">이 작업의 수락 방식: ${t.config?.acceptMode === 'exceptions' ? '예외만 확인' : '전체 수락'}</p>${finds}${hint}`;
+  });
 }
 
 // 펼쳐 둔 <details>가 1.5초마다 닫히지 않도록, 내용이 바뀔 때만 다시 그린다.
@@ -734,8 +902,13 @@ function render() {
   if (!task) return;
   renderHead(task);
   renderReview(task);
+  renderProgress(task);
+  renderResults(task);
   renderMatrix(task);
   renderFeedback(task);
+  renderFollowups(task);
+  renderRuns(task);
+  renderF8(task);
   renderHandoff(task);
   renderViolations(task);
   renderHistory(task);
@@ -747,7 +920,9 @@ $('#form-feedback').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = e.target.text.value.trim();
   if (!text) return;
-  if (await act(task?.id, 'feedback', { text })) e.target.reset();
+  // 항목을 고르면 그 항목의 다음 호출에만 전달된다 (빈 값 = 작업 전체)
+  const item = e.target.item?.value || '';
+  if (await act(task?.id, 'feedback', item ? { text, item } : { text })) e.target.text.value = '';
 });
 
 async function refresh() {

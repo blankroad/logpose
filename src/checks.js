@@ -79,6 +79,8 @@ export const CASE_KINDS = ['feature', 'fix', 'refactor', 'satisfied'];
 /** 러너 프로필. 지금은 node(node --test)만 (다른 러너는 후속) */
 export const PROFILES = ['node'];
 /** 예외로 뺄 수 있는 필수 검사 (테스트는 뺄 수 없다: 케이스 판정의 바탕) */
+/** M3 수락 방식 */
+export const ACCEPT_MODES = ['all', 'exceptions'];
 export const WAIVABLE = { lint: '린트', typecheck: '타입 검사' };
 /** 비용 상한 설정 (USD). 빈 값이면 상한 없음. */
 export const BUDGET_KEYS = ['maxItemUsd', 'maxTaskUsd'];
@@ -102,6 +104,8 @@ export const DEFAULT_CONFIG = {
   gateTimeoutSec: 600,
   docTemplate: '',
   docOutput: '',
+  // M3 수락 방식 (PLAN-final F4·F8): 'all' 전체 수락(파일럿 기본) | 'exceptions' 예외만 확인 (예외 없는 작업은 자동 완료·사용자 미확인)
+  acceptMode: 'all',
   testGlobs: DEFAULT_TEST_GLOBS,
   protected: DEFAULT_PROTECTED,
   suppressions: DEFAULT_SUPPRESSIONS,
@@ -230,6 +234,7 @@ export const normDir = (d) => {
  */
 export function configErrors(c, waivers = []) {
   const errors = [];
+  if (c.acceptMode !== undefined && !ACCEPT_MODES.includes(c.acceptMode)) errors.push(`acceptMode는 ${ACCEPT_MODES.join(', ')} 중 하나여야 함 (${c.acceptMode})`);
   if (c.profile && !PROFILES.includes(c.profile)) errors.push(`profile은 ${PROFILES.join(', ')} 또는 빈 값이어야 함 (${c.profile})`);
   for (const w of waivers) {
     if (!WAIVABLE[w?.check]) errors.push(w?.check === 'test' ? '테스트 명령은 예외로 뺄 수 없음 (케이스 판정의 바탕)' : `예외로 뺄 수 없는 검사: ${w?.check}`);

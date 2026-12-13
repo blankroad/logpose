@@ -616,3 +616,172 @@ test('M1b 수정1-7: 계획·재계획 승인 표는 케이스 판정 항목의 
     assert.match(h, /테스트 준비가 쓸 수 있는 파일[\s\S]*<code>test\/feature\.test\.mjs<\/code>/, `${kind}: 준비 단계 승인 경로`);
   }
 });
+
+// ───────────── M3: 요구별 진척·결과·항목 피드백·후속 제안·시도 기록·수락·F8 화면 ─────────────
+
+/** 문서 클릭 처리기(data-act 버튼)를 부른다: holder = data-task를 가진 부모, extra = 버튼의 dataset */
+async function clickDocAct(ui, taskId, act, extra = {}) {
+  const holder = { dataset: { task: taskId } };
+  const btn = { dataset: { act, ...extra }, closest: (s) => (s === '[data-task]' ? holder : null) };
+  for (const fn of ui.docHandlers.click || []) fn({ target: { closest: (s) => (s === '[data-act]' ? btn : null) } });
+  await flush();
+}
+const f8Blank = { noException: { total: 0, accepted: 0, rejected: 0, unconfirmed: 0, pending: 0, streak: 0 }, withException: { total: 0, accepted: 0, rejected: 0, unconfirmed: 0, pending: 0 }, manualFindings: [], threshold: 20, suggest: false, autoSwitch: false };
+
+test('M3 화면: 요구별 진척(상태·연결 항목·검증본·케이스 증거), 결과 구분 집계, 항목 결과 열', async () => {
+  const ui = boot();
+  const items = [{ id: 'T1', title: 'slug', kind: 'feature', reqs: ['REQ-1'], stage: 'done', marks: {}, fails: {}, failures: 1, calls: 2, costUsd: 0.02, outcome: { key: 'pass', ko: '통과' } }];
+  const t = mkTask('M', 1, {
+    phase: 'accept_review',
+    items,
+    reqProgress: [
+      {
+        id: 'REQ-1',
+        text: 'slug 요구',
+        version: 2,
+        status: 'pass',
+        statusKo: '통과',
+        unconfirmed: false,
+        items: [{ id: 'T1', title: 'slug', kind: 'feature', stage: 'done', outcome: { key: 'pass', ko: '통과' }, checkpoint: { n: 3, tree: 'a'.repeat(40), commit: 'b'.repeat(40), current: true }, cases: { red: ['c1'], green: ['c1'], recheck: [] }, evidence: { type: 'fail-to-pass' } }],
+      },
+    ],
+    results: { pass: 1, limited: 0, exceptions: { refactor: 0, config: 2, satisfied: 0 }, failingNow: 0, failures: 1, skipped: 3, pending: 0, active: 0, calls: 2, costUsd: 0.02 },
+    acceptCheck: { mode: 'exceptions', exceptions: [{ kind: 'req-change', text: '작업 중 요구가 바뀜 (요구 v1 → v2)' }] },
+    f8: f8Blank,
+  });
+  t.reqs.draft = null;
+  t.reqs.approved = approvedP;
+  await open(ui, t);
+  const p = ui.el('#d-progress').innerHTML;
+  assert.match(p, /<th>요구 <span class="muted">\(v2\)<\/span><\/th>/);
+  assert.match(p, /<span class="st pass">통과<\/span>/);
+  assert.match(p, /검증본 3 <span class="muted">tree <code>aaaaaaaa<\/code> · commit <code>bbbbbbbb<\/code>/);
+  assert.match(p, /변경 전 c1 → 통과 c1/);
+  const r = ui.el('#d-results').innerHTML;
+  assert.match(r, /통과 1/);
+  assert.match(r, /실패 중 0 \(누적 실패 1\)/);
+  assert.match(r, /생략 단계 3/);
+  assert.match(r, /예외 · 설정 2/);
+  assert.match(r, /호출 2 · \$0\.02/);
+  assert.match(ui.el('#d-matrix').innerHTML, /<th>결과<\/th>/);
+  assert.match(ui.el('#d-matrix').innerHTML, /data-outcome="pass">통과</);
+  // 수락 화면: 수락 방식과 보류 예외
+  const rv = ui.el('#d-review').innerHTML;
+  assert.match(rv, /수락 방식: 예외만 확인 — 예외 1건이라 사용자 판단까지 보류/);
+  assert.match(rv, /<b>요구 변경<\/b> — 작업 중 요구가 바뀜/);
+});
+
+test('M3 화면: 자동 완료(사용자 미확인) 작업은 나중에 확인해 수락·반려할 수 있고, F8 집계와 수동 확인에서만 발견한 문제를 보인다', async () => {
+  const ui = boot();
+  const f8 = { ...f8Blank, noException: { total: 3, accepted: 1, rejected: 1, unconfirmed: 1, pending: 0, streak: 1 }, manualFindings: [{ task: 'Z', title: '작업 Z', at: '2026-12-14T00:00:00Z', reason: '대문자 약어 누락' }] };
+  const t = mkTask('U', 1, { phase: 'done', acceptance: { decision: 'auto', unconfirmed: true, at: '2026-12-14T01:02:03.000Z' }, acceptCheck: { mode: 'exceptions', exceptions: [] }, f8, config: { maxFailures: 3, acceptMode: 'exceptions' } });
+  t.reqs.draft = null;
+  t.reqs.approved = approvedP;
+  await open(ui, t);
+  const rv = ui.el('#d-review').innerHTML;
+  assert.match(rv, /자동 완료 — 사용자 미확인/);
+  await ui.fire('#d-review', 'click', ui.panelTarget(rv.replace('class="panel"', 'class="panel attn"'), { review: 'reject' }));
+  const [post] = posts(ui.calls);
+  assert.equal(post.url, '/api/tasks/U/reject');
+  const f = ui.el('#d-f8').innerHTML;
+  assert.match(f, /<tr><td>예외 없음<\/td><td>3<\/td><td>1<\/td><td>1<\/td><td>1<\/td><td>0<\/td><td>1<\/td><\/tr>/);
+  assert.match(f, /대문자 약어 누락/);
+  assert.match(f, /자동으로 바꾸지 않습니다/);
+  assert.match(f, /이 작업의 수락 방식: 예외만 확인/);
+});
+
+test('M3 화면: 항목 피드백 대상 고르기, 후속 제안 채택·접기 요청, 시도 기록의 버전·검사 코드·로그', async () => {
+  const ui = boot();
+  const items = [
+    { id: 'T1', title: 'a', kind: 'chore', reqs: ['REQ-1'], stage: 'done', marks: {}, fails: {}, failures: 0 },
+    { id: 'T2', title: 'b', kind: 'chore', reqs: ['REQ-1'], stage: 'implement', marks: {}, fails: {}, failures: 0 },
+  ];
+  const runs = [
+    { attempt: 1, at: '2026-12-14T00:00:00Z', why: '작업 생성', reqVersion: 0, planVersion: 0, calls: 1, costUsd: 0.01, logs: [], checkpoints: [], summaries: [] },
+    {
+      attempt: 2,
+      at: '2026-12-14T00:01:00Z',
+      why: '계획 v1 승인',
+      reqVersion: 1,
+      planVersion: 1,
+      calls: 1,
+      costUsd: 0.01,
+      logs: [{ at: '2026-12-14T00:01:01Z', kind: 'gate', stage: 'verify', item: 'T1', cmd: 'true', code: 0, status: 'ok', tree: 'c'.repeat(40), log: '0002-T1-verify.log' }],
+      checkpoints: [{ n: 1, item: 'T1', tree: 'c'.repeat(40), commit: 'd'.repeat(40) }],
+      summaries: [{ item: 'T1', stage: 'implement', text: 'a를 씀' }],
+    },
+  ];
+  const t = mkTask('F', 1, {
+    phase: 'running',
+    items,
+    runs,
+    feedback: [{ at: 'x', text: 'T2는 짧게', item: 'T2', consumed: false }],
+    followups: [{ id: 'F-1', text: '캐시', status: 'proposed', item: 'T1', stage: 'implement' }],
+    f8: f8Blank,
+  });
+  t.reqs.draft = null;
+  t.reqs.approved = approvedP;
+  await open(ui, t);
+  assert.equal(ui.el('#fb-item').innerHTML, '<option value="">작업 전체</option><option value="T2">항목 T2</option>', '끝나지 않은 항목만');
+  assert.match(ui.el('#d-feedback').innerHTML, /T2 항목<\/span> T2는 짧게 <span class="muted">— 대기 중 — T2의 다음 호출에 전달/);
+  // 피드백 보내기: 항목을 골랐으면 item을 함께
+  const form = { text: { value: '여기는 이렇게' }, item: { value: 'T2' } };
+  await ui.fire('#form-feedback', 'submit', form);
+  let p = posts(ui.calls).at(-1);
+  assert.equal(p.url, '/api/tasks/F/feedback');
+  assert.deepEqual(p.body, { text: '여기는 이렇게', item: 'T2' });
+  p.respond(t);
+  await flush();
+  // 후속 제안
+  const fu = ui.el('#d-followups').innerHTML;
+  assert.match(fu, /<b>F-1<\/b> 캐시 <span class="muted">— T1 구현 · 미결정/);
+  assert.match(fu, /data-act="followup-adopt" data-id="F-1"/);
+  await clickDocAct(ui, 'F', 'followup-adopt', { id: 'F-1' });
+  p = posts(ui.calls).at(-1);
+  assert.equal(p.url, '/api/tasks/F/followup-adopt');
+  assert.deepEqual(p.body, { id: 'F-1' });
+  // 시도 기록
+  const rr = ui.el('#d-runs').innerHTML;
+  assert.match(rr, /시도 2 · 계획 v1 승인 · 시작 때 요구 v1 · 계획 v1 · 호출 1/);
+  assert.match(rr, /검증본<\/b> 1 \(T1\) tree <code>cccccccc<\/code> · commit <code>dddddddd<\/code>/);
+  assert.match(rr, /<button data-log="0002-T1-verify\.log">열기<\/button>/);
+  assert.match(rr, /T1 · 구현: a를 씀/);
+});
+
+test('M3 수정1: 결과 집계의 작업 전체 검증 제한, 시도 로그별 요구·계획 버전, 보류된 항목 의견 표시', async () => {
+  const ui = boot();
+  const items = [{ id: 'T1', title: 'a', kind: 'feature', reqs: ['REQ-1'], stage: 'done', marks: {}, fails: {}, failures: 0 }];
+  const runs = [
+    {
+      attempt: 1,
+      at: '2026-12-14T00:00:00Z',
+      why: '작업 생성',
+      reqVersion: 0,
+      planVersion: 0,
+      calls: 2,
+      costUsd: 0.02,
+      logs: [{ at: '2026-12-14T00:00:01Z', kind: 'agent', stage: 'plan', item: null, status: 'ok', reqVersion: 1, planVersion: 0, planFor: 1, log: '0001-task-plan-agent.log' }],
+      checkpoints: [],
+      summaries: [],
+    },
+  ];
+  const t = mkTask('V', 1, {
+    phase: 'accept_review',
+    items,
+    runs,
+    feedback: [{ at: 'x', text: '표로', item: 'T2', consumed: false, held: { at: 'y', reason: '같은 ID의 항목이 다른 요구·유형으로 바뀜' } }],
+    results: { pass: 1, limited: 0, exceptions: { refactor: 0, config: 0, satisfied: 0 }, failingNow: 0, failures: 0, skipped: 1, pending: 0, active: 0, calls: 1, costUsd: 0.01, taskLimit: { limited: true, text: '린트 없음', items: 1 } },
+    f8: f8Blank,
+  });
+  t.reqs.draft = null;
+  t.reqs.approved = approvedP;
+  await open(ui, t);
+  const r = ui.el('#d-results').innerHTML;
+  assert.match(r, /data-task-limit="1"/);
+  assert.match(r, /작업 전체 검증 제한: 린트 없음 — 완료 항목 1개 모두 해당/);
+  assert.match(r, /항목 검증 제한 0/);
+  const rr = ui.el('#d-runs').innerHTML;
+  assert.match(rr, /시작 때 요구 v0 · 계획 v0/);
+  assert.match(rr, /<td class="nw" data-ver="1">요구 v1 · 계획안 v1<\/td>/);
+  assert.match(ui.el('#d-feedback').innerHTML, /전달 보류 — 같은 ID의 항목이 다른 요구·유형으로 바뀜/);
+});

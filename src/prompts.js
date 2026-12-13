@@ -53,6 +53,8 @@ export const IMPLEMENT_SCHEMA = obj({
   replanReason: str,
   blocked: { type: 'boolean' },
   blockedReason: str,
+  // M3: 이 항목 범위를 넘는 제안 (기록만 된다. 사용자가 채택해 요구·계획을 다시 승인해야 작업 대상이 된다)
+  followups: strArr,
 });
 export const SUMMARY_SCHEMA = obj({ summary: str });
 export const REVISE_SCHEMA = obj({ reqs: { type: 'array', items: obj({ id: str, text: str }) }, notes: str });
@@ -241,7 +243,8 @@ ${last}
   \`assert.equal(typeof m.fn, 'function')\`처럼 단언으로 확인한다. TypeError 같은 예외로 실패하게 두지 않는다.
 - 요구된 동작을 확인하는 단언을 쓴다. 이 테스트는 실패가 확인되면 잠기고, 구현 뒤 같은 케이스가 통과해야 항목이 끝난다.
 - 동작이 이미 있어서 실패하게 만들 수 없으면 억지로 만들지 말고 needsReplan=true와 replanReason(이미 충족됨)을 반환한다.
-${t.config.lint || t.config.lintFix ? `- 테스트 파일도 린트를 통과해야 한다 (린트: ${t.config.lint ? `\`${t.config.lint}\`` : '없음'}${t.config.lintFix ? `, 자동 수정: \`${t.config.lintFix}\` — 하네스가 잠그기 전에 준비한 테스트에 돌리고 실패 재현을 다시 확인한다` : ''}).\n` : ''}needsReplan·blocked 규칙은 구현과 같다. summary에 무엇을 썼는지 쓴다.`;
+${t.config.lint || t.config.lintFix ? `- 테스트 파일도 린트를 통과해야 한다 (린트: ${t.config.lint ? `\`${t.config.lint}\`` : '없음'}${t.config.lintFix ? `, 자동 수정: \`${t.config.lintFix}\` — 하네스가 잠그기 전에 준비한 테스트에 돌리고 실패 재현을 다시 확인한다` : ''}).\n` : ''}needsReplan·blocked 규칙은 구현과 같다. summary에 무엇을 썼는지 쓴다.
+${FOLLOWUP_RULE}`;
 }
 
 export function implement(t, item) {
@@ -283,7 +286,8 @@ ${red}${fail}${reset}
 억지로 진행하지 말고 needsReplan=true와 replanReason을 반환한다. 아니면 needsReplan=false, replanReason="".
 요구가 서로 모순되거나 지금 환경에서 불가능하면 우회하지 말고 blocked=true와 blockedReason(무엇이 왜 불가능한지)을 반환한다.
 하네스가 작업을 멈추고 사용자에게 사유를 보여 준다 (실패로 세지 않는다). 아니면 blocked=false, blockedReason="".
-summary에는 무엇을 바꿨는지, changedFiles에는 바꾼 파일을 쓴다.`;
+summary에는 무엇을 바꿨는지, changedFiles에는 바꾼 파일을 쓴다.
+${FOLLOWUP_RULE}`;
 }
 
 export function lintFix(t, item, cmd, output, diags = []) {
@@ -342,15 +346,21 @@ ${errors.map((e) => `- ${e}`).join('\n')}`;
  * reqsLocked: 요구가 승인된 뒤의 호출. 피드백은 승인된 요구 안에서 반영하고 요구 목록은 바꾸지 않는다
  * (의도 확인 호출만 피드백으로 요구를 다시 정리한다).
  */
-export function feedbackBlock(texts, { reqsLocked = true } = {}) {
+export function feedbackBlock(texts, { reqsLocked = true, item = null } = {}) {
   const rule = reqsLocked
     ? '\n요구 목록은 바꾸지 않는다. 피드백은 위 승인된 요구사항 안에서 반영한다. 피드백이 요구를 빼거나 더하거나 바꾸라고 하면 따르지 말고 notes(또는 summary)에 "요구 변경은 화면에서 사용자가 해야 함"이라고 적는다. 요구 변경은 화면에서 사용자가 한다.'
     : '';
+  // M3: 특정 항목에 단 의견은 그 항목의 호출에만 따로 붙인다 (작업 전체 피드백과 구분)
+  const title = item ? `## 항목 ${item}에 대한 사용자 피드백 (이 항목에서 반드시 반영한다)` : '## 사용자 피드백 (반드시 반영한다)';
   return `
 
-## 사용자 피드백 (반드시 반영한다)${rule}
+${title}${rule}
 ${texts.map((x) => `- ${x}`).join('\n')}`;
 }
+
+/** M3: 범위 확대 제안 규칙 (구현·테스트 준비) */
+const FOLLOWUP_RULE = `이 항목의 범위를 넘는 개선·추가 기능이 필요해 보이면 구현하지 말고 followups에 한 줄씩 적는다(없으면 빈 배열).
+하네스는 기록만 하고, 사용자가 채택해 요구·계획을 다시 승인해야 작업 대상이 된다.`;
 
 export function summarize(stage, out) {
   if (!out || typeof out !== 'object') return String(out ?? '');
