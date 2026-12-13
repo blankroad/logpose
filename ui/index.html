@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>todo (가칭) — 에이전트 개발 하네스</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<aside>
+  <div class="brand">todo <span class="muted">(가칭)</span></div>
+  <button id="btn-new" class="primary wide">+ 새 작업</button>
+  <ul id="task-list"></ul>
+</aside>
+<main>
+  <section id="view-empty" class="empty">왼쪽에서 작업을 고르거나 새 작업을 만드세요.</section>
+
+  <section id="view-new" hidden>
+    <h1>새 작업</h1>
+    <form id="form-new">
+      <label>저장소 경로 (git 최상위)<input name="repo" required placeholder="~/projects/my-app"></label>
+      <label>제목 <span class="muted">(비우면 요청 첫 줄)</span><input name="title"></label>
+      <label>요청<textarea name="request" rows="6" required placeholder="무엇을 왜 하려는지. 에이전트가 먼저 자기 말로 다시 설명하고, 요구사항(REQ)으로 쪼개서 확인받습니다."></textarea></label>
+      <fieldset>
+        <legend>관문 명령 <span class="muted">(하네스가 직접 실행, 종료 코드 0 = 통과)</span></legend>
+        <label>전체 테스트 (재검증)<input name="testAll" placeholder="npm test / pytest / cargo test"></label>
+        <label>린트<input name="lint" placeholder="npx eslint . / ruff check . / cargo clippy -- -D warnings"></label>
+        <label>린트 자동 수정 <span class="muted">(선택)</span><input name="lintFix" placeholder="ruff check --fix . && ruff format ."></label>
+        <label>최대 실패 횟수 <span class="muted">(넘으면 재계획)</span><input name="maxFailures" type="number" min="1" value="3"></label>
+      </fieldset>
+      <fieldset>
+        <legend>문서화 <span class="muted">(선택: 모든 항목이 끝난 뒤 한 번)</span></legend>
+        <label>형식<select name="docTemplate"><option value="">문서화 안 함</option></select></label>
+        <label>문서 경로 <span class="muted">(저장소 기준)</span><input name="docOutput" placeholder="docs/design/login.md"></label>
+      </fieldset>
+      <fieldset>
+        <legend>에이전트</legend>
+        <label>모델 <span class="muted">(비우면 claude 기본값)</span><input name="model" placeholder="claude-opus-5-5"></label>
+        <label>effort<select name="effort"><option value="">기본값</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+      </fieldset>
+      <p id="new-error" class="error" hidden></p>
+      <button class="primary" type="submit">시작 — 의도 확인부터</button>
+    </form>
+  </section>
+
+  <section id="view-task" hidden>
+    <div id="d-head"></div>
+    <div id="d-alert"></div>
+    <div id="d-review"></div>
+    <h2>진행 상황</h2>
+    <div id="d-matrix"></div>
+    <div class="cols">
+      <div>
+        <h2>피드백 <span class="muted">— 다음 에이전트 호출에 그대로 전달됩니다</span></h2>
+        <form id="form-feedback" class="row">
+          <textarea name="text" rows="2" placeholder="예: 리프레시 토큰은 DB에 저장해줘"></textarea>
+          <button type="submit">보내기</button>
+        </form>
+        <ul id="d-feedback" class="plain"></ul>
+        <h2>계획 이력</h2>
+        <div id="d-history"></div>
+      </div>
+      <div>
+        <h2>기록 <span id="d-filter" class="muted"></span></h2>
+        <ol id="d-events" class="events"></ol>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
