@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Runner } from '../src/runner.js';
 import { Store } from '../src/store.js';
+import { TEST_SANDBOX } from './support/boundary.js';
 
 const templatesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'docs');
 
@@ -45,9 +46,11 @@ function setup(files, script, config = {}) {
   const repo = makeRepo(files);
   const store = new Store(tmp('todo-data-'));
   const agent = new FakeAgent(script);
-  const runner = new Runner({ store, agent, templatesDir });
+  const runner = new Runner({ store, agent, templatesDir, sandbox: TEST_SANDBOX });
   const t = runner.create({ repo, request: '덧셈 함수 add를 만든다', config });
-  return { repo, store, agent, runner, t };
+  // M2: 모든 항목(과 문서)을 통과하면 작업은 사용자 수락 대기(accept_review)로 간다 (예전 done 자리).
+  // M2: 에이전트·관문은 격리 공간에서 돈다. 예전 시험의 repo(작업 트리 검사 대상)는 격리 공간, origin은 원본 저장소다.
+  return { repo: t.workspace.path, origin: repo, store, agent, runner, t };
 }
 
 const write = (repo, f, c) => {
@@ -74,7 +77,7 @@ const item = (over = {}) => ({
   ...over,
 });
 const impl = (fn) => (call) => {
-  fn(call.task.repo, call);
+  fn(call.cwd, call);
   return { summary: '구현함', changedFiles: [], needsReplan: false, replanReason: '' };
 };
 /** 화면에서 본 초안 버전으로 요구를 승인한다. */
@@ -122,7 +125,7 @@ test('전체 흐름: 의도 확인 → 계획 승인 → 검증 실패 후 재�
   planApprove(runner, t.id);
   await runner.kick(t.id);
 
-  assert.equal(t.phase, 'done', JSON.stringify(t.events.slice(-5), null, 1));
+  assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-5), null, 1));
   const it = t.items[0];
   assert.equal(it.stage, 'done');
   assert.equal(it.fails.verify, 1);
@@ -158,7 +161,7 @@ test('허용되지 않은 테스트 수정은 되돌리고, 우회 표시는 실
 
   assert.equal(fs.readFileSync(path.join(repo, 'tests/add.test.js'), 'utf8'), original, '테스트 파일이 원래대로 복구됨');
   assert.equal(t.items[0].fails.implement, 1);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   const check = t.events.find((e) => e.type === 'check' && e.status === 'fail');
   assert.match(check.detail, /tests\/add\.test\.js/);
   assert.match(check.detail, /eslint-disable/);
@@ -192,7 +195,7 @@ test('같은 항목이 maxFailures번 실패하면 재계획 → 사용자 재�
 
   planApprove(runner, t.id);
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   assert.equal(t.plan.version, 2);
   assert.equal(t.plan.history[1].reason, '검증 명령이 항상 실패했음');
   assert.equal(t.items[0].failures, 0, '재계획된 항목은 실패 횟수를 새로 셈');
@@ -246,13 +249,13 @@ test('문서화: 지정 파일만 남기고, 템플릿 제목이 빠지면 다�
       implement: [impl((r) => write(r, 'add.js', 'function add(a, b) { return a + b }\n'))],
       docs: [
         (call) => {
-          write(call.task.repo, 'docs/add.md', '# 개요\n덧셈\n');
-          write(call.task.repo, 'NOTES.md', '계획 메모\n');
+          write(call.cwd, 'docs/add.md', '# 개요\n덧셈\n');
+          write(call.cwd, 'NOTES.md', '계획 메모\n');
           return { summary: '일부만 씀' };
         },
         (call) => {
           const tpl = fs.readFileSync(path.join(templatesDir, 'tech-note.md'), 'utf8');
-          write(call.task.repo, 'docs/add.md', tpl);
+          write(call.cwd, 'docs/add.md', tpl);
           return { summary: '전부 씀' };
         },
       ],
@@ -264,7 +267,7 @@ test('문서화: 지정 파일만 남기고, 템플릿 제목이 빠지면 다�
   await runner.kick(t.id);
   planApprove(runner, t.id);
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   assert.ok(!fs.existsSync(path.join(repo, 'NOTES.md')), '문서 단계에서 지정 밖 파일은 지워짐');
   assert.ok(t.events.some((e) => e.stage === 'docs' && e.status === 'fail' && /템플릿 제목 누락/.test(e.summary)));
 });
@@ -279,7 +282,7 @@ test('에이전트 호출이 연속 실패하면 막힘 상태가 되고, 재개
       return new FakeAgent({ intent: [intentOut()] }).run(call);
     },
   };
-  const runner = new Runner({ store, agent, templatesDir });
+  const runner = new Runner({ store, agent, templatesDir, sandbox: TEST_SANDBOX });
   const t = runner.create({ repo, request: 'x' });
   await runner.kick(t.id);
   assert.equal(t.phase, 'blocked');
@@ -290,9 +293,10 @@ test('에이전트 호출이 연속 실패하면 막힘 상태가 되고, 재개
 });
 
 test('같은 저장소에 끝나지 않은 작업이 있으면 새 작업을 만들 수 없다', async () => {
-  const { runner, repo, t } = setup({ 'README.md': 'x\n' }, { intent: [intentOut()] });
+  const { runner, origin: repo, repo: ws, t } = setup({ 'README.md': 'x\n' }, { intent: [intentOut()] });
   await runner.kick(t.id);
   assert.throws(() => runner.create({ repo, request: 'y' }), /끝나지 않은 작업/);
+  assert.throws(() => runner.create({ repo: ws, request: 'y' }), /격리 공간은 대상 저장소로 쓸 수 없음/);
   runner.act(t.id, 'abort');
   assert.doesNotThrow(() => runner.create({ repo, request: 'y' }));
 });
@@ -444,7 +448,7 @@ test('승인 뒤 계획·재계획·구현·린트 수정·문서 프롬프트 �
       'lint-fix': [impl((r) => write(r, 'add.js', 'function add(a, b) { return a + b }\n'))],
       docs: [
         (call) => {
-          write(call.task.repo, 'docs/add.md', fs.readFileSync(path.join(templatesDir, 'tech-note.md'), 'utf8'));
+          write(call.cwd, 'docs/add.md', fs.readFileSync(path.join(templatesDir, 'tech-note.md'), 'utf8'));
           return { summary: '씀' };
         },
       ],
@@ -460,7 +464,7 @@ test('승인 뒤 계획·재계획·구현·린트 수정·문서 프롬프트 �
   assert.equal(t.phase, 'plan_review', '실패 1회로 재계획');
   planApprove(runner, t.id);
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done', JSON.stringify(t.events.slice(-5), null, 1));
+  assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-5), null, 1));
 
   const after = agent.calls.slice(1);
   assert.deepEqual([...new Set(after.map((c) => c.stage))].sort(), ['docs', 'implement', 'lint-fix', 'plan', 'replan']);
@@ -522,7 +526,7 @@ test('요구 버전 이력은 서버 재시작 뒤에도 남고, 예전 작업 J
   const rev = store2.get('legacy-review');
   assert.deepEqual(rev.reqs.approved, []);
   assert.deepEqual(rev.reqs.draft.items.map((r) => `${r.id}:${r.on}`), ['REQ-1:true', 'REQ-2:true']);
-  const runner2 = new Runner({ store: store2, agent: new FakeAgent({}), templatesDir });
+  const runner2 = new Runner({ store: store2, agent: new FakeAgent({}), templatesDir, sandbox: TEST_SANDBOX });
   assert.throws(() => runner2.act('legacy-review', 'intent-approve', { rev: rev.reqs.draft.rev - 1 }), /최신 초안/);
   toggle(runner2, 'legacy-review', 'REQ-2', false);
   assert.equal(rev.reqs.draft.items[1].on, false);
@@ -593,7 +597,7 @@ test('실행 중 요구 변경: 단계 경계에서 요구 확인 → 재승인 
 
   planApprove(runner, t.id);
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done', JSON.stringify(t.events.slice(-5), null, 1));
+  assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-5), null, 1));
   assert.deepEqual(t.items.map((i) => i.id), ['T2', 'T1']);
   assert.equal(t.items[0].doneAt, t2DoneAt);
   const t1Impl = agent.calls.filter((c) => c.stage === 'implement' && c.item === 'T1');
@@ -731,7 +735,7 @@ test('수정3: 첫 계획 승인 대기에서 요구를 바꾸면 보류한 계�
   assert.equal(stagesOf(agent, 'implement').length, 0, '새 계획 승인 전 구현 0회');
   planApprove(runner, t.id);
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
 });
 
 /** T1(REQ-1), T2(REQ-2) 두 항목. T2 구현 도중 사용자가 요구 변경을 누른다. */
@@ -798,7 +802,7 @@ test('수정4: 같은 내용으로 승인해도 승인 이력과 거절 결정�
   assert.equal(stagesOf(agent, 'implement').length, impls, '계획 재승인 전 구현 없음');
   planApprove(runner, t.id);
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
 });
 
 test('수정4: "요구 변경 취소"는 버전을 만들지 않고 하던 단계로 돌아간다', async () => {
@@ -816,7 +820,7 @@ test('수정4: "요구 변경 취소"는 버전을 만들지 않고 하던 단�
   assert.equal(t.reqs.approved.length, 1, '취소하면 새 버전 없음');
   assert.equal(t.phase, 'running');
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   assert.equal(stagesOf(agent, 'replan').length, 0);
   assert.ok(t.events.some((e) => /요구 변경 취소/.test(e.summary)));
 });
@@ -894,7 +898,7 @@ test('수정7: 예전 형식의 빈 의도 초안도 재시작 뒤 편집 가능
   assert.ok(t.reqs.draft, '빈 목록도 초안');
   assert.deepEqual(t.reqs.draft.items, []);
   const agent = new FakeAgent({ 'intent-revise': [() => ({ reqs: [{ id: 'REQ-1', text: '새 요구' }], notes: '' })] });
-  const runner = new Runner({ store, agent, templatesDir });
+  const runner = new Runner({ store, agent, templatesDir, sandbox: TEST_SANDBOX });
   runner.act(t.id, 'req-revise', { text: '덧셈 요구를 추가해 줘' });
   await runner.kick(t.id);
   assert.deepEqual(t.reqs.draft.pending.changes.map((c) => `${c.id}:${c.kind}`), ['REQ-1:add']);
@@ -1023,7 +1027,7 @@ test('수정2차-3: 예전 JSON을 옮길 때 계획 세션을 끊어, 삭제 �
   assert.equal(store.get('lg-run').planSession, null);
   const t = store.get('lg-review');
   const agent = new FakeAgent({ plan: [{ items: [item({ reqs: ['REQ-1'] })], notes: '' }] });
-  const runner = new Runner({ store, agent, templatesDir });
+  const runner = new Runner({ store, agent, templatesDir, sandbox: TEST_SANDBOX });
   toggle(runner, t.id, 'REQ-2', false);
   approve(runner, t);
   t.paused = false;
@@ -1210,7 +1214,7 @@ test('수정3차-2: 이전 계획안을 본 화면의 승인은 새 재계획안
   assert.equal(t.phase, 'plan_review');
   planApprove(runner, t.id);
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   assert.equal(t.plan.history[0].items[0].title, '새 계획');
 });
 
@@ -1237,7 +1241,7 @@ test('수정3차-2: 식별자가 없는 예전 계획안도 읽을 때 식별자
   const store = new Store(dir);
   const t = store.get('old-plan');
   assert.ok(t.pendingPlan.id, '읽을 때 계획안 식별자를 붙임');
-  const runner = new Runner({ store, agent: new FakeAgent({}), templatesDir });
+  const runner = new Runner({ store, agent: new FakeAgent({}), templatesDir, sandbox: TEST_SANDBOX });
   planApprove(runner, t.id);
   assert.equal(t.phase, 'running');
 });
@@ -1372,7 +1376,7 @@ test('수정4차-1: 요구 변경 화면에서 적은 피드백도 취소로 기
   // fable 경로: 승인 → 구현 호출
   planApprove(runner, t.id);
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done', JSON.stringify(t.events.slice(-4), null, 1));
+  assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-4), null, 1));
   const after = agent.calls.slice(before);
   assert.deepEqual([...new Set(after.map((c) => c.stage))], ['plan', 'implement']);
   for (const c of after) assert.doesNotMatch(c.prompt, GONE, `${c.stage} 프롬프트에 삭제한 요구가 다시 들어감`);
@@ -1407,7 +1411,7 @@ test('수정4차-1: 요구 변경 중 "다시 이해시키기"로 의도 단계�
   assert.equal(t.phase, 'plan_review');
   planApprove(runner, t.id);
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   const after = agent.calls.slice(before);
   assert.deepEqual(after.map((c) => c.stage), ['implement']);
   assert.doesNotMatch(after[0].prompt, GONE);

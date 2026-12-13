@@ -12,10 +12,14 @@ const PHASE = {
   running: ['진행 중', 'run'],
   replanning: ['재계획 중', 'run'],
   docs: ['문서화 중', 'run'],
+  accept_review: ['수락 대기', 'wait'],
   done: ['완료', 'ok'],
+  rejected: ['반려', 'fail'],
   blocked: ['막힘', 'fail'],
+  aborting: ['중단 중 (자식 종료 대기)', 'run'],
   aborted: ['중단', ''],
 };
+const ENDED = ['done', 'aborted', 'rejected'];
 const STAGES = [
   ['implement', '구현'],
   ['verify', '검증'],
@@ -39,7 +43,7 @@ function selectTask(id) {
   task = null;
   itemFilter = null;
   reviewKey = '';
-  for (const s of ['#d-head', '#d-alert', '#d-review', '#d-matrix', '#d-feedback', '#d-violations', '#d-history', '#d-reqs', '#d-events']) $(s).innerHTML = '';
+  for (const s of ['#d-head', '#d-alert', '#d-review', '#d-matrix', '#d-feedback', '#d-handoff', '#d-diff', '#d-violations', '#d-history', '#d-reqs', '#d-events']) $(s).innerHTML = '';
   for (const k of Object.keys(drawn)) delete drawn[k];
   location.hash = id || '';
 }
@@ -153,7 +157,10 @@ function renderHead(t) {
   const cur = t.current
     ? `<div class="now">▶ ${t.current.item ? `${esc(t.current.item)} · ` : ''}${esc(STAGE_KO[t.current.stage] || t.current.stage)} — 에이전트 작업 중 (${since(t.current.startedAt)})</div>`
     : '';
-  const canPause = !['done', 'aborted'].includes(t.phase);
+  const canAbort = !ENDED.includes(t.phase) && t.phase !== 'aborting';
+  // 중단이 자식 종료를 확인하지 못해 멈춰 있으면(활성 루프 없음) 다시 확인 버튼
+  const abortRetry = t.phase === 'aborting' && t.abortWait && !t.active;
+  const canPause = canAbort && t.phase !== 'accept_review';
   $('#d-head').innerHTML = `<div class="head" data-task="${esc(t.id)}">
       <div>
         <h1>${esc(t.title)}</h1>
@@ -162,11 +169,13 @@ function renderHead(t) {
         ${t.reqChange ? '<div class="now muted">요구 변경 대기 — 진행 중인 단계가 끝나면 요구 확인 화면이 열립니다</div>' : ''}
       </div>
       <div class="actions">
-        ${['running', 'plan_review', 'replanning'].includes(t.phase) && !t.reqChange ? '<button data-act="req-change">요구 변경</button>' : ''}
+        ${['running', 'plan_review', 'replanning', 'accept_review'].includes(t.phase) && !t.reqChange ? '<button data-act="req-change">요구 변경</button>' : ''}
         ${canPause ? (t.paused ? '<button data-act="resume">재개</button>' : '<button data-act="pause">일시정지</button>') : ''}
-        ${canPause ? '<button data-act="abort" class="danger">중단</button>' : ''}
+        ${canAbort ? '<button data-act="abort" class="danger">중단</button>' : ''}
+        ${abortRetry ? '<button data-act="abort" class="danger">중단 다시 확인</button>' : ''}
       </div>
-    </div>`;
+    </div>
+    ${abortRetry ? `<div class="warnbox" data-abort-wait="1"><b>중단을 마치지 못함:</b> ${esc(t.abortWait.reason)}</div>` : ''}`;
   // 상한 입력 중에 1.5초 갱신이 입력을 지우지 않도록, 내용이 바뀔 때만 다시 그린다
   const c = t.config || {};
   const key = t.phase === 'blocked' ? [t.id, t.blockKind, t.blockReason, t.blockedFrom, Boolean(t.reqChange), t.costUsd, c.maxItemUsd, c.maxTaskUsd, t.reqs?.draft?.rev].join('|') : `${t.id}|-`;
@@ -182,13 +191,35 @@ function budgetLine(c = {}) {
   return item === '상한 없음' && task === '상한 없음' ? '비용 상한 없음' : `상한 항목 ${item} · 작업 ${task}`;
 }
 
+/** 수락 대기 안내: 마지막 가져오기 기록에 맞춰 원본 작업 트리 적용·전용 브랜치 인계 상태를 보인다 */
+function importState(t) {
+  const list = t.imports || [];
+  const last = list.at(-1);
+  const where = '아래 "격리 공간 · 검증본 · 가져오기"에서 가져옵니다.';
+  if (!last) return `원본에는 아직 아무것도 쓰지 않았습니다 — ${where}`;
+  const applied = list.filter((i) => i.mode !== 'branch').at(-1);
+  const branch = list.filter((i) => i.mode === 'branch').at(-1);
+  const parts = [];
+  if (applied) parts.push(`원본 작업 트리에 검증본 ${esc(applied.checkpoint)}(${esc(applied.item)})까지 적용함 (${esc(String(applied.at || '').slice(0, 19).replace('T', ' '))}, index·HEAD는 그대로 — 커밋은 직접)`);
+  else parts.push('원본 작업 트리는 그대로입니다');
+  if (branch) parts.push(`브랜치 ${esc(branch.branch)}에 검증본 ${esc(branch.checkpoint)}(${esc(branch.item)})까지 인계함 (현재 브랜치·작업 트리는 그대로)`);
+  return `${parts.join(' · ')}.`;
+}
+
 /**
  * 막힘 패널. 진행 불가(에이전트)는 요구 변경 / 재계획 요청 / 그대로 재시도, 비용 상한은 상한 변경 뒤 다시 시도.
  * 요구 변경 중 수정안 호출이 막혔으면 요구 변경을 접고 하던 단계로 돌아갈 수 있다.
  */
 function blockedPanel(t) {
   const kind = t.blockKind || 'error';
-  const title = { agent: '진행 불가 — 에이전트가 멈춤을 요청함 (실패로 세지 않음)', budget: '비용 상한에 닿음 — 다음 호출을 하지 않음' }[kind] || '막힘';
+  const title =
+    {
+      agent: '진행 불가 — 에이전트가 멈춤을 요청함 (실패로 세지 않음)',
+      budget: '비용 상한에 닿음 — 다음 호출을 하지 않음',
+      tamper: '쓰기 거부 위반 — 원본 저장소나 앱 상태가 바뀜 (확인 뒤 다시 시도)',
+      procs: '자식 프로세스 종료를 확인하지 못함 — 기록·잠금 유지 (확인 뒤 다시 시도)',
+      sandbox: '실행 경계(쓰기 차단)를 쓸 수 없음 — 보호되지 않은 실행을 하지 않음',
+    }[kind] || '막힘';
   const fromRun = ['running', 'plan_review', 'replanning'].includes(t.blockedFrom);
   const btns = [`<button class="primary" data-act="resume">${kind === 'agent' ? '그대로 재시도' : '다시 시도'}</button>`];
   if (fromRun && !t.reqChange) btns.push('<button data-act="req-change">요구 변경</button>');
@@ -313,10 +344,101 @@ function renderReview(t) {
         <button data-review="plan-reject-intent">의도부터 다시</button>
       </div></div>`;
     $('#rv-text').value = stash.get(t);
+  } else if (t.phase === 'accept_review') {
+    // M1b 전: 자동 검사 통과 뒤에도 사용자가 수락해야 끝난다. 검증 제한을 함께 보인다.
+    const cps = t.checkpoints || [];
+    $('#d-review').innerHTML = `<div class="panel attn" data-task="${esc(t.id)}" data-panel="accept" data-rev="">
+      <h3>사용자 수락 대기 — 모든 항목이 자동 검사를 통과함</h3>
+      <div class="warnbox" data-limit="1"><b>검증 제한:</b> ${esc(t.verifyLimit || '케이스 단위 실패→통과 확인은 아직 없음(검증 제한)')}</div>
+      <p data-import-state="1">검증본 ${cps.length}개 · 가져오기 ${(t.imports || []).length}회. ${importState(t)}</p>
+      <label>수락·반려 메모 <span class="muted">(반려는 사유 필수)</span><textarea id="rv-text" rows="2"></textarea></label>
+      <div class="btns"><button class="primary" data-review="accept">수락 — 작업 완료</button> <button data-review="reject">반려</button></div></div>`;
+    $('#rv-text').value = stash.get(t);
   } else {
     $('#d-review').innerHTML = '';
   }
 }
+
+const PARTIAL_KO = { abort: '중단', blocked: '막힘', replan: '재계획' };
+const fileList = (fs) => (fs || []).map((f) => `${f.status} ${f.path}`).join(', ');
+/** 격리 공간·검증본·미완료 패치·가져오기·늦은 응답. 고른 값이 1.5초 갱신에 지워지지 않게 내용이 바뀔 때만 다시 그린다. */
+function renderHandoff(t) {
+  const cps = t.checkpoints || [];
+  const parts = t.partials || [];
+  const imps = t.imports || [];
+  const late = t.late || [];
+  const ws = t.workspace;
+  const key = [t.id, t.phase, t.active, cps.length, parts.length, imps.length, late.length, (t.lateProblems || []).length, late.filter((l) => !l.verified).length, ws?.removedAt].join('|');
+  const base = `/api/tasks/${encodeURIComponent(t.id)}`;
+  once('#d-handoff', key, () => {
+    const wsLine = ws ? `<p class="muted">격리 공간 ${code(ws.path)}${ws.removedAt ? ' — 정리함' : ''} · 원본 ${code(t.repo)}</p>` : '<p class="muted">격리 공간 없음 (예전 작업)</p>';
+    const cpRows = cps
+      .map(
+        (c) => `<tr><td>${c.n}</td><td>${esc(c.item)}</td><td>${esc(new Date(c.at).toLocaleString('ko-KR'))}</td><td>${esc(fileList(c.files)) || '<span class="muted">없음</span>'}</td>
+        <td><button data-view="checkpoint:${c.n}:item">항목 diff</button> <button data-view="checkpoint:${c.n}:all">누적 diff</button>
+        <a href="${base}/checkpoints/${c.n}/patch" download>패치 내려받기</a></td></tr>`,
+      )
+      .join('');
+    const ptRows = parts
+      .map(
+        (p) => `<tr><td>${p.n}</td><td>${esc(p.item)}</td><td>${esc(PARTIAL_KO[p.reason] || p.reason)}</td><td>${p.base ? `검증본 ${p.base}` : '작업 시작'} 대비</td><td>${esc(fileList(p.files))}</td>
+        <td><button data-view="partial:${p.n}:all">diff</button> <a href="${base}/partials/${p.n}/patch" download>패치 내려받기</a></td></tr>`,
+      )
+      .join('');
+    const canImport = cps.length && ws && !ws.removedAt && !t.active && t.phase !== 'aborting';
+    const imp = canImport
+      ? `<div class="row" data-task="${esc(t.id)}"><label>검증본<select id="imp-cp"><option value="last">마지막 (${cps.at(-1).n})</option>${cps
+          .map((c) => `<option value="${c.n}">${c.n} · ${esc(c.item)}</option>`)
+          .join('')}</select></label>
+        <label>방식<select id="imp-mode"><option value="patch">패치 — 원본 작업 트리만 바꿈 (index·HEAD 그대로)</option><option value="branch">전용 브랜치 logpose/${esc(t.id)}에 커밋</option></select></label>
+        ${ENDED.includes(t.phase) ? '<label><input type="checkbox" id="imp-clean"> 가져온 뒤 격리 공간 정리</label>' : ''}
+        <button class="primary" data-act="import">가져오기</button></div>
+        <p class="muted">가져오기 전에 원본의 HEAD·브랜치·index·작업 트리가 작업 시작 때와 같은지 확인합니다. 다르거나 패치가 깨끗이 적용되지 않으면 아무것도 쓰지 않고 멈춥니다.</p>`
+      : '';
+    const clean = ws && !ws.removedAt && ENDED.includes(t.phase) && !t.active ? `<div data-task="${esc(t.id)}"><button data-act="cleanup">격리 공간 정리</button></div>` : '';
+    const impList = imps.length
+      ? `<p><b>가져오기 기록</b></p><ul class="plain">${imps
+          .map((i) => `<li>${esc(new Date(i.at).toLocaleString('ko-KR'))} · 검증본 ${i.checkpoint}(${esc(i.item)}) · ${i.mode === 'branch' ? `브랜치 ${code(i.branch)}` : `패치 ${(i.files || []).length}개 파일`}${i.warning ? ` · <span class="error">${esc(i.warning)}</span>` : ''}${
+            i.cleanup ? (i.cleanup.ok ? ' · 격리 공간 정리함' : ` · <span class="error" data-import-cleanup-failed="1">가져오기는 끝남 — 함께 요청한 정리 실패: ${esc(i.cleanup.error)}</span>`) : ''
+          }</li>`)
+          .join('')}</ul>`
+      : '';
+    // 수정 2차: 서명이 확인되지 않은 기록(앱 밖 추가·변경)과 기록 파일 문제(삭제·줄어듦)를 드러낸다. 예전 형식은 따로 표시
+    const lateBad = t.lateProblems || [];
+    const mark = (l) => (l.verified ? '' : l.legacy ? ' · <span class="muted">예전 기록(서명 없음)</span>' : ' · <span class="error" data-late-unverified="1">서명 확인 안 됨 — 앱이 쓴 기록이 아님</span>');
+    const lateList =
+      late.length || lateBad.length
+        ? `<details${lateBad.length ? ' open' : ''}><summary>늦은 응답 ${late.length}건 — 상태에 반영하지 않음${lateBad.length ? ` · <span class="error">기록 문제 ${lateBad.length}건</span>` : ''}</summary>${
+            lateBad.length ? `<ul class="plain">${lateBad.map((p) => `<li class="error" data-late-problem="1">${esc(p.name || '')} ${esc(p.message)}</li>`).join('')}</ul>` : ''
+          }<ul class="plain">${late
+            .map((l) => `<li>${esc(new Date(l.at).toLocaleString('ko-KR'))} · ${esc(STAGE_KO[l.stage] || l.stage || l.type)} · ${code(l.call || '')} 시도 ${esc(l.attempt)} → 현재 ${esc(l.current)}${l.summary ? ` · ${esc(l.summary)}` : ''}${mark(l)}</li>`)
+            .join('')}</ul></details>`
+        : '';
+    return `${wsLine}
+      <p><b>검증본</b> <span class="muted">— 앱 전용 ref, 사용자 브랜치는 만들지 않음</span></p>
+      ${cps.length ? `<table><tr><th>#</th><th>항목</th><th>시각</th><th>이 항목의 변경</th><th></th></tr>${cpRows}</table>` : '<p class="muted">아직 없음</p>'}
+      <p><b>미완료 패치</b> <span class="muted">— 중단·막힘·재계획으로 끝난 항목의 변경 (가져오기에 들어가지 않음)</span></p>
+      ${parts.length ? `<table><tr><th>#</th><th>항목</th><th>사유</th><th>기준</th><th>변경</th><th></th></tr>${ptRows}</table>` : '<p class="muted">없음</p>'}
+      ${imp}${clean}${impList}${lateList}`;
+  });
+}
+
+/** 검증본·미완료 패치 diff 열기 */
+$('#d-handoff').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-view]');
+  if (!b || !task) return;
+  const [kind, n, scope] = b.dataset.view.split(':');
+  const id = task.id;
+  const v = view;
+  try {
+    const r = await api('GET', `/api/tasks/${encodeURIComponent(id)}/${kind === 'checkpoint' ? 'checkpoints' : 'partials'}/${n}${scope === 'item' ? '?scope=item' : ''}`);
+    if (v !== view || selected !== id) return;
+    const title = `${kind === 'checkpoint' ? '검증본' : '미완료 패치'} ${n}${kind === 'checkpoint' ? (scope === 'item' ? ' — 이 항목의 변경' : ' — 작업 시작 대비 누적') : ''}`;
+    $('#d-diff').innerHTML = `<details open><summary>${esc(title)} · 파일 ${r.files.length}개</summary><pre>${esc(r.diff || '(변경 없음)')}</pre></details>`;
+  } catch (err) {
+    if (v === view) alert(err.message);
+  }
+});
 
 /** 계획 승인 화면에서 따로 강조하는 보호 파일 수정 허용 요청. 승인하면 이 경로만 고칠 수 있고 나머지 보호 파일 변경은 되돌린다. */
 function protectedBlock(items) {
@@ -376,7 +498,8 @@ document.addEventListener('click', (e) => {
   if (!b) return;
   const holder = b.closest('[data-task]');
   if (!holder || !task || holder.dataset.task !== task.id) return;
-  if (b.dataset.act === 'abort' && !confirm('이 작업을 중단할까요? 지금까지 바뀐 코드는 그대로 남습니다.')) return;
+  if (b.dataset.act === 'abort' && !confirm('이 작업을 중단할까요? 진행 중인 에이전트·명령을 종료하고, 진행 중이던 항목의 변경은 미완료 패치로 보관합니다.')) return;
+  if (b.dataset.act === 'cleanup' && !confirm('격리 공간을 지울까요? 검증본·미완료 패치 파일은 남지만 이 작업에서 다시 가져올 수는 없습니다.')) return;
   // 막힘 패널의 요구 변경 취소: 패널을 그릴 때의 초안 번호를 보낸다. 상한 저장: 입력한 값 (빈 값 = 상한 없음)
   const a = b.dataset.act;
   const body =
@@ -384,7 +507,9 @@ document.addEventListener('click', (e) => {
       ? { rev: Number(holder.dataset.rev) }
       : a === 'budget'
         ? { maxItemUsd: $('#bg-item')?.value ?? '', maxTaskUsd: $('#bg-task')?.value ?? '' }
-        : undefined;
+        : a === 'import'
+          ? { checkpoint: $('#imp-cp')?.value || 'last', mode: $('#imp-mode')?.value || 'patch', cleanup: Boolean($('#imp-clean')?.checked) }
+          : undefined;
   act(holder.dataset.task, a, body);
 });
 
@@ -530,6 +655,7 @@ function render() {
   renderReview(task);
   renderMatrix(task);
   renderFeedback(task);
+  renderHandoff(task);
   renderViolations(task);
   renderHistory(task);
   renderReqHistory(task);

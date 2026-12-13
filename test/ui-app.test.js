@@ -385,3 +385,111 @@ test('수정4차-2: 의도 패널의 "요구 변경 취소"는 그 패널의 초
   assert.equal(p.url, '/api/tasks/A/req-change-cancel');
   assert.deepEqual(p.body, { rev: 6 });
 });
+
+test('M2-9: 수락 대기 화면은 검증 제한을 보이고 수락·반려를 보낸다. 검증본·미완료 패치를 열고 내려받고 가져올 수 있다', async () => {
+  const ui = boot();
+  const t = mkTask('C', 1, {
+    phase: 'accept_review',
+    verifyLimit: '케이스 단위 실패→통과 확인은 아직 없음(검증 제한)',
+    workspace: { path: '/data/work/C', startTree: 'aaa' },
+    checkpoints: [
+      { n: 1, item: 'T1', at: '2026-12-13T00:00:00.000Z', files: [{ status: 'A', path: 'a.js' }], filesAll: [] },
+      { n: 2, item: 'T2', at: '2026-12-13T00:00:01.000Z', files: [{ status: 'A', path: 'b.js' }], filesAll: [] },
+    ],
+    partials: [{ n: 1, item: 'T3', reason: 'abort', base: 2, files: [{ status: 'M', path: 'a.js' }] }],
+    imports: [],
+    late: [{ at: '2026-12-13T00:00:02.000Z', stage: 'implement', call: 'C:2.5', attempt: 2, current: 3, summary: '늦은 성공' }],
+  });
+  await open(ui, t);
+  const panel = ui.el('#d-review').innerHTML;
+  assert.match(panel, /사용자 수락 대기/);
+  assert.match(panel, /케이스 단위 실패→통과 확인은 아직 없음\(검증 제한\)/);
+  const h = ui.el('#d-handoff').innerHTML;
+  assert.match(h, /href="\/api\/tasks\/C\/checkpoints\/2\/patch"/, '검증본 패치 내려받기');
+  assert.match(h, /href="\/api\/tasks\/C\/partials\/1\/patch"/, '미완료 패치 내려받기');
+  assert.match(h, /data-view="checkpoint:1:item"/);
+  assert.match(h, /data-act="import"/, '가져오기');
+  assert.match(h, /늦은 응답 1건/);
+  assert.doesNotMatch(h, /data-act="cleanup"/, '끝나지 않은 작업은 정리 버튼 없음');
+
+  // diff 열기
+  await ui.fire('#d-handoff', 'click', { closest: (s) => (s === '[data-view]' ? { dataset: { view: 'checkpoint:2:item' } } : null) });
+  await ui.respond('GET', '/api/tasks/C/checkpoints/2?scope=item', { files: [{ status: 'A', path: 'b.js' }], diff: 'diff --git a/b.js b/b.js' });
+  assert.match(ui.el('#d-diff').innerHTML, /diff --git a\/b\.js/);
+
+  // 가져오기: 고른 검증본·방식으로
+  ui.el('#imp-cp').value = '1';
+  ui.el('#imp-mode').value = 'branch';
+  const holder = { dataset: { task: 'C' } };
+  const btn = { dataset: { act: 'import' }, closest: (s) => (s === '[data-task]' ? holder : null) };
+  for (const fn of ui.docHandlers.click) fn({ target: { closest: (s) => (s === '[data-act]' ? btn : null) } });
+  await flush();
+  assert.deepEqual(posts(ui.calls).at(-1).body, { checkpoint: '1', mode: 'branch', cleanup: false });
+  await ui.respond('POST', '/api/tasks/C/import', t);
+
+  // 수락
+  await ui.fire('#d-review', 'click', ui.panelTarget(panel, { review: 'accept' }));
+  assert.equal(posts(ui.calls).at(-1).url, '/api/tasks/C/accept');
+});
+
+test('수정1-6: 수락 대기 안내는 마지막 가져오기 기록에 맞춰 원본 작업 트리 적용·전용 브랜치 인계 상태를 보인다', async () => {
+  const base = { phase: 'accept_review', verifyLimit: 'x', workspace: { path: '/w', startTree: 'a' }, checkpoints: [{ n: 1, item: 'T1', files: [], filesAll: [] }, { n: 2, item: 'T2', files: [], filesAll: [] }], partials: [] };
+  const cases = [
+    [[], /원본에는 아직 아무것도 쓰지 않았습니다/, /적용함|인계함/],
+    [[{ mode: 'patch', checkpoint: 2, item: 'T2', at: '2026-12-13T00:00:00.000Z' }], /원본 작업 트리에 검증본 2\(T2\)까지 적용함/, /아직 아무것도/],
+    [[{ mode: 'branch', checkpoint: 1, item: 'T1', branch: 'logpose/D', at: '2026-12-13T00:00:00.000Z' }], /원본 작업 트리는 그대로입니다 · 브랜치 logpose\/D에 검증본 1\(T1\)까지 인계함/, /아직 아무것도/],
+  ];
+  for (const [imports, yes, no] of cases) {
+    const ui = boot();
+    await open(ui, mkTask('D', 1, { ...base, imports }));
+    const panel = ui.el('#d-review').innerHTML;
+    assert.match(panel, yes);
+    assert.doesNotMatch(panel, no);
+  }
+});
+
+test('수정1-3: 중단이 자식 종료를 확인하지 못해 멈추면 사유와 다시 확인 버튼을 보인다', async () => {
+  const ui = boot();
+  await open(ui, mkTask('E', 1, { phase: 'aborting', active: false, abortWait: { reason: '자식 프로세스 그룹 12(agent)의 종료를 확인하지 못함' } }));
+  const h = ui.el('#d-head').innerHTML;
+  assert.match(h, /중단을 마치지 못함:.*종료를 확인하지 못함/s);
+  assert.match(h, /data-act="abort"[^>]*>중단 다시 확인/);
+});
+
+test('수정2-3: 늦은 응답 기록 중 서명이 확인되지 않은 기록과 기록 파일 문제를 드러내고, 예전 기록은 따로 표시한다', async () => {
+  const ui = boot();
+  const t = mkTask('F', 1, {
+    phase: 'aborted',
+    workspace: { path: '/w', startTree: 'a' },
+    checkpoints: [],
+    partials: [],
+    imports: [],
+    late: [
+      { at: '2026-12-13T00:00:00.000Z', stage: 'implement', attempt: 1, current: 2, verified: true },
+      { at: '2026-12-13T00:00:01.000Z', stage: 'implement', forged: true, verified: false },
+      { at: '2026-12-13T00:00:02.000Z', stage: 'verify', attempt: 1, current: 2, legacy: true, verified: false },
+    ],
+    lateProblems: [{ name: 'late.abcd1234.jsonl', message: '2번째 줄의 서명·순서가 맞지 않음 (앱 밖 추가·변경)' }],
+  });
+  await open(ui, t);
+  const h = ui.el('#d-handoff').innerHTML;
+  assert.match(h, /기록 문제 1건/);
+  assert.match(h, /late\.abcd1234\.jsonl 2번째 줄의 서명·순서가 맞지 않음/);
+  assert.equal((h.match(/data-late-unverified="1"/g) || []).length, 1, '서명 없는 새 기록 1건만 경고');
+  assert.match(h, /예전 기록\(서명 없음\)/);
+});
+
+test('수정3-1: 가져오기는 끝났지만 함께 요청한 정리가 실패했으면 두 결과를 함께 보인다', async () => {
+  const ui = boot();
+  const t = mkTask('G', 1, {
+    phase: 'accepted',
+    workspace: { path: '/w', startTree: 'a' },
+    checkpoints: [{ n: 1, item: 'T1', tree: 'b', at: '2026-12-13T00:00:00.000Z' }],
+    partials: [],
+    imports: [{ at: '2026-12-13T00:00:01.000Z', checkpoint: 1, item: 'T1', mode: 'patch', files: [{ status: 'A', path: 'a.js' }], cleanup: { ok: false, error: 'EBUSY (모의)' } }],
+    late: [],
+  });
+  await open(ui, t);
+  const h = ui.el('#d-handoff').innerHTML;
+  assert.match(h, /data-import-cleanup-failed="1"[^>]*>가져오기는 끝남 — 함께 요청한 정리 실패: EBUSY/);
+});

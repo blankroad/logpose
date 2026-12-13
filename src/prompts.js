@@ -201,6 +201,8 @@ ${item.lastFailure.message}
 
 원인을 고친다. 테스트를 약하게 만들거나 우회해서 통과시키지 않는다.`
     : '';
+  // M2 수정 1차: 재계획 승인으로 격리 공간을 검증본 상태로 되돌렸으면, 이어지는 세션에 알린다 (기억과 파일이 다름)
+  const reset = item.resetNote ? `\n## 알림\n${item.resetNote}\n` : '';
   return `## 작업 항목 ${item.id}: ${item.title}
 충족할 요구사항:
 ${reqs.map((r) => `- ${r.id}: ${r.text}`).join('\n')}
@@ -211,7 +213,7 @@ ${reqs.map((r) => `- ${r.id}: ${r.text}`).join('\n')}
 고쳐도 되는 테스트 파일: ${allowedTests.length ? allowedTests.join(', ') : '없음'}
 고쳐도 되는 보호 파일 (사용자가 승인함): ${allowProtected.length ? allowProtected.map((a) => `${a.path} (${a.reason})`).join(', ') : '없음'}
 ${gateInfo(t.config)}
-${fail}
+${fail}${reset}
 ## 할 일: 구현
 이 항목만 구현한다. 다른 항목의 일은 하지 않는다. 검증 명령을 직접 돌려 봐도 된다.
 구현하다가 계획 자체가 틀렸다고 판단되면(항목을 나눠야 함, 요구사항과 충돌, 선행 작업 누락 등)

@@ -1,9 +1,10 @@
 // 의도 확인 화면의 판단: 승인할 수 있는지, 입력 중인 글을 어디에 보존할지. app.js와 테스트(vm)가 같이 쓴다.
 
-/** 지금 보이는 확인 패널 종류: 'intent' | 'plan' | '' */
+/** 지금 보이는 확인 패널 종류: 'intent' | 'plan' | 'accept' | '' */
 function panelOf(t) {
   if (t.phase === 'intent_review' || t.phase === 'intent_revise') return 'intent';
   if (t.phase === 'plan_review') return 'plan';
+  if (t.phase === 'accept_review') return 'accept';
   return '';
 }
 

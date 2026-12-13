@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { UserError, progress } from './runner.js';
+import { UserError, VERIFY_LIMIT, progress } from './runner.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 
@@ -55,6 +55,10 @@ function detail(t, runner) {
     active: runner.isActive(t.id),
     progress: progress(t),
     items: t.items.map(({ baseTree, sessionId, ...i }) => i),
+    // 늦게 도착해 상태에 반영하지 않은 응답 (재시작 전 프로세스의 응답 포함)
+    late: runner.store.readLate(t.id).slice(-50),
+    lateProblems: runner.store.lateProblems(t.id).map((p) => ({ name: path.basename(p.file), message: p.message })),
+    verifyLimit: VERIFY_LIMIT,
   };
 }
 
@@ -81,6 +85,19 @@ export function createServer({ store, runner, uiDir, templatesDir }) {
 
       if (req.method === 'GET' && parts[1] === 'tasks' && parts.length === 2) {
         return send(res, 200, store.list().map((t) => summary(t, runner)));
+      }
+      // 검증본·미완료 패치 열기: /api/tasks/:id/(checkpoints|partials)/:n[?scope=item] → { entry, files, diff }
+      //                     내려받기: /api/tasks/:id/(checkpoints|partials)/:n/patch[?scope=item]
+      if (req.method === 'GET' && parts[1] === 'tasks' && (parts[3] === 'checkpoints' || parts[3] === 'partials') && (parts.length === 5 || (parts.length === 6 && parts[5] === 'patch'))) {
+        const kind = parts[3] === 'checkpoints' ? 'checkpoint' : 'partial';
+        const scope = url.searchParams.get('scope') === 'item' ? 'item' : 'all';
+        const v = runner.view(parts[2], kind, parts[4], scope);
+        if (!v) return send(res, 404, { error: '없는 검증본·미완료 패치' });
+        if (parts.length === 5) return send(res, 200, { entry: v.entry, files: v.files, diff: v.diff, scope });
+        // 내려받기는 패치 바이트 그대로 (문자 집합을 붙이지 않음: 다른 인코딩 파일의 바이트를 바꾸지 않게)
+        const name = `${parts[2]}-${path.basename(v.file)}`;
+        res.writeHead(200, { 'content-type': 'text/x-diff', 'content-disposition': `attachment; filename="${name}"`, 'cache-control': 'no-store', 'content-length': v.bytes.length });
+        return res.end(v.bytes);
       }
       if (req.method === 'GET' && parts[1] === 'tasks' && parts.length === 3) {
         const t = store.get(parts[2]);

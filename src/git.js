@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-function git(cwd, args, { env, allowFail = false, input } = {}) {
+// raw: 출력을 바이트(Buffer) 그대로 돌려준다 (패치: UTF-8로 풀면 다른 인코딩 파일의 바이트가 바뀐다)
+function git(cwd, args, { env, allowFail = false, input, raw = false } = {}) {
   const r = spawnSync('git', ['-c', 'core.quotePath=false', ...args], {
     cwd,
-    encoding: 'utf8',
+    encoding: raw ? 'buffer' : 'utf8',
     input,
     env: { ...process.env, ...env },
     maxBuffer: 256 * 1024 * 1024,
@@ -26,14 +27,17 @@ export function toplevel(dir) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-/** 현재 작업 트리(.gitignore 제외, 추적 안 된 파일 포함)를 tree 객체로 저장하고 sha를 돌려준다. */
-export function snapshot(root) {
+/**
+ * 현재 작업 트리(.gitignore 제외, 추적 안 된 파일 포함)를 tree 객체로 저장하고 sha를 돌려준다.
+ * exclude: 넣지 않을 저장소 상대 경로 (앱 data 폴더가 저장소 안에 있을 때). HEAD에 있던 그 경로의 항목은 HEAD 그대로 남는다.
+ */
+export function snapshot(root, { exclude = [] } = {}) {
   const idx = path.join(os.tmpdir(), `todo-harness-idx-${crypto.randomUUID()}`);
   const env = { GIT_INDEX_FILE: idx };
   try {
     const head = git(root, ['rev-parse', '--verify', '-q', 'HEAD'], { allowFail: true });
     if (head.status === 0) git(root, ['read-tree', 'HEAD'], { env });
-    git(root, ['add', '-A', '--', '.'], { env });
+    git(root, ['add', '-A', '--', '.', ...exclude.map((p) => `:(exclude,literal)${p}`)], { env });
     return git(root, ['write-tree'], { env }).stdout.trim();
   } finally {
     fs.rmSync(idx, { force: true });
@@ -158,4 +162,155 @@ export function restoreFile(root, tree, file) {
   const exists = hasFile(root, tree, file);
   if (exists) git(root, ['restore', `--source=${tree}`, '--worktree', '--', file]);
   else fs.rmSync(path.join(root, file), { force: true });
+}
+
+// ───────────── 격리 공간 (M2) ─────────────
+// 원본 저장소에는 객체(blob·tree·commit)만 쓰고 작업 트리·index·HEAD·브랜치는 건드리지 않는다.
+
+const ID_ENV = {
+  GIT_AUTHOR_NAME: 'logpose',
+  GIT_AUTHOR_EMAIL: 'logpose@localhost',
+  GIT_COMMITTER_NAME: 'logpose',
+  GIT_COMMITTER_EMAIL: 'logpose@localhost',
+};
+
+/** HEAD 커밋 sha (없으면 null) */
+export function head(root) {
+  const r = git(root, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], { allowFail: true });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+/** 현재 브랜치 ref (분리된 HEAD면 null) */
+export function branch(root) {
+  const r = git(root, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+/** 사용자 index의 서명: 스테이지된 항목 목록의 해시 (index 파일을 다시 쓰지 않는 읽기 전용 명령) */
+export function indexSig(root) {
+  const out = git(root, ['ls-files', '-s', '-z'], { env: { GIT_OPTIONAL_LOCKS: '0' } }).stdout;
+  return crypto.createHash('sha256').update(out).digest('hex');
+}
+
+/** 원본 상태: HEAD·브랜치·index 서명·작업 트리 tree */
+export function state(root, { exclude = [] } = {}) {
+  return { head: head(root), branch: branch(root), index: indexSig(root), tree: snapshot(root, { exclude }) };
+}
+
+/** 기록한 상태와 지금 상태의 차이: 사람이 읽는 문장 목록 (같으면 빈 목록) */
+export function stateDiff(root, expected, cur) {
+  const out = [];
+  if (expected.head !== cur.head) out.push(`HEAD가 바뀜 (${short(expected.head)} → ${short(cur.head)})`);
+  if (expected.branch !== cur.branch) out.push(`브랜치가 바뀜 (${expected.branch || '분리된 HEAD'} → ${cur.branch || '분리된 HEAD'})`);
+  if (expected.index !== cur.index) out.push('index가 바뀜 (스테이징 상태가 다름)');
+  if (expected.tree !== cur.tree) {
+    let list = [];
+    try {
+      list = changes(root, expected.tree, cur.tree).map((c) => `${c.status} ${c.path}`);
+    } catch {}
+    out.push(`작업 트리가 바뀜${list.length ? `: ${list.slice(0, 20).join(', ')}${list.length > 20 ? ` 외 ${list.length - 20}개` : ''}` : ''}`);
+  }
+  return out;
+}
+const short = (s) => (s ? s.slice(0, 10) : '없음');
+
+/** 저장소의 공통 git 폴더 (절대 경로) */
+export function commonDir(root) {
+  const d = git(root, ['rev-parse', '--git-common-dir']).stdout.trim();
+  return path.resolve(root, d);
+}
+
+/**
+ * 격리 공간을 만든다: 원본을 복제(--no-checkout, 원격 제거)하고 작업 트리를 startTree로 채운 뒤 HEAD를 원본 HEAD 커밋에 분리한다.
+ * startTree는 원본 객체 저장소에 있다 (로컬 복제는 objects 폴더를 통째로 복사·링크하므로 같이 온다. 없으면 대체 저장소로 가져온다).
+ * 원본의 .git/info/exclude도 복사해 무시 규칙을 맞춘다.
+ */
+export function createWorkspace(origin, dir, startTree) {
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  git(path.dirname(dir), ['clone', '-q', '--no-checkout', '--', origin, dir]);
+  git(dir, ['remote', 'remove', 'origin'], { allowFail: true });
+  if (git(dir, ['cat-file', '-e', `${startTree}^{tree}`], { allowFail: true }).status !== 0) {
+    // 대체 저장소로 원본 객체를 잠시 빌려 시작 커밋을 만든 뒤 격리 공간에 다시 담는다
+    const alt = path.join(dir, '.git', 'objects', 'info', 'alternates');
+    fs.writeFileSync(alt, `${path.join(commonDir(origin), 'objects')}\n`);
+    const c = git(dir, ['commit-tree', startTree, '-m', 'logpose start'], { env: ID_ENV }).stdout.trim();
+    git(dir, ['update-ref', 'refs/logpose/start-objects', c]);
+    git(dir, ['repack', '-a', '-d', '-q']);
+    fs.rmSync(alt, { force: true });
+  }
+  const ex = path.join(commonDir(origin), 'info', 'exclude');
+  if (fs.existsSync(ex)) {
+    fs.mkdirSync(path.join(dir, '.git', 'info'), { recursive: true });
+    fs.copyFileSync(ex, path.join(dir, '.git', 'info', 'exclude'));
+  }
+  git(dir, ['read-tree', '-u', '--reset', startTree]);
+  const h = head(origin);
+  if (h && git(dir, ['cat-file', '-e', `${h}^{commit}`], { allowFail: true }).status === 0) git(dir, ['update-ref', '--no-deref', 'HEAD', h]);
+  // 복제가 만든 로컬 브랜치는 지운다 (격리 공간에도 브랜치를 남기지 않음: 검증본은 앱 전용 ref)
+  for (const ref of git(dir, ['for-each-ref', '--format=%(refname)', 'refs/heads']).stdout.split('\n').filter(Boolean)) {
+    git(dir, ['update-ref', '-d', ref], { allowFail: true });
+  }
+  return { head: h };
+}
+
+/** tree로 커밋 객체를 만든다 (ref는 따로) */
+export function commitTree(root, tree, parents, message) {
+  const args = ['commit-tree', tree, ...parents.filter(Boolean).flatMap((p) => ['-p', p]), '-m', message];
+  return git(root, args, { env: ID_ENV }).stdout.trim();
+}
+
+export function updateRef(root, ref, sha) {
+  git(root, ['update-ref', ref, sha]);
+}
+
+/** a → b 바이너리 패치 (git apply로 적용할 수 있는 형식). 바이트 그대로의 Buffer (같으면 빈 Buffer) */
+export function diffPatch(root, a, b) {
+  if (a === b) return Buffer.alloc(0);
+  return git(root, ['diff', '--binary', '--full-index', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', a, b], { raw: true }).stdout;
+}
+
+/** 패치(Buffer)를 작업 트리에만 적용 (index·HEAD 불변). check면 확인만, reverse면 되돌림. 실패하면 { ok:false, error } */
+export function applyPatch(root, patch, { check = false, reverse = false } = {}) {
+  if (!patch?.length) return { ok: true };
+  const args = ['apply', '--binary', '--whitespace=nowarn', ...(check ? ['--check'] : []), ...(reverse ? ['-R'] : []), '-'];
+  const r = git(root, args, { input: patch, allowFail: true, env: { GIT_OPTIONAL_LOCKS: '0' } });
+  return r.status === 0 ? { ok: true } : { ok: false, error: (r.stderr || r.stdout).trim() };
+}
+
+/**
+ * 격리된 후보: tree에 패치를 적용한 결과 tree를 임시 index로만 만든다 (작업 트리·사용자 index 불변).
+ * 원본에 적용하기 전에 결과가 고른 검증본과 정확히 같은지 확인하는 데 쓴다. 실패하면 { ok:false, error }
+ */
+export function applyToTree(root, tree, patch) {
+  if (!patch?.length) return { ok: true, tree };
+  const idx = path.join(os.tmpdir(), `todo-harness-idx-${crypto.randomUUID()}`);
+  const env = { GIT_INDEX_FILE: idx };
+  try {
+    git(root, ['read-tree', tree], { env });
+    const r = git(root, ['apply', '--cached', '--binary', '--whitespace=nowarn', '-'], { input: patch, allowFail: true, env });
+    if (r.status !== 0) return { ok: false, error: (r.stderr || r.stdout).trim() };
+    return { ok: true, tree: git(root, ['write-tree'], { env }).stdout.trim() };
+  } finally {
+    fs.rmSync(idx, { force: true });
+  }
+}
+
+/**
+ * 격리 공간의 작업 트리를 target tree 상태로 되돌린다 (추적 안 된 새 파일도 지움, 무시 파일은 그대로).
+ * cur: 지금 작업 트리의 스냅샷 tree. 격리 공간의 index를 cur로 맞춘 뒤 target으로 바꾸며 파일을 고친다.
+ */
+export function resetTree(root, cur, target) {
+  git(root, ['read-tree', '--reset', cur]);
+  git(root, ['read-tree', '-u', '--reset', target]);
+}
+
+/** ref의 sha (없으면 null) */
+export function refSha(root, ref) {
+  const r = git(root, ['rev-parse', '--verify', '-q', ref], { allowFail: true });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+/** 원본에서 격리 공간의 ref를 가져와 원본의 branch(refs/heads/…)로 만든다. 현재 브랜치·HEAD·index·작업 트리는 그대로. */
+export function fetchBranch(origin, ws, srcRef, dstRef) {
+  git(origin, ['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--', ws, `+${srcRef}:${dstRef}`]);
 }

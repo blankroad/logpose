@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { ClaudeCliAgent } from '../src/agent.js';
 import { Runner } from '../src/runner.js';
 import { Store } from '../src/store.js';
+import { TEST_SANDBOX } from './support/boundary.js';
 
 const templatesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'docs');
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -44,9 +45,11 @@ function setup(files, script, config = {}) {
   const repo = makeRepo(files);
   const store = new Store(tmp('todo-data-'));
   const agent = new FakeAgent(script);
-  const runner = new Runner({ store, agent, templatesDir });
+  const runner = new Runner({ store, agent, templatesDir, sandbox: TEST_SANDBOX });
   const t = runner.create({ repo, request: '덧셈 함수 add를 만든다', config });
-  return { repo, store, agent, runner, t };
+  // M2: 모든 항목(과 문서)을 통과하면 작업은 사용자 수락 대기(accept_review)로 간다 (예전 done 자리).
+  // M2: 에이전트·관문은 격리 공간에서 돈다. 예전 시험의 repo(작업 트리 검사 대상)는 격리 공간, origin은 원본 저장소다.
+  return { repo: t.workspace.path, origin: repo, store, agent, runner, t };
 }
 
 const write = (repo, f, c) => {
@@ -69,7 +72,7 @@ const item = (over = {}) => ({
 });
 const done = (over = {}) => ({ summary: '구현함', changedFiles: [], needsReplan: false, replanReason: '', blocked: false, blockedReason: '', ...over });
 const impl = (fn, over) => (call) => {
-  fn(call.task.repo, call);
+  fn(call.cwd, call);
   return done(over);
 };
 const ADD = 'export function add(a, b) { return a + b }\n';
@@ -140,7 +143,7 @@ test('M1a-2: testFiles는 이 항목에서 만들었거나 항목 시작 때 있
     { intent: [intentOut()], plan: [{ items: [item()], notes: '' }], implement: [impl((r) => (write(r, 'add.js', ADD), write(r, 'test/add.test.js', ADD_TEST)))] },
   );
   await toRunning(a.runner, a.t);
-  assert.equal(a.t.phase, 'done', JSON.stringify(a.t.events.slice(-4), null, 1));
+  assert.equal(a.t.phase, 'accept_review', JSON.stringify(a.t.events.slice(-4), null, 1));
   assert.deepEqual(a.t.items[0].testEvidence, [{ file: 'test/add.test.js', how: '이 항목에서 추가·변경' }]);
   assert.equal(read(a.repo, 'test/add.test.js'), ADD_TEST, 'testFiles는 test-tamper로 되돌리지 않음');
 
@@ -150,7 +153,7 @@ test('M1a-2: testFiles는 이 항목에서 만들었거나 항목 시작 때 있
     { intent: [intentOut()], plan: [{ items: [item({ kind: 'fix' })], notes: '' }], implement: [impl((r) => write(r, 'add.js', ADD))] },
   );
   await toRunning(b.runner, b.t);
-  assert.equal(b.t.phase, 'done');
+  assert.equal(b.t.phase, 'accept_review');
   assert.deepEqual(b.t.items[0].testEvidence, [{ file: 'test/add.test.js', how: '기존 테스트 재사용 (항목 시작 때 있던 파일)' }]);
 
   // 무시되는 파일
@@ -202,7 +205,7 @@ test('M1a-10·15: 허용 없이 package.json 테스트 스크립트를 바꾸면
   assert.equal(read(a.repo, 'package.json'), pkg, 'package.json 되돌림');
   assert.equal(read(a.repo, '.gitignore'), 'node_modules\n', '.gitignore 되돌림');
   assert.equal(a.t.items[0].fails.implement, 1, '실패 +1');
-  assert.equal(a.t.phase, 'done');
+  assert.equal(a.t.phase, 'accept_review');
   assert.deepEqual(
     a.t.violations[0].list.map((v) => [v.kind, v.file]).sort(),
     [
@@ -226,7 +229,7 @@ test('M1a-10·15: 허용 없이 package.json 테스트 스크립트를 바꾸면
   assert.deepEqual(b.t.pendingPlan.items[0].allowProtected, allow, '승인 화면이 볼 수 있게 계획안에 남음');
   b.runner.act(b.t.id, 'plan-approve', { plan: b.t.pendingPlan.id });
   await b.runner.kick(b.t.id);
-  assert.equal(b.t.phase, 'done');
+  assert.equal(b.t.phase, 'accept_review');
   assert.equal(read(b.repo, 'package.json'), cheat, '승인된 경로는 그대로');
   assert.equal(b.t.violations, undefined);
   assert.match(b.agent.calls.find((c) => c.stage === 'implement').prompt, /고쳐도 되는 보호 파일 \(사용자가 승인함\): package\.json \(테스트 스크립트에 새 테스트 폴더 추가\)/);
@@ -262,8 +265,8 @@ test('M1a-4②: 에이전트 호출이 실패로 끝나도 그동안 바꾼 것�
       plan: [{ items: [item({ kind: 'chore', testFiles: [] })], notes: '' }],
       implement: [
         (call) => {
-          write(call.task.repo, 'test/old.test.js', 'nothing\n');
-          write(call.task.repo, 'pyproject.toml', '[tool.pytest]\naddopts = "-k nothing"\n');
+          write(call.cwd, 'test/old.test.js', 'nothing\n');
+          write(call.cwd, 'pyproject.toml', '[tool.pytest]\naddopts = "-k nothing"\n');
           throw new Error('호출 시간 초과');
         },
         impl((r) => write(r, 'add.js', ADD)),
@@ -271,7 +274,7 @@ test('M1a-4②: 에이전트 호출이 실패로 끝나도 그동안 바꾼 것�
     },
   );
   await toRunning(runner, t);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   assert.equal(read(repo, 'test/old.test.js'), orig);
   assert.equal(read(repo, 'pyproject.toml'), '[tool.pytest]\n');
   assert.equal(t.items[0].failures, 0, '실패 호출은 에이전트 오류로만 셈 (항목 실패 아님)');
@@ -303,7 +306,7 @@ test('M1a-4③: 재계획 승인 뒤에도 이전 위반 기록이 남고, 같�
   assert.equal(t.violations.length, 1, '재계획 승인 뒤에도 위반 기록');
   assert.deepEqual([t.violations[0].plan, t.violations[0].item, t.violations[0].list[0].file], [1, 'T1', '.flake8']);
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
 });
 
 // ───────────── 기본 5 + 보강 1: 사전 실패, 실행 결과 판정 ─────────────
@@ -315,7 +318,7 @@ test('M1a-5: 항목 시작 때 이미 실패하던 전체 테스트는 통과 �
     { testAll: "grep -q 'return a + b' add.js" },
   );
   await toRunning(runner, t);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   const [b] = events(t, (e) => e.type === 'baseline');
   assert.equal(b.status, 'warn');
   assert.match(b.summary, /항목 시작 기준 — .* → exit 2 · 이미 실패 중 1건 \(원인 미분류\)/, 'add.js가 없어 grep은 exit 2');
@@ -331,7 +334,7 @@ test('M1a-5: 항목 시작 때 이미 실패하던 전체 테스트는 통과 �
 
 test('M1a-6: testReport=node 설정은 node --test 전체 테스트 명령이 있어야 만들 수 있다', () => {
   const repo = makeRepo({ 'a.txt': 'a' });
-  const runner = new Runner({ store: new Store(tmp('todo-data-')), agent: new FakeAgent({}), templatesDir });
+  const runner = new Runner({ store: new Store(tmp('todo-data-')), agent: new FakeAgent({}), templatesDir, sandbox: TEST_SANDBOX });
   assert.throws(() => runner.create({ repo, request: 'x', config: { testReport: 'node', testAll: 'npm test' } }), /`node --test`로 시작해야 함/);
   assert.throws(() => runner.create({ repo, request: 'x', config: { testReport: 'node' } }), /전체 테스트 명령이 필요함/);
   assert.throws(() => runner.create({ repo, request: 'x', config: { maxItemUsd: 'abc' } }), /항목당 비용 상한은 0보다 큰 숫자/);
@@ -380,7 +383,7 @@ test('M1a-7: 실제 node --test — 올바른 구현은 완료되고, 옵션으�
     { testReport: 'node', testAll: 'node --test' },
   );
   await toRunning(runner, t);
-  assert.equal(t.phase, 'done', JSON.stringify(t.events.slice(-4), null, 1));
+  assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-4), null, 1));
   const gates = events(t, (e) => e.type === 'gate');
   assert.match(gates[0].detail, /새 skip 1건: test\/add\.test\.js › later/);
   assert.equal(gates[0].code, 0);
@@ -415,7 +418,7 @@ test('M1a-11·12: 에이전트가 진행 불가를 알리면 실패를 세지 �
   assert.match(a.agent.calls.find((c) => c.stage === 'implement').prompt, /blocked=true와 blockedReason/);
   a.runner.act(a.t.id, 'resume');
   await a.runner.kick(a.t.id);
-  assert.equal(a.t.phase, 'done');
+  assert.equal(a.t.phase, 'accept_review');
 
   // 재계획 요청
   const b = mk({ replan: [{ reason: '요구에 맞게 나눔', items: [item({ kind: 'chore', testFiles: [] })], notes: '' }] });
@@ -446,7 +449,7 @@ test('M1a-11: 사유 없는 진행 불가는 받지 않고 실패로 센다', as
     },
   );
   await toRunning(runner, t);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   assert.equal(t.items[0].fails.implement, 1);
   assert.match(t.items[0].history[0].message, /사유\(blockedReason\)가 없음/);
 });
@@ -488,7 +491,7 @@ test('M1a-13·14·15: 항목 상한에 닿으면 다음 호출을 하지 않고 
   runner.act(t.id, 'budget', { maxItemUsd: '0.05' });
   runner.act(t.id, 'resume');
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   assert.equal(t.items[0].calls, 3);
 });
 
@@ -544,7 +547,7 @@ test('수정1차-1: 재계획으로 이어지는 항목 앞에 들어간 항목�
   runner.act(t.id, 'plan-approve', { plan: t.pendingPlan.id });
   assert.equal(t.items.find((i) => i.id === 'T1').baseTree, base, '같은 id는 처음 baseTree 유지 (4③)');
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done', JSON.stringify(t.events.slice(-4), null, 1));
+  assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-4), null, 1));
   assert.equal(read(repo, 'test/t0.test.js'), T0_TEST, 'T0의 새 테스트가 남음');
   assert.equal(read(repo, 'package.json'), PKG_T0, 'T0이 승인받아 고친 보호 파일이 남음');
   assert.equal(t.violations, undefined, 'T1 위반 기록 없음');
@@ -560,7 +563,7 @@ test('수정1차-1: 이어지는 항목이 앞 항목의 결과를 허용 없이
   await toRunning(runner, t);
   runner.act(t.id, 'plan-approve', { plan: t.pendingPlan.id });
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   assert.equal(read(repo, 'test/t0.test.js'), T0_TEST, 'T0 완료 때 내용으로 복구');
   assert.equal(read(repo, 'package.json'), PKG_T0, 'T0이 승인받은 내용으로 복구 (T1은 허용 없음)');
   const t1 = t.items.find((i) => i.id === 'T1');
@@ -576,7 +579,7 @@ test('수정1차-1: 이어지는 항목이 앞 항목이 만든 테스트를 tes
   await toRunning(runner, t);
   runner.act(t.id, 'plan-approve', { plan: t.pendingPlan.id });
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done');
+  assert.equal(t.phase, 'accept_review');
   assert.deepEqual(t.items.find((i) => i.id === 'T1').testEvidence, [{ file: 'test/t0.test.js', how: '기존 테스트 재사용 (앞선 항목 T0 완료 때 있던 파일)' }]);
 });
 
@@ -681,10 +684,10 @@ test('수정1차-6: 앱 데이터 폴더가 대상 저장소 안이어도 junit 
     plan: [{ items: [item({ verify: 'node --test test/add.test.js' })], notes: '' }],
     implement: [impl((r) => (write(r, 'add.js', ADD), write(r, 'test/add.test.js', ADD_TEST)))],
   });
-  const runner = new Runner({ store, agent, templatesDir });
+  const runner = new Runner({ store, agent, templatesDir, sandbox: TEST_SANDBOX });
   const t = runner.create({ repo, request: 'x', config: { testReport: 'node', testAll: 'node --test' } });
   await toRunning(runner, t);
-  assert.equal(t.phase, 'done', JSON.stringify(t.events.slice(-4), null, 1));
+  assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-4), null, 1));
   const reps = events(t, (e) => e.report).map((e) => e.report);
   assert.ok(reps.length >= 3);
   for (const f of reps) {
@@ -704,7 +707,7 @@ test('수정1차-7: 작은 잔액에서도 CLI에 넘기는 상한은 실제 남
       return { ...r, costUsd: call.stage === 'intent' ? 0.00995 : 0.000001 };
     },
   };
-  const runner = new Runner({ store: new Store(tmp('todo-data-')), agent, templatesDir });
+  const runner = new Runner({ store: new Store(tmp('todo-data-')), agent, templatesDir, sandbox: TEST_SANDBOX });
   const t = runner.create({ repo, request: 'x', config: { maxTaskUsd: 0.01 } });
   await runner.kick(t.id);
   runner.act(t.id, 'intent-approve', { rev: t.reqs.draft.rev });
@@ -728,7 +731,9 @@ test('수정2차-1: 재계획으로 앞에 든 항목이 같은 파일을 고쳐
       implement: [
         impl((r) => write(r, 'lib.js', `// eslint-disable\n${lib}`), { needsReplan: true, replanReason: '선행 작업이 빠짐' }),
         impl((r) => write(r, 'lib.js', `${read(r, 'lib.js')}export const second = 2;\n`)), // T0: 같은 파일의 다른 줄만
-        impl(() => {}), // T1: 아무것도 안 고침 → 남은 우회 표시로 실패
+        // M2 수정 1차: 재계획 승인 때 격리 공간을 검증본 상태로 되돌리므로 T1의 첫 표시는 사라진다(미완료 패치에만 남음).
+        // 이어지는 T1이 T0 완료 뒤 같은 파일에 다시 표시를 넣으면, 원래 시작 tree와 비교해 위반이다 (M1a 의미 유지).
+        impl((r) => write(r, 'lib.js', `// eslint-disable\n${read(r, 'lib.js')}`)), // T1: 다시 표시 → 실패
         impl((r) => write(r, 'lib.js', read(r, 'lib.js').replace('// eslint-disable\n', ''))), // T1: 지움 → 완료
       ],
       replan: [{ reason: '선행 항목 T0 추가', items: [t0, t1], notes: '' }],
@@ -738,12 +743,15 @@ test('수정2차-1: 재계획으로 앞에 든 항목이 같은 파일을 고쳐
   assert.equal(t.phase, 'plan_review');
   runner.act(t.id, 'plan-approve', { plan: t.pendingPlan.id });
   await runner.kick(t.id);
-  assert.equal(t.phase, 'done', JSON.stringify(t.events.slice(-4), null, 1));
+  assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-4), null, 1));
   const t1d = t.items.find((i) => i.id === 'T1');
   assert.equal(t1d.fails.implement, 1, 'T0 완료 뒤 다시 불린 T1은 남은 우회 표시로 한 번 실패');
   assert.match(t1d.history[0].message, /lib\.js:1 — 린트·테스트 우회 표시/);
   assert.equal(t.items.find((i) => i.id === 'T0').failures, 0);
   assert.equal(read(repo, 'lib.js'), `${lib}export const second = 2;\n`, 'T0의 변경은 남고 우회 표시만 지워짐');
+  const cpT0 = t.checkpoints.find((c) => c.item === 'T0');
+  assert.doesNotMatch(execSync(`git show ${cpT0.tree}:lib.js`, { cwd: repo, encoding: 'utf8' }), /eslint-disable/, 'M2: 버린 T1의 표시는 T0 검증본에 섞이지 않음');
+  assert.ok(t.partials.some((p) => p.item === 'T1' && p.reason === 'replan'), 'M2: 버린 표시는 미완료 패치에 남음');
   assert.deepEqual(
     t.violations.map((v) => [v.item, v.list.map((x) => `${x.kind}:${x.file}`).join()]),
     [
@@ -788,7 +796,7 @@ test('수정2차-4: 저장소 밖 보고 위치에 저장소 안 파일로 가�
     plan: [{ items: [item({ verify: 'node --test test/add.test.js' })], notes: '' }],
     implement: [impl((r) => (write(r, 'add.js', ADD), write(r, 'test/add.test.js', ADD_TEST)))],
   });
-  const runner = new Runner({ store, agent, templatesDir });
+  const runner = new Runner({ store, agent, templatesDir, sandbox: TEST_SANDBOX });
   const t = runner.create({ repo, request: 'x', config: { testReport: 'node', testAll: 'node --test' } });
   // 1차의 예측 가능한 위치(os.tmpdir()/logpose-reports/<작업>/NNNN-T1-<단계>.junit.xml)에 링크를 깔아 둔다
   const trap = path.join(os.tmpdir(), 'logpose-reports', t.id);
@@ -797,7 +805,7 @@ test('수정2차-4: 저장소 밖 보고 위치에 저장소 안 파일로 가�
     for (const s of ['baseline', 'verify', 'reverify'])
       fs.symlinkSync(path.join(repo, 'inside.xml'), path.join(trap, `${String(n).padStart(4, '0')}-T1-${s}.junit.xml`));
   await toRunning(runner, t);
-  assert.equal(t.phase, 'done', JSON.stringify(t.events.slice(-4), null, 1));
+  assert.equal(t.phase, 'accept_review', JSON.stringify(t.events.slice(-4), null, 1));
   assert.equal(fs.existsSync(path.join(repo, 'inside.xml')), false, '저장소 안 파일을 만들지 않음');
   const reps = events(t, (e) => e.report).map((e) => e.report);
   assert.ok(reps.length >= 3);
@@ -811,7 +819,7 @@ test('수정2차-4: 저장소 밖 보고 위치에 저장소 안 파일로 가�
 
 test('수정2차-4: 저장소 밖에 보고 폴더를 만들 수 없으면 사유를 돌려준다 (임시 폴더도 저장소 안인 경우)', () => {
   const repo = makeRepo({ 'README.md': 'x\n' });
-  const runner = new Runner({ store: new Store(tmp('todo-data-')), agent: new FakeAgent({}), templatesDir });
+  const runner = new Runner({ store: new Store(tmp('todo-data-')), agent: new FakeAgent({}), templatesDir, sandbox: TEST_SANDBOX });
   fs.mkdirSync(path.join(repo, 'tmpin'));
   const prev = process.env.TMPDIR;
   process.env.TMPDIR = path.join(repo, 'tmpin');
@@ -840,7 +848,7 @@ test('수정3차: ./로 시작하는 testFiles도 저장소 상대 경로로 맞
       { testReport: mode, testAll: 'node --test', maxFailures: 1 },
     );
     await toRunning(a.runner, a.t);
-    assert.equal(a.t.phase, 'done', `${mode || '기본'} 재사용: ${JSON.stringify(a.t.items[0].history, null, 1)}`);
+    assert.equal(a.t.phase, 'accept_review', `${mode || '기본'} 재사용: ${JSON.stringify(a.t.items[0].history, null, 1)}`);
     assert.deepEqual(a.t.items[0].testEvidence, [{ file: 'test/existing.test.mjs', how: '기존 테스트 재사용 (항목 시작 때 있던 파일)' }]);
     // 이 항목에서 새로 만드는 테스트 (./ 표기로 허용된 파일을 고쳐도 테스트 변조가 아님)
     const fresh = item({ testFiles: ['./test/add.test.mjs'], verify: 'node --test ./test/add.test.mjs' });
@@ -854,7 +862,7 @@ test('수정3차: ./로 시작하는 testFiles도 저장소 상대 경로로 맞
       { testReport: mode, testAll: 'node --test', maxFailures: 1 },
     );
     await toRunning(b.runner, b.t);
-    assert.equal(b.t.phase, 'done', `${mode || '기본'} 새 테스트: ${JSON.stringify(b.t.events.slice(-3), null, 1)}`);
+    assert.equal(b.t.phase, 'accept_review', `${mode || '기본'} 새 테스트: ${JSON.stringify(b.t.events.slice(-3), null, 1)}`);
     assert.equal(b.t.violations, undefined);
     assert.deepEqual(b.t.items[0].testEvidence, [{ file: 'test/add.test.mjs', how: '이 항목에서 추가·변경' }]);
   }
