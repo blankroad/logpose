@@ -47,3 +47,15 @@ MEDIATION_DONE
 
 ## 사용자 결정 반영 (2026-12-13 20:09)
 - 사용자 지시 "M1a 보강 네 가지 반영": RESEARCH.md A1·A2·A5·A10을 PLAN-final.md M1a 완료 조건에 추가, M1a 규모 S–M → M, 넘칠 때 이월 대상을 출구·비용 상한으로 변경. 참여자 재합의 라운드는 열지 않음(사용자 결정).
+
+## 구현 — M0 + M1a (2026-12-13, /task-team)
+- 사용자 결정: 범위 M0+M1a, 구현 Opus(claude-opus-5-5) · 검토 Astra(gpt-6.2-astra), git init + 기준 커밋.
+- 기준: main `33c3077` (v0.1 baseline). 작업 위치: worktree `.worktrees/impl` (브랜치 impl). index·커밋은 메인만.
+- 담당: impl = w1:p7 (claude, acceptEdits, add-dir team-plan/impl), astra = w1:p8 (codex, workspace-write, cwd todo/).
+- 순서: M0 구현 → astra 검토 → 메인 통합 커밋 → M1a 구현 → 검토 → 통합. 작업 파일: team-plan/impl/M0.md, M1a.md.
+- 사용자 지시(M0 검토 중): "리뷰는 아스트라 & 페이블이 하도록". fable = w1:p9 (claude-fable-5-2, acceptEdits, 검토 전용, 결과는 team-plan/impl/<M>-review-fable.md). 이후 모든 검토는 astra·fable 둘 다 통과해야 통합.
+- 사용자 결정(2026-12-13): 제품 이름 **logpose**. astra·fable 각각 아이콘 시안 제작 요청(M0 검토 반환 뒤 배정). 이름 반영(README·UI·package.json·CLAUDE.md 지도)은 M0 통합 커밋 뒤 메인이 별도 커밋으로.
+- 아이콘: 사용자 지시로 별도 워크스페이스 w2(logpose-icon)에서 병렬. astra-icon = w2:p1 (gpt-6.2-astra, cwd design/icon/astra), fable-icon = w2:p2 (claude-fable-5-2, cwd design/icon/fable). 요청서 design/icon/BRIEF.md.
+- 사용자 결정: 아이콘 **B (fable 시안)** 채택. design/icon/fable/ → 이름 반영 커밋 때 ui 파비콘·헤더에 적용.
+- 사용자 정정: 코딩은 git worktree가 아니라 **Herdr 별도 워크스페이스**에서 저장소를 직접 수정. M0는 이미 worktree로 진행 중이라 검토 완료 후 main 통합·worktree 정리, M1a부터 새 방식.
+- 아이콘 작업 완료(산출물 design/icon/). 워크스페이스 w2(logpose-icon) 닫음.

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="136" viewBox="0 0 512 512" preserveAspectRatio="xMidYMid slice" role="img" aria-labelledby="title">
+  <title id="title">logpose</title>
+  <g transform="translate(10 196) scale(.234375)"><rect width="512" height="512" rx="112" fill="#2f5bd3"/><path fill="#fafaf9" d="M80 320h60v60H80z M164 320h56v-92h62l34-34-44-44h144v144l-48-48-44 44h-40v90H164z"/></g>
+  <text x="154" y="286" font-family="system-ui, sans-serif" font-size="91" font-weight="650" letter-spacing="-4" fill="#1c1b19">logpose</text>
+</svg>
