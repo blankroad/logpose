@@ -7,7 +7,7 @@
 //           어느 관문이든 실패 → implement (실패 +1), 실패 maxFailures회 또는 에이전트 요청 → replanning
 //  replanning ─▶ plan_review ─(사용자 재승인)─▶ running
 //  running/plan_review/replanning 중 "요구 변경" ─(단계 경계)─▶ intent_review ─(새 버전 승인)─▶ replanning
-//  모든 항목 완료 ─▶ docs (문서 템플릿이 지정된 경우) ─▶ accept_review ─(사용자 수락)─▶ done / (반려) rejected
+//  모든 항목 완료 ─▶ docs (문서 양식이 지정된 경우, M4: 양식 세트의 산출 파일만 쓰고 앱이 섹션·참조를 검사) ─▶ accept_review ─(사용자 수락)─▶ done / (반려) rejected
 //  어느 단계든 abort ─▶ aborting (자식 프로세스 그룹 종료 대기) ─▶ aborted
 //
 // M2: 모든 실행(에이전트·관문·문서)은 원본 저장소가 아니라 격리 공간(t.workspace.path)에서 한다. 항목이 통과할 때마다
@@ -31,15 +31,14 @@ import {
   WAIVABLE,
   checkDiff,
   configErrors,
-  docHeadings,
   formatViolations,
   matchAny,
-  missingHeadings,
   normDir,
   upgradeConfig,
   validatePlan,
 } from './checks.js';
 import { formatDiag, formatDiags, parseDiagnostics } from './diag.js';
+import { DocSetError, checkDocs, formatDocProblems, loadDocSet, resolveDocSet } from './docset.js';
 import * as P from './prompts.js';
 import * as R from './reqs.js';
 import { EXCEPTION_KO, acceptExceptions, openFollowups } from './ledger.js';
@@ -119,6 +118,18 @@ export function evidenceTally(t) {
   return out;
 }
 /** 실패 사유에 붙이는 케이스 분류 목록 */
+/** M4: 문서 검사 결과 표 (파일마다 섹션 통과 수와 찾은 참조) */
+function docCheckLines(check) {
+  return check.files
+    .map((f) => {
+      if (!f.exists) return `- ${f.path}: 파일 없음`;
+      const ok = f.sections.filter((s) => s.ok).length;
+      const refs = [`요구 ${f.refs.req.join(', ') || '-'}`, `코드 ${f.refs.code.join(', ') || '-'}`, `테스트 ${f.refs.test.join(', ') || '-'}`].join(' · ');
+      return `- ${f.path}: 필수 섹션 ${ok}/${f.sections.length} · ${refs}`;
+    })
+    .join('\n');
+}
+
 function formatCases(cases) {
   return cases
     .map((c) => `- ${c.id} — ${CASE_KO[c.status]}: ${c.why}${c.diag ? `\n  위치: ${formatDiag(c.why.includes(c.diag.message) ? { ...c.diag, message: '' } : c.diag)}` : ''}`)
@@ -341,10 +352,8 @@ export class Runner {
     if (config.profile === 'node' && fields.approveProfile !== true) {
       throw new UserError('node 프로필의 테스트·린트·타입 검사 명령과 실행 경로를 확인하고 승인해야 작업을 만들 수 있음 (approveProfile)');
     }
-    if (config.docTemplate) {
-      if (!config.docOutput) throw new UserError('문서 템플릿을 고르면 문서 경로도 지정해야 함');
-      this.templatePath(config.docTemplate);
-    }
+    // M4: 문서 양식 세트를 문서 경로로 풀어 둔다 (산출 경로 = 문서 단계의 쓰기 범위). 양식을 고르지 않으면 문서 단계가 없다.
+    const docSet = config.docTemplate ? this.resolveDocs(config) : null;
     const rootReal = realOr(root);
     if (!outside(this.store.workDir, rootReal) || this.store.list().some((x) => x.workspace?.path && realOr(x.workspace.path) === rootReal)) {
       throw new UserError('격리 공간은 대상 저장소로 쓸 수 없음 (원본 저장소를 지정한다)');
@@ -375,13 +384,16 @@ export class Runner {
       runs: [newRun(1, '작업 생성', 'intent', 0, 0)],
       followups: [],
       dissents: [],
+      docSet,
       ...made,
     });
+    if (docSet) this.store.appendApproval(t.id, { action: 'doc-scope', set: docSet.name, paths: docSet.files.map((f) => f.path) });
     if (t.profileApproval) this.store.appendApproval(t.id, { action: 'profile-approve', profile, testAll, testDir, lint, typecheck, typecheckOn, waivers });
     const how = node
       ? `node 프로필 (테스트 \`${testAll}\`${testDir ? ` · 실행 경로 ${testDir}` : ''} · 린트 ${lint ? `\`${lint}\`` : '없음(예외)'}${typecheckOn ? ` · 타입 검사 ${typecheck ? `\`${typecheck}\`` : '없음(예외)'}` : ''})`
       : '프로필 없음 (종료 코드 판정 — 검증 제한)';
-    this.event(t, { type: 'phase', status: 'ok', summary: `작업 생성 — ${how} → 격리 공간 ${t.workspace.path} → 의도 확인 시작`, detail: limitText(t) || undefined });
+    const docLine = docSet ? `문서 양식 ${docSet.title} — 산출 경로(문서 단계의 쓰기 범위): ${docSet.files.map((f) => f.path).join(', ')}` : '';
+    this.event(t, { type: 'phase', status: 'ok', summary: `작업 생성 — ${how} → 격리 공간 ${t.workspace.path} → 의도 확인 시작`, detail: [limitText(t), docLine].filter(Boolean).join('\n') || undefined });
     this.kick(t.id);
     return t;
   }
@@ -1134,6 +1146,9 @@ export class Runner {
     if (!item) {
       if (t.config.docTemplate) {
         t.phase = 'docs';
+        // 새 문서 단계: 이전 문서 단계(요구 변경 전 구현)의 불일치 보고·검사 결과는 지금 코드와 맞지 않아 새로 받는다
+        t.docMismatches = [];
+        t.docCheck = null;
         this.event(t, { type: 'phase', status: 'ok', summary: '모든 항목 완료 → 문서화' });
       } else this.toAcceptReview(t, '모든 항목 완료');
       return;
@@ -1890,37 +1905,116 @@ export class Runner {
     this.save(t);
   }
 
+  /** M4: 설정의 양식·문서 경로 → 풀린 세트 (작업 생성 때 검사, 예전 작업은 문서 단계에서) */
+  resolveDocs(config) {
+    try {
+      return resolveDocSet(loadDocSet(this.templatesDir, config.docTemplate), config.docOutput, { protectedGlobs: config.protected, testGlobs: config.testGlobs });
+    } catch (e) {
+      if (e instanceof DocSetError) throw new UserError(e.message);
+      throw e;
+    }
+  }
+
+  /** M4: 양식 파일을 산출 경로에 놓는다 (없는 파일만, 예전 단일 템플릿은 프롬프트로 주므로 놓지 않음). 놓은 경로 목록 */
+  seedDocs(t, set) {
+    if (set.legacy) return [];
+    const ws = this.dir(t);
+    const seeded = [];
+    for (const f of set.files) {
+      const dst = path.join(ws, f.path);
+      if (fs.existsSync(dst)) continue;
+      const src = path.join(this.templatesDir, set.name, f.template);
+      if (!fs.existsSync(src)) throw new UserError(`양식 파일이 없음: ${src}`);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+      seeded.push(f.path);
+    }
+    return seeded;
+  }
+
+  /**
+   * 문서 단계 (M4). 양식 세트의 산출 파일만 쓸 수 있고(밖은 되돌림 + 실패, M1a 변경 검사), 앱이 산출 파일·필수 섹션 본문·
+   * 참조(승인 요구 ID·코드 경로·테스트 경로)를 검사한다. 에이전트가 요구와 구현이 다르다고 보고하면(mismatches)
+   * 수락 보류 예외로 남겨 사용자 판단을 기다린다 (M3 경로).
+   */
   async stepDocs(t) {
-    const c = t.config;
-    const template = fs.readFileSync(this.templatePath(c.docTemplate), 'utf8');
-    const required = docHeadings(template);
-    const before = git.snapshot(this.dir(t));
+    let set;
+    try {
+      if (!t.docSet) t.docSet = this.resolveDocs(t.config); // 예전 작업: 지금 설정으로 푼다
+      set = t.docSet;
+      const seeded = this.seedDocs(t, set);
+      if (seeded.length) this.event(t, { type: 'check', stage: 'docs', status: 'ok', summary: `양식 파일을 산출 경로에 놓음: ${seeded.join(', ')}` });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      return this.block(t, `문서 양식을 쓸 수 없음 — ${e.message}`);
+    }
+    const ws = this.dir(t);
+    const paths = set.files.map((f) => f.path);
+    const legacyTemplate = set.legacy ? fs.readFileSync(set.files[0].template, 'utf8') : '';
+    const changed = git.changes(ws, t.workspace?.startTree || git.snapshot(ws), git.snapshot(ws)).filter((c) => !paths.includes(c.path));
+    const before = git.snapshot(ws);
     const res = await this.agentCall(t, {
       stage: 'docs',
-      prompt: P.docs(t, template, t.docFailure),
-      schema: P.SUMMARY_SCHEMA,
+      prompt: P.docs(t, set, { template: legacyTemplate, failure: t.docFailure, changed }),
+      schema: P.DOCS_SCHEMA,
       tools: EDIT_TOOLS,
       resume: t.docSession,
     });
     if (res.skipped || res.halt) return;
-    // 실패한 호출이 바꾼 것도 문서 범위 검사로 되돌린다
-    this.enforce(t, null, 'docs', before, git.snapshot(this.dir(t)), [c.docOutput]);
+    // 실패한 호출이 바꾼 것도 문서 범위 검사로 되돌린다 (산출 문서 안의 글은 코드가 아니라 우회 표시 검사에서 뺀다)
+    const violations = this.enforce(t, null, 'docs', before, git.snapshot(ws), paths, before, { suppressionAllow: paths });
     if (!res.ok || t.phase !== 'docs') return;
     if (res.sessionId) t.docSession = res.sessionId;
-    const file = path.join(this.dir(t), c.docOutput);
-    const content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    const missing = content ? missingHeadings(content, required) : required;
-    const problem = !content ? `${c.docOutput} 파일이 없음` : missing.length ? `템플릿 제목 누락: ${missing.join(', ')}` : '';
-    if (!problem) {
-      this.event(t, { type: 'check', stage: 'docs', status: 'ok', summary: `${c.docOutput} 문서 검사 통과` });
-      this.addCheckpoint(t, 'docs', `문서 ${c.docOutput}`, git.snapshot(this.dir(t)));
+    this.noteMismatches(t, res.output?.mismatches);
+    const after = git.snapshot(ws);
+    const check = checkDocs({
+      files: set.files.map((f) => {
+        const file = path.join(ws, f.path);
+        return { ...f, content: git.isFile(ws, after, f.path) ? fs.readFileSync(file, 'utf8') : null };
+      }),
+      approvedIds: R.approvedReqs(t).map((r) => r.id),
+      knownIds: [...new Set((t.reqs?.approved || []).flatMap((v) => v.items.map((r) => r.id)))],
+      isFile: (p) => git.isFile(ws, after, p),
+      testGlobs: t.config.testGlobs,
+      // 수정 1차: 승인 계획의 테스트 파일(testFiles·testCases)은 테스트 glob 밖이어도 테스트 경로 (파일 존재는 그대로 확인)
+      testPaths: t.items.flatMap(testFilesOf),
+    });
+    const scope = violations.filter((v) => v.restore);
+    if (scope.length) check.problems.push({ file: '(문서 범위)', kind: 'out-of-scope', text: `산출 경로 밖 변경을 되돌림: ${[...new Set(scope.map((v) => v.file))].join(', ')}` });
+    check.ok = !check.problems.length;
+    t.docCheck = { at: now(), ...check };
+    if (check.ok) {
+      this.event(t, { type: 'check', stage: 'docs', status: 'ok', summary: `문서 검사 통과 — ${set.title}: ${paths.join(', ')}`, detail: docCheckLines(check) });
+      this.addCheckpoint(t, 'docs', `문서 ${paths.join(', ')}`, after);
+      t.docFailure = null;
       this.toAcceptReview(t, '문서 검사 통과');
       return;
     }
+    const problem = formatDocProblems(check.problems);
     t.docAttempts = (t.docAttempts || 0) + 1;
     t.docFailure = problem;
-    this.event(t, { type: 'check', stage: 'docs', status: 'fail', summary: `문서 검사 실패 (${t.docAttempts}/3): ${problem}` });
-    if (t.docAttempts >= 3) this.block(t, `문서 검사 3회 실패: ${problem}`);
+    const short = check.problems.map((p) => `${p.file}: ${p.text}`).join(' / ');
+    this.event(t, { type: 'check', stage: 'docs', status: 'fail', summary: `문서 검사 실패 (${t.docAttempts}/3): ${short.length > 600 ? `${short.slice(0, 600)}…` : short}`, detail: `${problem}\n\n${docCheckLines(check)}` });
+    if (t.docAttempts >= 3) this.block(t, `문서 검사 3회 실패: ${short.length > 600 ? `${short.slice(0, 600)}…` : short}`);
+  }
+
+  /** M4: 문서 단계 에이전트가 보고한 요구·구현 불일치 → 수락 보류 예외 (ledger.acceptExceptions의 doc-mismatch) */
+  noteMismatches(t, list) {
+    const got = (Array.isArray(list) ? list : [])
+      .map((m) => ({ req: String(m?.req || '').trim(), detail: String(m?.detail || '').trim().slice(0, 1000) }))
+      .filter((m) => m.detail);
+    if (!got.length) return;
+    const have = new Set((t.docMismatches || []).map((m) => `${m.req}\n${m.detail}`));
+    const fresh = got.filter((m) => !have.has(`${m.req}\n${m.detail}`)).map((m) => ({ ...m, at: now(), attempt: t.attempt }));
+    if (!fresh.length) return;
+    t.docMismatches = [...(t.docMismatches || []), ...fresh];
+    this.event(t, {
+      type: 'review',
+      stage: 'docs',
+      status: 'warn',
+      summary: `문서 단계 에이전트가 요구·구현 불일치 ${fresh.length}건 보고 — 완료를 사용자 판단까지 보류`,
+      detail: fresh.map((m) => `- ${m.req || '(요구 미지정)'}: ${m.detail}`).join('\n'),
+    });
   }
 
   // ───────────── M2: 격리 공간·검증본·미완료 패치·중단·가져오기 ─────────────
@@ -2889,7 +2983,7 @@ export class Runner {
    * base 이후 바뀐 것을 규칙에 대어 보고, 되돌릴 것은 되돌린다. 위반은 작업 단위 기록(t.violations)에도 남는다 (재계획 뒤에도 보임).
    * linesBase: 우회 표시(추가된 줄)를 비교할 tree (기본은 base)
    */
-  enforce(t, item, stage, base, after, onlyPaths = null, linesBase = base) {
+  enforce(t, item, stage, base, after, onlyPaths = null, linesBase = base, { suppressionAllow = [] } = {}) {
     this.mustOwn(t); // 되돌리기는 격리 공간을 바꾼다
     const c = t.config;
     const violations = checkDiff({
@@ -2900,7 +2994,7 @@ export class Runner {
       protectedGlobs: c.protected,
       allowProtected: (item?.allowProtected || []).map((a) => a.path),
       suppressions: c.suppressions,
-      suppressionAllow: c.suppressionAllow,
+      suppressionAllow: [...(c.suppressionAllow || []), ...suppressionAllow],
       onlyPaths,
     });
     for (const v of violations) if (v.restore) git.restoreFile(this.dir(t), base, v.file);
@@ -3103,15 +3197,6 @@ export class Runner {
       summary: `${when === '승인' ? '' : `${when} — `}대기 중인 피드백 ${dropped.length}건을 에이전트 입력에서 뺌 — ${dropped.map((f) => f.excluded.reason).join(' / ')}`,
       detail: dropped.map((f) => `- ${f.text}`).join('\n'),
     });
-  }
-
-  templatePath(name) {
-    const p = path.isAbsolute(name) ? name : path.join(this.templatesDir, name);
-    if (!path.isAbsolute(name) && path.dirname(path.resolve(p)) !== path.resolve(this.templatesDir)) {
-      throw new UserError(`템플릿 이름이 잘못됨: ${name}`);
-    }
-    if (!fs.existsSync(p)) throw new UserError(`문서 템플릿이 없음: ${p}`);
-    return p;
   }
 
   event(t, ev) {

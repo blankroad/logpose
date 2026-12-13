@@ -112,3 +112,7 @@ td input[type=checkbox] { width: auto; margin: 0; }
 #d-runs .tscroll { overflow-x: auto; max-width: 100%; }
 #d-runs .cmd { max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 #d-runs td button { white-space: nowrap; }
+/* M4: 문서 양식·산출 경로·문서 검사 결과 (머리) */
+[data-doc] .ok { color: var(--ok); }
+[data-doc] .fail { color: var(--fail); }
+[data-doc] ul { margin: 2px 0 0; }

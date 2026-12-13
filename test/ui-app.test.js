@@ -785,3 +785,49 @@ test('M3 수정1: 결과 집계의 작업 전체 검증 제한, 시도 로그별
   assert.match(rr, /<td class="nw" data-ver="1">요구 v1 · 계획안 v1<\/td>/);
   assert.match(ui.el('#d-feedback').innerHTML, /전달 보류 — 같은 ID의 항목이 다른 요구·유형으로 바뀜/);
 });
+
+test('M4 화면: 머리에 문서 양식·산출 경로·문서 검사 결과, 수락 보류 예외에 요구·구현 불일치', async () => {
+  const ui = boot();
+  const t = mkTask('D', 1, {
+    phase: 'accept_review',
+    config: { maxFailures: 3, docTemplate: 'aspice-sads-suds', docOutput: 'docs/aspice/add' },
+    docSet: { name: 'aspice-sads-suds', title: 'ASPICE SADS·SUDS', files: [{ id: 'sads', path: 'docs/aspice/add/SADS.md' }, { id: 'suds', path: 'docs/aspice/add/SUDS.md' }] },
+    docCheck: { ok: true, problems: [], files: [] },
+    docMismatches: [{ req: 'REQ-1', detail: '음수 거절 없음' }],
+    acceptCheck: { mode: 'exceptions', exceptions: [{ kind: 'doc-mismatch', text: '문서 단계 에이전트가 요구와 구현이 다르다고 보고함 1건 — REQ-1: 음수 거절 없음' }] },
+    f8: f8Blank,
+  });
+  t.reqs.draft = null;
+  t.reqs.approved = approvedP;
+  await open(ui, t);
+  const head = ui.el('#d-head').innerHTML;
+  assert.match(head, /data-doc="aspice-sads-suds"/);
+  assert.match(head, /<code>docs\/aspice\/add\/SADS\.md<\/code>, <code>docs\/aspice\/add\/SUDS\.md<\/code>/);
+  assert.match(head, /문서 검사 통과/);
+  assert.match(head, /요구·구현 불일치 보고 1건/);
+  assert.match(ui.el('#d-review').innerHTML, /<b>요구·구현 불일치<\/b> — 문서 단계 에이전트가/);
+  // 실패한 검사는 사유를 머리에 보인다
+  const ui2 = boot();
+  const f = mkTask('E', 1, { phase: 'blocked', blockReason: '문서 검사 3회 실패', docSet: t.docSet, docCheck: { ok: false, problems: [{ file: 'docs/aspice/add/SUDS.md', text: '파일이 없음' }] } });
+  await open(ui2, f);
+  assert.match(ui2.el('#d-head').innerHTML, /문서 검사 실패 1건[\s\S]*docs\/aspice\/add\/SUDS\.md: 파일이 없음/);
+  // 양식이 없는 작업은 문서 줄이 없다
+  const ui3 = boot();
+  await open(ui3, mkTask('F', 1));
+  assert.doesNotMatch(ui3.el('#d-head').innerHTML, /data-doc/);
+});
+
+test('M4 화면: 새 작업의 문서 양식 목록 — 세트는 제목과 산출 파일, 잘못된 세트는 사유와 함께 고를 수 없음', async () => {
+  const ui = boot();
+  await ui.fire('#btn-new', 'click');
+  await ui.respond('GET', '/api/templates', [
+    { name: 'aspice-sads-suds', title: 'ASPICE SADS·SUDS', legacy: false, out: { kind: 'dir', example: 'docs/aspice/<모듈>' }, files: [{ path: '{out}/SADS.md' }, { path: '{out}/SUDS.md' }] },
+    { name: 'broken', title: 'broken', error: '양식 broken: 필수 섹션(sections)이 없음' },
+    { name: 'tech-note.md', title: 'tech-note.md', legacy: true, out: { kind: 'file' }, files: [{ path: '{out}' }] },
+  ]);
+  const html = ui.el('#form-new [name=docTemplate]').innerHTML;
+  assert.match(html, /<option value="">문서화 안 함<\/option>/);
+  assert.match(html, /<option value="aspice-sads-suds">ASPICE SADS·SUDS \(2파일: \{out\}\/SADS\.md, \{out\}\/SUDS\.md\)<\/option>/);
+  assert.match(html, /<option value="broken" disabled>broken — 쓸 수 없음: 양식 broken: 필수 섹션/);
+  assert.match(html, /<option value="tech-note\.md">tech-note\.md<\/option>/);
+});

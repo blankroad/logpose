@@ -100,8 +100,27 @@ $('#btn-new').addEventListener('click', async () => {
   show('new');
   const sel = $('#form-new [name=docTemplate]');
   const list = await api('GET', '/api/templates');
-  sel.innerHTML = '<option value="">문서화 안 함</option>' + list.map((f) => `<option>${esc(f)}</option>`).join('');
+  docSets = Array.isArray(list) ? list : [];
+  sel.innerHTML = '<option value="">문서화 안 함</option>' + docSets.map(docSetOption).join('');
+  docOutHint();
 });
+// M4: 문서 양식 — 세트(폴더 + 매니페스트)와 예전 단일 .md 템플릿. 잘못된 세트는 사유와 함께 고를 수 없게 보인다.
+let docSets = [];
+function docSetOption(s) {
+  const name = typeof s === 'string' ? s : s.name;
+  if (typeof s === 'string') return `<option value="${esc(name)}">${esc(name)}</option>`;
+  const files = (s.files || []).map((f) => f.path).join(', ');
+  const label = s.error ? `${s.name} — 쓸 수 없음: ${s.error}` : `${s.title}${s.legacy ? '' : ` (${s.files?.length || 0}파일: ${files})`}`;
+  return `<option value="${esc(name)}"${s.error ? ' disabled' : ''}>${esc(label)}</option>`;
+}
+/** 고른 양식의 문서 경로 예시를 입력 칸 안내로 (폴더형 세트는 폴더를 적는다) */
+function docOutHint() {
+  const f = $('#form-new');
+  const name = f?.docTemplate?.value;
+  const s = docSets.find((x) => x && x.name === name);
+  if (f?.docOutput) f.docOutput.placeholder = s?.out?.example ? `${s.out.example}${s.out.kind === 'dir' ? ' (폴더)' : ''}` : 'docs/design/login.md';
+}
+$('#form-new [name=docTemplate]')?.addEventListener('change', docOutHint);
 $('#form-new [name=repo]').addEventListener('change', async (e) => {
   const cfg = await api('GET', `/api/repo-config?repo=${encodeURIComponent(e.target.value.trim())}`).catch(() => ({}));
   const f = $('#form-new');
@@ -196,6 +215,7 @@ function renderHead(t) {
         <h1>${esc(t.title)}</h1>
         <div class="meta">${badge(t.phase, t.paused)} · ${esc(t.repo)} · 항목 ${p.itemsDone}/${p.items} · 단계 ${p.stagesDone}/${p.stages} · 요구 v${t.reqs?.approved?.at(-1)?.version || 0} · 계획 v${t.plan.version} · 비용 ${usd(t.costUsd)} · ${esc(budgetLine(t.config))} · 판정 ${t.config?.profile === 'node' ? 'node 프로필 (케이스 단위)' : '종료 코드'}</div>
         ${cur}
+        ${docLine(t)}
         ${t.reqChange ? '<div class="now muted">요구 변경 대기 — 진행 중인 단계가 끝나면 요구 확인 화면이 열립니다</div>' : ''}
       </div>
       <div class="actions">
@@ -210,6 +230,18 @@ function renderHead(t) {
   const c = t.config || {};
   const key = t.phase === 'blocked' ? [t.id, t.blockKind, t.blockReason, t.blockedFrom, Boolean(t.reqChange), t.costUsd, c.maxItemUsd, c.maxTaskUsd, t.reqs?.draft?.rev].join('|') : `${t.id}|-`;
   once('#d-alert', key, () => (t.phase === 'blocked' ? blockedPanel(t) : ''));
+}
+
+/** M4: 문서 양식·산출 경로(문서 단계의 쓰기 범위)와 마지막 문서 검사 결과. 양식이 없으면 문서 단계 없음 */
+function docLine(t) {
+  const set = t.docSet;
+  if (!set) return t.config?.docTemplate ? `<div class="muted" data-doc="pending">문서 양식 ${esc(t.config.docTemplate)} — 산출 경로 ${esc(t.config.docOutput || '')}</div>` : '';
+  const paths = (set.files || []).map((f) => f.path);
+  const c = t.docCheck;
+  const state = !c ? '' : c.ok ? ' · <span class="ok">문서 검사 통과</span>' : ` · <span class="fail">문서 검사 실패 ${(c.problems || []).length}건</span>`;
+  const mm = (t.docMismatches || []).length ? ` · <span class="fail">요구·구현 불일치 보고 ${t.docMismatches.length}건</span>` : '';
+  const probs = c && !c.ok ? `<ul class="plain small">${(c.problems || []).map((p) => `<li>${esc(p.file)}: ${esc(p.text)}</li>`).join('')}</ul>` : '';
+  return `<div class="muted" data-doc="${esc(set.name)}">문서 양식 <b>${esc(set.title)}</b> — 산출 ${paths.map((p) => `<code>${esc(p)}</code>`).join(', ')}${state}${mm}${probs}</div>`;
 }
 
 const usd = (n) => `$${(Number(n) || 0).toFixed(2)}`;
@@ -657,7 +689,7 @@ function feedbackState(f) {
 const OUTCOME_KO = { pending: '대기', active: '진행', fail: '실패', pass: '통과', limited: '검증 제한', refactor: '예외 · 변경 전후', config: '예외 · 설정', satisfied: '예외 · 이미 충족' };
 /** 항목 결과 (서버가 계산해 보냄 — 예전 응답이면 빈 값) */
 const outcomeOf = (t, i) => i.outcome || { key: '', ko: '' };
-const EXCEPTION_KO = { 'req-change': '요구 변경', limit: '검증 제한', followup: '후속 제안 미결정', dissent: '에이전트 이견' };
+const EXCEPTION_KO = { 'req-change': '요구 변경', limit: '검증 제한', followup: '후속 제안 미결정', dissent: '에이전트 이견', 'doc-mismatch': '요구·구현 불일치' };
 const FOLLOWUP_KO = { proposed: '미결정', adopted: '채택 (요구 변경 대기)', drafted: '요구 초안에 들어감', approved: '요구 승인됨 (계획 승인 대기)', active: '활성 (계획에 연결)', dismissed: '접음', dropped: '요구 승인 때 빠짐' };
 const short = (h) => (h ? String(h).slice(0, 8) : '');
 const when = (iso) => (iso ? new Date(iso).toLocaleString('ko-KR') : '');

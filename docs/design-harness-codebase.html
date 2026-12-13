@@ -412,6 +412,7 @@
           <tr><td class="mono">src/checks.js</td><td class="num">347</td><td>기본 설정, diff 규칙 검사, 계획 검사(M1b: 케이스 참조·프로필), 설정 검사(M1b: 프로필 필수 검사·예외, 예전 설정 변환 <code>upgradeConfig</code>), 문서 제목 검사 (순수 함수)</td></tr>
           <tr><td class="mono">src/testreport.js</td><td class="num">432</td><td>node --test 실행 보고(junit) 붙이기·해석·판정. M1b: 케이스 실행 인수(<code>caseCommand</code>, 이름 패턴 이스케이프), 케이스 분류(<code>classifyCases</code>·<code>resolveProbe</code>·<code>classifyFailures</code>), reporter 옵션 충돌 검출</td></tr>
           <tr><td class="mono">src/ledger.js</td><td class="num">190</td><td>M3: 요구별 진척(<code>reqProgress</code>), 항목 결과·결과 구분 집계(<code>itemOutcome</code>·<code>resultTally</code>), 수락 보류 예외(<code>acceptExceptions</code>), F8 파일럿 집계(<code>f8Tally</code>) (순수 함수)</td></tr>
+          <tr><td class="mono">src/docset.js</td><td class="num">370</td><td>M4: 문서 양식 세트 — 매니페스트 읽기·검사(<code>loadDocSet</code>, 예전 단일 .md는 1파일 세트), 목록(<code>listDocSets</code>), 문서 경로 풀기(<code>resolveDocSet</code>), 섹션 읽기(<code>parseSections</code>, HTML h1~h3), 참조 읽기(<code>docRefs</code>), 산출 문서 검사(<code>checkDocs</code>) (순수 함수)</td></tr>
           <tr><td class="mono">src/diag.js</td><td class="num">180</td><td>M1b: 도구 출력(eslint stylish·unix, ruff, tsc, <code>help:</code>)·테스트 실패 스택에서 위치(파일:줄:열)·규칙·해결법을 읽고 한 줄로 만든다</td></tr>
           <tr><td class="mono">src/prompts.js</td><td class="num">357</td><td>공통 시스템 프롬프트, 단계별 프롬프트(M1b: 테스트 준비 <code>prepare</code>, 케이스 참조 규칙, 위치·해결법이 붙은 린트 수정), 출력 JSON 스키마</td></tr>
           <tr><td class="mono">src/server.js</td><td class="num">170</td><td>HTTP API와 정적 UI 제공. M3: 상세에 요구별 진척·결과 집계·F8 집계·항목 결과, 시도 로그 열기, F8 집계 API</td></tr>
@@ -589,8 +590,51 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
     </ul>
     <p>새 작업을 만들 때 <code>configErrors(config, waivers)</code>가 설정을 검사한다: <code>profile</code>은 <code>''</code>·<code>'node'</code>만. <code>'node'</code>면 테스트 명령(<code>testAll</code>, <code>node --test</code>로 시작, 충돌 옵션 없음)이 있어야 하고, 린트와 (켰으면) 타입 검사 명령은 있거나 사유를 적은 예외여야 한다(테스트는 예외 불가). 프로필은 <code>approveProfile: true</code>로 승인해야 만들며 승인과 예외는 <code>profile-approve</code> 승인 기록과 <code>t.limits</code>(<code>missing-check</code>)에 남는다. 예전 설정 <code>testReport: 'node'</code>는 저장소 설정·저장된 작업을 읽을 때 <code>upgradeConfig()</code>가 node 프로필로 바꾼다(<code>legacyReport</code> 표시, 검증 제한에 보임). 비용 상한은 비우거나 0보다 큰 숫자여야 한다.</p>
 
-    <h3>문서 단계</h3>
-    <p>작업 설정에 문서 템플릿이 있으면 모든 항목이 끝난 뒤 실행한다. 에이전트는 템플릿과 승인된 REQ·항목 요약을 받아 <code>docOutput</code> 경로에 문서를 쓴다. 이 단계에서 다른 경로를 고치면 <code>out-of-scope</code>로 되돌린다. 앱은 파일이 있는지, 템플릿의 제목(코드 블록 밖의 마크다운 제목)이 모두 있는지 검사한다. 3번 실패하면 <code>blocked</code>가 된다. 기본 템플릿은 <code>templates/docs/tech-note.md</code>(개요, 배경, 변경 내용, 설계 결정, 검증, 영향 범위와 주의사항)이다.</p>
+    <h3>문서 단계 (M4 지정 양식)</h3>
+    <p>작업 설정에 문서 양식(<code>docTemplate</code>)이 있으면 모든 항목이 끝난 뒤 한 번 실행한다. 양식을 고르지 않은 작업은 문서 단계 없이 수락 대기로 가고 산출 문서가 없다. 양식은 <b>폴더 + 매니페스트</b>(<code>templates/docs/&lt;이름&gt;/manifest.json</code> + 양식 파일)이고, 예전 단일 <code>.md</code> 템플릿은 읽을 때 1파일 세트로 바꾼다(제목 = 필수 섹션, 본문 1자 이상, 필수 참조 없음). 읽기·풀기·검사는 <code>src/docset.js</code>(순수 함수)에 있다.</p>
+<div class="code"><div class="code-head">templates/docs/aspice-sads-suds/manifest.json (발췌)</div><pre><code>{
+  "title": "ASPICE SADS·SUDS (마크다운 두 파일)",
+  "out": { "kind": "dir", "example": "docs/aspice/&lt;모듈&gt;" },
+  "minChars": 20,
+  "files": [
+    { "id": "sads", "path": "{out}/SADS.md", "format": "md", "template": "SADS.md",
+      "refs": ["req", "code"], "sections": [{ "title": "1. 개요", "guide": "…" }, …] },
+    { "id": "suds", "path": "{out}/SUDS.md", "format": "md", "template": "SUDS.md",
+      "refs": ["req", "code", "test"], "sections": […] }
+  ]
+}</code></pre></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>필드</th><th>뜻</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">out</td><td><code>kind</code>: <code>file</code>(문서 경로 = 파일, <code>ext</code>로 확장자 강제) | <code>dir</code>(문서 경로 = 폴더). <code>example</code>은 화면 입력 안내</td></tr>
+          <tr><td class="mono">files[].path</td><td>산출 파일 경로 패턴. <code>{out}</code>이 반드시 있어야 하고 작업을 만들 때 문서 경로로 푼다</td></tr>
+          <tr><td class="mono">files[].format</td><td><code>md</code>(코드 블록 밖 <code>#</code> 제목) | <code>html</code>(h1~h3 제목 요소, 주석·script·style 제외, <code>main</code>이 있으면 그 안만)</td></tr>
+          <tr><td class="mono">files[].template</td><td>양식 파일(세트 폴더 안). 필수 섹션 제목이 모두 있어야 읽힌다. 문서 단계 전에 없는 산출 파일 자리에 앱이 복사해 둔다</td></tr>
+          <tr><td class="mono">files[].sections</td><td>필수 섹션 <code>{title, guide}</code>. 본문은 다음 같은·상위 제목 전까지(하위 섹션 포함, 제목 글자·주석 제외)</td></tr>
+          <tr><td class="mono">minChars</td><td>섹션 본문 최소 글자 수(공백 제외, 세트 또는 파일 단위, 기본 1). 0자면 "제목만 있음"</td></tr>
+          <tr><td class="mono">files[].refs</td><td>필수 참조: <code>req</code>(승인 요구 ID 전부), <code>code</code>(코드 경로 하나 이상), <code>test</code>(테스트 경로 하나 이상)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>기본 세트는 <code>html-tech-doc</code>(html-doc 스킬 <code>dev.html</code>의 스타일·목차·스크립트 구조를 옮긴 단일 HTML, 필수 섹션 배경·목표와 범위·설계·구현·대안 검토·테스트 계획·변경 이력, 참조 req·code·test)와 <code>aspice-sads-suds</code>(SADS: req·code, SUDS: req·code·test), 예전 <code>tech-note.md</code>다.</p>
+    <p><b>작업 생성</b>: <code>resolveDocSet</code>이 문서 경로를 산출 경로로 풀고 저장소 밖·<code>..</code>·절대 경로·glob·<code>.git</code>·보호 파일·테스트 파일 경로·확장자 불일치를 거절한다. 풀린 세트는 <code>t.docSet</code>에 저장하고 승인 기록 <code>doc-scope {set, paths}</code>를 남긴다(예전 작업은 문서 단계에서 설정으로 푼다). 이 산출 경로가 문서 단계의 쓰기 범위다.</p>
+    <p><b>실행</b>: 없는 산출 파일에 양식 파일을 놓고, 에이전트에게 산출 경로·필수 섹션·안내·필수 참조·승인 요구·완료 항목·작업 시작 대비 바뀐 파일을 준다(출력 <code>{summary, mismatches: [{req, detail}]}</code>). 호출 뒤 M1a 변경 검사(<code>checkDiff</code>의 <code>onlyPaths</code>)로 산출 경로 밖 변경을 되돌리고 <b>문서 검사 실패</b>로 센다(산출 문서 안의 글은 코드가 아니라 우회 표시 검사에서 뺀다).</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>검사 (<code>checkDocs</code>)</th><th>실패 사유 (예)</th></tr></thead>
+        <tbody>
+          <tr><td>산출 파일</td><td><code>docs/aspice/add/SUDS.md: 파일이 없음</code> (스냅샷의 일반 파일이어야 함)</td></tr>
+          <tr><td>필수 섹션</td><td><code>필수 섹션 누락 (템플릿 제목 누락): 4. 인터페이스</code></td></tr>
+          <tr><td>섹션 본문</td><td><code>섹션 "3. 유닛 상세 설계" 본문 없음 (제목만 있음)</code>, <code>본문이 너무 짧음 (2자 &lt; 20자)</code> (마크다운은 바깥 펜스를 여닫는 줄만 세지 않음 — 문자·길이를 기억해 같은 문자·그 길이 이상·뒤 공백만인 줄이 닫는 줄. 블록 안 코드와 다른 문자·더 짧은 펜스 줄은 셈)</td></tr>
+          <tr><td>코드·테스트 경로</td><td><code>존재하지 않는 코드 경로 참조: src/nope.js</code>, <code>존재하지 않는 테스트 경로 참조: …</code>, <code>저장소 밖 경로 참조: ../x.js</code>. 경로는 코드 표시(마크다운 <code>`백틱`</code>, HTML <code>&lt;code&gt;</code>·<code>class="mono"</code>·<code>.code-head</code>의 첫 낱말)로 감싼 한 줄만 보고(한글 파일명 포함), 테스트 여부는 설정의 <code>testGlobs</code>와 승인 계획의 테스트 파일(<code>testFiles</code>·<code>testCases</code> 파일)로 가른다. 산출 문서끼리의 참조는 세지 않는다</td></tr>
+          <tr><td>승인본에 없는 요구 ID</td><td><code>승인본에 없는 요구 ID: REQ-2, REQ-7</code> (알려진 ID의 접두어 + 숫자, 기본 <code>REQ-</code>, 독립 토큰만 — <code>REQ-1a</code>는 <code>REQ-1</code>이 아님. 삭제된 요구 포함)</td></tr>
+          <tr><td>필수 참조</td><td><code>승인 요구 누락: REQ-3</code>, <code>필수 참조 없음: 테스트 경로</code></td></tr>
+          <tr><td>쓰기 범위</td><td><code>산출 경로 밖 변경을 되돌림: add.js, NOTES.md</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>통과하면 검사 결과(<code>t.docCheck</code>: 파일별 섹션 통과 수·찾은 요구·코드·테스트 참조)를 남기고 산출 문서만 담긴 <code>docs</code> 검증본을 만든 뒤 수락 대기로 간다. 실패하면 사유 전문을 이벤트·다음 문서 프롬프트에 넣고 다시 시키며, 3번 실패하면 <code>blocked</code>(재개하면 횟수를 새로 센다). 에이전트가 <code>mismatches</code>로 "요구와 구현이 다름"을 보고하면 <code>t.docMismatches</code>에 남기고 수락 보류 예외 <code>doc-mismatch</code>(요구·구현 불일치)가 되어, 예외만 확인 설정이어도 자동 완료하지 않고 사용자 판단을 기다린다(M3 경로). 새 문서 단계에 들어갈 때 이전 불일치·검사 결과는 비운다. 계획 이력·진척은 앱 data에만 있고 저장소(격리 공간 → 가져오기)에는 코드와 산출 문서만 남는다.</p>
 
     <h3>격리 공간·검증본·중단·가져오기 (M2)</h3>
     <p>모든 실행(의도·계획 에이전트, 구현·린트 수정·문서 에이전트, 시작 기준·검증·린트·재검증 명령, 변경 검사·testFiles 확인)은 원본 저장소가 아니라 <b>격리 공간</b>에서 한다. 원본은 가져오기 때만 바뀐다.</p>
@@ -623,7 +667,7 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
       <li><b>시도 기록</b> (<code>t.runs</code>): 시도 번호(<code>t.attempt</code>)가 오를 때마다(작업 생성, 계획 승인, 재계획 전환, 요구 변경 진입, 막힘 해제, 기존 실패 예외, 중단, 앱 재시작) <code>{attempt, at, why, phase, reqVersion, planVersion}</code>를 열고, 그 시도 동안 에이전트 호출 수·비용, 로그(<code>{kind: agent|gate|baseline, stage, item, call, cmd, code, status, tree, log}</code> — 관문은 명령 직전 격리 공간 tree = 검사한 코드), 통과한 검증본(<code>{n, item, tree, commit}</code>), 에이전트 요약을 쌓는다(작업당 200시도, 시도당 로그 400·요약 100). 이벤트에도 <code>attempt</code>를 붙인다. 수정 1차: 로그·요약마다 호출·검사 시작 때의 <code>reqVersion</code>·<code>planVersion</code>(계획·재계획 호출은 <code>planFor</code>)를 남기고, 화면은 시도 머리에 "시작 때" 버전, 로그 표에 줄마다 버전을 보인다. 에이전트 호출은 프롬프트·응답을 관문 로그와 같은 폴더(<code>logs/NNNN-&lt;항목|task&gt;-&lt;단계&gt;-agent.log</code>)에 남긴다. 작업 JSON에 있으므로 새로고침·재시작 뒤에도 <code>GET /api/tasks/:id</code>의 <code>runs</code>로 보고, 로그는 <code>GET /api/tasks/:id/logs/:name</code>으로 연다(로그 폴더 바로 아래 일반 파일만).</li>
       <li><b>항목 피드백</b>: <code>feedback {text, item}</code> — <code>item</code>은 지금 계획의 끝나지 않은 항목(계획 확인 중이면 계획안의 항목). 그 항목의 다음 호출(구현·테스트 준비·린트 수정)에만 "항목 X에 대한 사용자 피드백" 블록으로 붙고(작업 전체 피드백과 따로), 다른 항목·계획·문서 호출에는 붙지 않는다. 전달 기록에 <code>consumedItem</code>. 수정 1차: 의견에 고른 항목의 정체(<code>target {reqs, reqTexts, kind, content, title, plan}</code>, 수정 2차: <code>content</code> = 제목·완료 조건·검증 명령·테스트·테스트 파일·케이스(수정 3차: 세 목록은 대조할 때만 중복 제거·정렬해 순서를 무시, 저장값·계획 순서는 그대로), 계획 확인 중이면 화면의 계획안 항목)를 남기고, 계획 승인·항목 호출 직전(<code>holdItemFeedback</code>)에 지금 그 ID의 항목과 다르거나 없으면 <code>held {reason}</code>로 보류해 어느 호출에도 보내지 않는다.</li>
       <li><b>후속 제안</b> (<code>t.followups</code>): 구현·테스트 준비 응답 스키마에 <code>followups: string[]</code>(범위를 넘는 제안, 구현하지 않음). 앱은 <code>{id: F-n, item, stage, call, text, status: proposed}</code>로 기록만 하고 어떤 프롬프트에도 넣지 않는다. 사용자 동작: <code>followup-dismiss</code> → <code>dismissed</code>, <code>followup-adopt</code> → <code>adopted</code> + 요구 변경(요구 변경을 열 수 있는 단계, 요구 변경 초안이 열려 있으면 바로 초안에) → 초안에 새 REQ로 추가(<code>drafted</code>, 체크를 풀면 승인 때 <code>dropped</code>, 요구 변경 취소면 <code>proposed</code>로 복귀) → 요구 버전 승인(<code>approved</code>, <code>reqVersion</code>) → 그 요구를 항목에 연결한 계획 승인(<code>active</code>, <code>planVersion</code>).</li>
-      <li><b>수락 기록</b>: 설정 <code>acceptMode</code> = <code>all</code>(전체 수락, 기본·예전 작업) | <code>exceptions</code>(예외만 확인). 수락 대기에 들어갈 때 <code>acceptExceptions</code>로 보류 예외를 분류해 <code>t.acceptCheck {at, mode, exceptions}</code>와 이벤트 상세에 남긴다: 요구 변경(승인 요구 버전 2개 이상), 검증 제한, 미결정 후속 제안(<code>proposed</code>~<code>approved</code>), 에이전트 이견(진행 불가·재계획 요청, <code>t.dissents</code>). 문서의 요구·구현 불일치(M4)와 교차 검토 이견(M5)은 그 단계에서 더한다. <code>exceptions</code>이고 예외가 없으면 자동 완료(<code>done</code>, <code>acceptance {decision: 'auto', unconfirmed: true}</code>, 승인 기록 <code>auto-complete</code>), 예외가 있으면 설정과 무관하게 <code>accept_review</code>에서 사용자 판단을 기다린다. 자동 완료 작업은 나중에 <code>accept</code>(→ <code>late: true</code>)·<code>reject {text}</code>(→ <code>rejected</code>)로 확인할 수 있다. 수락·반려 기록(<code>t.acceptance</code>, <code>approvals.jsonl</code>)에 방식과 예외 목록이 들어간다.</li>
+      <li><b>수락 기록</b>: 설정 <code>acceptMode</code> = <code>all</code>(전체 수락, 기본·예전 작업) | <code>exceptions</code>(예외만 확인). 수락 대기에 들어갈 때 <code>acceptExceptions</code>로 보류 예외를 분류해 <code>t.acceptCheck {at, mode, exceptions}</code>와 이벤트 상세에 남긴다: 요구 변경(승인 요구 버전 2개 이상), 검증 제한, 미결정 후속 제안(<code>proposed</code>~<code>approved</code>), 에이전트 이견(진행 불가·재계획 요청, <code>t.dissents</code>), M4: 문서 단계가 보고한 요구·구현 불일치(<code>doc-mismatch</code>, <code>t.docMismatches</code>). 교차 검토 이견(M5)은 그 단계에서 더한다. <code>exceptions</code>이고 예외가 없으면 자동 완료(<code>done</code>, <code>acceptance {decision: 'auto', unconfirmed: true}</code>, 승인 기록 <code>auto-complete</code>), 예외가 있으면 설정과 무관하게 <code>accept_review</code>에서 사용자 판단을 기다린다. 자동 완료 작업은 나중에 <code>accept</code>(→ <code>late: true</code>)·<code>reject {text}</code>(→ <code>rejected</code>)로 확인할 수 있다. 수락·반려 기록(<code>t.acceptance</code>, <code>approvals.jsonl</code>)에 방식과 예외 목록이 들어간다.</li>
       <li><b>F8 집계</b> (<code>f8Tally</code>, 모든 작업): 수락 판정 때 예외가 없던 작업의 수락·반려·사용자 미확인·판단 대기 수, 판정 시각 순서로 마지막 반려 뒤 연속 사용자 수락 수(사용자 미확인은 세지도 끊지도 않음), 수동 확인에서만 발견한 문제(예외 없음 작업의 반려 사유). 예외 있는 작업은 따로 센다. 연속 수락이 20건 이상이면 전환 검토를 안내만 하고 설정은 바꾸지 않는다(<code>autoSwitch: false</code>).</li>
     </ul>
 
@@ -641,7 +685,7 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
   work/&lt;id&gt;/                         isolated workspace (git clone; refs/logpose/*) (M2)
   quarantine/                         task JSON files the app did not write (M2)
   repos.json                          last config per repo (prefills the new-task form)</code></pre></div>
-    <p>작업 JSON에는 단계, 설정, 의도(재진술·가정·질문), 요구 초안과 승인된 요구 버전 이력(<code>t.reqs</code>), 계획과 계획 이력, 항목(단계·표시·실패 횟수·마지막 실패·세션 ID·기준 트리), 피드백, 이벤트, 누적 비용이 들어 있다. M2: <code>workspace {path, startTree, startCommit, head, removedAt}</code>, <code>origin {head, branch, index, tree, exclude, applied}</code>, <code>checkpoints[]</code>, <code>partials[]</code>, <code>imports[]</code>, <code>acceptance</code>, <code>attempt</code>, <code>procs</code>, <code>tamper</code>. M3: <code>runs[]</code>(시도 기록), <code>followups[]</code>, <code>dissents[]</code>, <code>acceptCheck</code>, 피드백의 <code>item</code>·<code>consumedItem</code>, 검증본의 <code>attempt</code>, 이벤트의 <code>attempt</code>, 관문 이벤트의 <code>tree</code>.</p>
+    <p>작업 JSON에는 단계, 설정, 의도(재진술·가정·질문), 요구 초안과 승인된 요구 버전 이력(<code>t.reqs</code>), 계획과 계획 이력, 항목(단계·표시·실패 횟수·마지막 실패·세션 ID·기준 트리), 피드백, 이벤트, 누적 비용이 들어 있다. M2: <code>workspace {path, startTree, startCommit, head, removedAt}</code>, <code>origin {head, branch, index, tree, exclude, applied}</code>, <code>checkpoints[]</code>, <code>partials[]</code>, <code>imports[]</code>, <code>acceptance</code>, <code>attempt</code>, <code>procs</code>, <code>tamper</code>. M3: <code>runs[]</code>(시도 기록), <code>followups[]</code>, <code>dissents[]</code>, <code>acceptCheck</code>, 피드백의 <code>item</code>·<code>consumedItem</code>, 검증본의 <code>attempt</code>, 이벤트의 <code>attempt</code>, 관문 이벤트의 <code>tree</code>. M4: <code>docSet {name, title, legacy, out, outKind, files[{id, path, pattern, format, template, minChars, refs, sections}]}</code>(양식이 없으면 <code>null</code>), <code>docCheck {at, ok, problems, files}</code>, <code>docMismatches[{req, detail, at, attempt}]</code>, 승인 기록 <code>doc-scope</code>.</p>
 
     <h3>HTTP API</h3>
     <div class="table-wrap">
@@ -655,7 +699,7 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
           <tr><td class="mono">GET</td><td class="mono">/api/tasks/:id/partials/:n[/patch]</td><td>M2: 미완료 패치 열기·내려받기 (마지막 검증본 대비)</td></tr>
           <tr><td class="mono">GET</td><td class="mono">/api/tasks/:id/logs/:name</td><td>M3: 시도 기록의 로그 열기 (관문 출력, 에이전트 호출의 프롬프트·응답 — 로그 폴더 바로 아래 일반 파일만)</td></tr>
           <tr><td class="mono">GET</td><td class="mono">/api/f8[?repo=]</td><td>M3: F8 파일럿 집계 (상세 <code>f8</code>와 같음)</td></tr>
-          <tr><td class="mono">GET</td><td class="mono">/api/templates</td><td>문서 템플릿 목록</td></tr>
+          <tr><td class="mono">GET</td><td class="mono">/api/templates</td><td>M4: 문서 양식 목록 <code>[{name, title, description, legacy, out, files[{id, path, format, refs, minChars, sections}]}]</code> — 세트와 예전 단일 .md 템플릿, 잘못된 세트는 <code>error</code>와 함께</td></tr>
           <tr><td class="mono">GET</td><td class="mono">/api/repo-config</td><td>저장소별로 기억한 설정</td></tr>
           <tr><td class="mono">POST</td><td class="mono">/api/tasks</td><td>작업 생성 (저장소당 끝나지 않은 작업 하나)</td></tr>
           <tr><td class="mono">POST</td><td class="mono">/api/tasks/:id/:action</td><td><code>intent-approve</code> <code>{rev}</code>(초안 번호가 최신이고 미결정 변경이 없어야 하며 글은 받지 않음), <code>intent-reject</code>, <code>req-toggle</code> <code>{id, on, rev}</code>, <code>req-revise</code> <code>{text}</code>, <code>req-adopt</code> <code>{id, adopt, rev, token}</code>, <code>req-change</code>, <code>req-change-cancel</code> <code>{rev}</code>(수정안 실패로 막힌 요구 변경 포함, 초안 번호가 다르면 거부, 대기 피드백을 유지되는 승인본에 대조, 변경 중 다시 받은 의도는 버리고 변경 전 의도로 복원), <code>plan-approve</code> <code>{plan}</code>, <code>plan-reject</code> <code>{text, plan}</code>, <code>feedback</code>(승인본에 없는 요구 ID를 가리키면 거부), <code>pause</code>, <code>resume</code>, <code>abort</code>. M1a: <code>req-change</code>는 실행·계획 확인·재계획 중에 막힌 작업에서도 가능, <code>block-replan</code>(구현 중 막힌 작업의 재계획 요청), <code>budget</code> <code>{maxItemUsd, maxTaskUsd}</code>(비용 상한 변경, 빈 값 = 상한 없음). M2: <code>abort</code>(자식 종료 뒤 <code>aborted</code>), <code>import</code> <code>{checkpoint, mode: patch|branch, cleanup}</code>, <code>cleanup</code>(끝난 작업), <code>accept</code> <code>{text}</code>, <code>reject</code> <code>{text}</code>(수락 대기에서). M3: <code>feedback</code> <code>{text, item}</code>(항목 의견), <code>followup-adopt</code> <code>{id}</code>, <code>followup-dismiss</code> <code>{id, text}</code>, 자동 완료(사용자 미확인) 작업의 <code>accept</code>·<code>reject</code>. 상세 응답에 <code>reqProgress</code>·<code>results</code>·<code>f8</code>·<code>runs</code>·항목 <code>outcome</code></td></tr>
@@ -675,6 +719,7 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
       <li>M2 수락 대기 패널: 판정 근거(유형별 수), 검증 제한 문구(있을 때만 — node 프로필에서 예외·케이스 확인 없는 항목이 없으면 표시하지 않음), 수락·반려(사유 필수). 격리 공간·검증본·가져오기 절: 격리 공간 경로, 검증본 표(항목 diff·누적 diff·패치 내려받기), 미완료 패치 표, 가져오기(검증본·방식·정리 선택), 격리 공간 정리, 가져오기 기록, 늦은 응답</li>
       <li>머리: 누적 비용, 비용 상한(없으면 <code>비용 상한 없음</code>), 판정 방식(프로필)</li>
       <li>M3: 요구별 진척 표(요구 버전, 상태, 연결 항목·결과·마지막 통과 검증본 tree/커밋·케이스 증거), 진행 표 위 결과 집계와 항목 결과 열, 피드백 대상 선택(작업 전체·항목), 후속 제안(채택·접기), 시도 기록(시도마다 사유·요구·계획 버전·호출·비용, 검증본, 로그 표와 "열기", 요약), 파일럿 집계(F8). 수락 대기 패널의 수락 방식·보류 예외, 자동 완료(사용자 미확인) 패널의 확인 수락·반려, 목록의 "사용자 미확인" 표시, 새 작업 폼의 수락 방식</li>
+      <li>M4: 새 작업 폼의 문서 양식 목록(세트 제목과 산출 파일 수·경로 패턴, 잘못된 세트는 사유와 함께 고를 수 없음, 고른 양식의 문서 경로 예시), 머리의 문서 양식·산출 경로·마지막 문서 검사 결과(실패면 사유 목록)·요구·구현 불일치 보고 수, 수락 대기 패널의 <code>요구·구현 불일치</code> 보류 예외</li>
       <li>피드백 입력, 변경 검사 위반 기록, 계획 이력, 이벤트 로그(검사 명령 출력 펼치기)</li>
     </ul>
     <p>화면은 1.5초마다 상태를 다시 읽는다. 펼친 로그와 작성 중인 입력란은 새로 그릴 때 유지한다.</p>
@@ -695,8 +740,8 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
   maxFailures: 3,        <span class="c">// 항목 실패 누적 한도 → 재계획</span>
   maxLintFixes: 2,       <span class="c">// 에이전트 린트 수정 횟수</span>
   gateTimeoutSec: 600,
-  docTemplate: <span class="c">''</span>,
-  docOutput: <span class="c">''</span>,
+  docTemplate: <span class="c">''</span>,      <span class="c">// M4 문서 양식 세트 이름 (templates/docs/&lt;이름&gt;/ 또는 예전 *.md). 비우면 문서 단계 없음</span>
+  docOutput: <span class="c">''</span>,        <span class="c">// 문서 경로: file 양식은 파일, dir 양식은 폴더 ({out})</span>
   acceptMode: <span class="c">'all'</span>,      <span class="c">// M3 'all' 전체 수락 | 'exceptions' 예외만 확인 (자동 전환 없음)</span>
   testGlobs: DEFAULT_TEST_GLOBS,
   protected: DEFAULT_PROTECTED,
@@ -746,11 +791,12 @@ docs          check ok     docs/slug.md headings ok -&gt; done</code></pre></div
       <li><input type="checkbox" checked><span>M1b 수정 3차 (<code>test/m1b-fix1.test.js</code> +4, <code>test/m1b-units.test.js</code> +1): 린트 수정 호출·자동 수정이 잠긴 테스트에 넣은 우회 주석은 잠금에 들어가지 않고 되돌려져 다음 수정이 정상으로 고침, 재확인 중 실제 <code>abort</code> 뒤 재확인이 쓴 파일이 작업 트리·미완료 패치에 남지 않고 구현 변경은 패치에 남음(index 불변), <code>config</code> ↔ <code>config/default.cjs</code> 양방향 교체에서 재확인 뒤 수락 대기(index 불변)</span></li>
       <li><input type="checkbox" checked><span>M1b 수정 2차 (<code>test/m1b-fix1.test.js</code> +3): 잠긴 테스트 재확인 전후 격리 공간 index 보존(<code>git diff --check</code> 린트가 공백 오류를 계속 막음), 같은 린트 수정이 바꾼 승인 보조 테스트(<code>sample</code>→<code>example</code>)를 함께 재확인·완료, 허용 없는 보호 파일(<code>test/setupTests.js</code>) 린트 수정은 실제로 되돌리고 잠금을 갱신하지 않음</span></li>
       <li><input type="checkbox" checked><span>M3 (<code>test/m3.test.js</code> 14개, <code>test/ui-app.test.js</code> +3): 요구 상태 6가지·항목 결과·결과 집계·보류 예외 단위 시험, 실제 흐름(node 프로필 실패→통과 + config)의 요구별 검증본·케이스 증거·수락, 재계획한 작업의 시도별 요구·계획 버전·검사 tree·로그·요약을 새 Store·서버로 다시 열기(로그 폴더 밖 거부), 요구 변경 시도의 요구 버전, 항목 의견이 그 항목의 다음 호출에만·한 번만, 후속 제안 기록 → 채택 → 요구·계획 재승인 → 활성(취소·체크 해제 경로), 시연: 전체 수락·예외만 확인 각각의 수락·반려·사용자 미확인 기록과 F8 집계(자동 전환 없음), 연속 수락 순서. 화면: 요구별 진척·결과 열·보류 예외, 사용자 미확인 패널·F8 표, 피드백 대상·후속 제안 요청·시도 기록</span></li>
+      <li><input type="checkbox" checked><span>M4 (<code>test/m4.test.js</code> 22개 — 수정 2차 +2: 바깥 <code>~~~</code> 안 백틱 예제가 있는 정상 SADS 통과·펜스 문자/길이 규칙, 수정 1차 +5: 승인 테스트 파일 <code>qa/add-cases.mjs</code>만 참조한 흐름, 한글 경로, <code>REQ-1a</code> 부분 일치, 빈 펜스, <code>test/ui-app.test.js</code> +2): 단위 — 매니페스트 세트·예전 .md 변환·잘못된 매니페스트 거절, 문서 경로 풀기와 거절(glob·<code>..</code>·절대·확장자·보호·테스트 경로), HTML h1~h3 섹션(주석·script·style 제외), 경로·요구 ID 참조 읽기, 검사 실패 사유(파일 없음·제목만·짧은 본문·제목 누락·없는 코드/테스트 경로·저장소 밖·승인본에 없는 요구·승인 요구 누락·필수 참조 없음). 가짜 에이전트 시연 — <code>html-tech-doc</code> 정상 산출(양식 구조 유지, 검사 통과, 문서만 담긴 검증본), <code>aspice-sads-suds</code> 한 파일 없음 → 실패 → 두 파일 통과, 실패 3회 막힘·재개 뒤 통과, 산출 경로 밖 변경 되돌림+실패와 가져오기 뒤 원본에 코드·산출 문서만, 양식 없음 → 문서 단계·산출 문서 없음, 요구·구현 불일치 보고 → 예외만 확인에서도 보류(보고 없으면 자동 완료), 예전 작업, 양식 목록 API. 화면 — 머리 문서 줄·불일치 예외, 새 작업 양식 목록</span></li>
       <li><input type="checkbox" checked><span>실제 <code>claude -p</code>(haiku) 끝까지 실행: slugify 4항목 완료, 화면 확인 (v0.1)</span></li>
       <li><input type="checkbox"><span>실제 <code>claude -p</code>에서 쓰기 거부 규칙이 막는지 확인, 실제 저장소 파일럿 (M2 검토 통과 뒤)</span></li>
     </ul>
-<div class="code log"><div class="code-head">npm test — node --test test/*.test.js (2026-12-14, M3 수정 3차 후, macOS 네이티브)</div><pre><code>ℹ tests 260
-ℹ pass 260
+<div class="code log"><div class="code-head">npm test — node --test test/*.test.js (2026-12-14, M4 수정 2차 후, macOS 네이티브)</div><pre><code>ℹ tests 284
+ℹ pass 284
 ℹ fail 0</code></pre></div>
 
     <h2>실행 및 운영</h2>
@@ -788,7 +834,8 @@ npm test</code></pre></div>
           <tr><td>보호 파일 허용은 경로 단위 (<code>package.json</code>의 scripts만 허용하는 식의 부분 허용 없음)</td><td>의존성 추가 같은 정당한 변경도 파일 전체 허용이 필요</td><td class="nw">후속</td></tr>
           <tr><td>비용 상한은 호출 전에 검사하고 호출 중에는 <code>--max-budget-usd</code>에 맡김. 시간 상한 없음</td><td>상한을 넘긴 호출의 비용도 누적됨</td><td class="nw">후속</td></tr>
           <tr><td>스냅샷이 무시 파일(<code>.gitignore</code> 대상)을 포함하지 않음</td><td>무시 경로의 설정·의존성 변경을 못 봄</td><td class="nw">후속</td></tr>
-          <tr><td>문서 검사는 제목만 확인</td><td>빈 섹션, 틀린 참조를 못 잡음</td><td class="nw">M4</td></tr>
+          <tr><td>문서 참조는 코드 표시(<code>`백틱`</code>·<code>&lt;code&gt;</code>·<code>mono</code>·<code>.code-head</code>)로 감싼 한 줄 경로만 읽음. 경로 구분자가 없는 참조는 알려진 코드 확장자일 때만 경로로 봄. 문서 안 링크(<code>[](경로)</code>, <code>href</code>)·여러 줄 코드 블록 안 경로는 보지 않음. 경로가 있는지만 확인하고 내용이 맞는지(설명이 코드와 일치하는지)는 사람이 봄. 섹션 본문은 글자 수만 봄</td><td>표시 없이 쓴 경로는 검사에서 빠지고, 내용 오류는 수락·불일치 보고로 잡음</td><td class="nw">후속</td></tr>
+          <tr><td>Jira/Confluence 게시 없음. 문서는 저장소 파일(가져오기)로만 공유</td><td>—</td><td class="nw">후속 (게시 대상·승인 절차 결정 뒤)</td></tr>
           <tr><td>저장소당 끝나지 않은 작업 하나(격리 공간은 작업마다 따로지만 같은 저장소 병렬 작업은 M6), 모노레포 미지원, Claude 단일 백엔드</td><td>—</td><td class="nw">M5·M6</td></tr>
         </tbody>
       </table>
@@ -805,7 +852,7 @@ npm test</code></pre></div>
           <tr><td class="nw">M2 <span class="muted">(구현됨, 검토 중)</span></td><td>격리 공간, 통과 항목별 복구 지점, 미완료 패치 보관, 실제 중단, 늦은 응답 무시, 쓰기 거부·검출, 충돌 시 적용 전 중단, 전용 브랜치 인계, 검증 제한 표시와 전체 수락 → 실제 저장소 파일럿</td><td class="center">L</td></tr>
           <tr><td class="nw">M1b <span class="muted">(구현됨, 검토 중)</span></td><td>같은 테스트 케이스의 실패 → 통과 확인(node 프로필, 케이스 참조·분류·테스트 준비·잠금), refactor·satisfied·config 근거, 등록된 테스트·린트·타입 검사 프로필과 승인, 기존 실패 기본 차단과 사유 있는 예외, 위치·규칙·해결법 표시</td><td class="center nw">M–L</td></tr>
           <tr><td class="nw">M3 <span class="muted">(구현됨, 검토 중)</span></td><td>요구별 진척, 요구·계획·코드 버전별 시도와 증거, 결과 구분, 항목 피드백·후속 제안, 수락 기록(전체 수락·예외만 확인)과 F8 집계</td><td class="center">M</td></tr>
-          <tr><td class="nw">M4</td><td>여러 파일 양식(SADS/SUDS 등), 본문·참조 검사</td><td class="center">M</td></tr>
+          <tr><td class="nw">M4 <span class="muted">(구현됨, 검토 중)</span></td><td>양식 세트(폴더 + 매니페스트, 단일 HTML 기술 문서·SADS/SUDS), 산출 파일·섹션 본문·요구·코드·테스트 참조 검사, 산출 경로 쓰기 범위, 요구·구현 불일치 보류</td><td class="center">M</td></tr>
           <tr><td class="nw">M5</td><td>다른 계열 모델의 읽기 전용 검토, 제약별 효과 측정</td><td class="center">M</td></tr>
         </tbody>
       </table>
@@ -824,6 +871,7 @@ npm test</code></pre></div>
       <table>
         <thead><tr><th>날짜</th><th>버전</th><th>내용</th><th>작성</th></tr></thead>
         <tbody>
+          <tr><td class="mono">2026-12-14</td><td class="mono">0.13</td><td>M4 구현 반영: 구성 요소(<code>src/docset.js</code>), 문서 단계(양식 매니페스트 형식·검사 표·쓰기 범위·요구·구현 불일치 보류), 수락 보류 예외, 저장 형식, HTTP API, 화면, 설정, 테스트, 알려진 한계, 로드맵</td><td>Claude (초안)</td></tr>
           <tr><td class="mono">2026-12-14</td><td class="mono">0.12</td><td>M3 구현 반영: 구성 요소(<code>src/ledger.js</code>), 요구별 진척·증거·공유 기록 절(요구 상태, 결과 구분, 시도 기록, 항목 피드백, 후속 제안, 수락 방식·보류 예외, F8 집계), 저장 형식, HTTP API, 화면, 설정, 테스트, 로드맵</td><td>Claude (초안)</td></tr>
           <tr><td class="mono">2026-12-14</td><td class="mono">0.11</td><td>M1b 수정 3차(중재 3차) 반영: 위반이 남은 잠긴 테스트를 다시 잠그지 않음, 재확인 중 중단 시 작업 트리 정리, 파일↔디렉터리 교체 왕복, 테스트 수</td><td>Claude (초안)</td></tr>
           <tr><td class="mono">2026-12-14</td><td class="mono">0.10</td><td>M1b 수정 2차(중재 2차) 반영: 린트 재확인 설명(일반 검사 먼저, 승인 보조 테스트 함께, index 보존), 옵션 표기 한계 문구 정정, 테스트 수</td><td>Claude (초안)</td></tr>

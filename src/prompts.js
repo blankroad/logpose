@@ -57,6 +57,8 @@ export const IMPLEMENT_SCHEMA = obj({
   followups: strArr,
 });
 export const SUMMARY_SCHEMA = obj({ summary: str });
+// M4: 문서 단계. mismatches = 구현이 승인 요구와 다른 점 (하네스가 수락 보류 예외로 남겨 사용자 판단을 기다린다)
+export const DOCS_SCHEMA = obj({ summary: str, mismatches: { type: 'array', items: obj({ req: str, detail: str }) } });
 export const REVISE_SCHEMA = obj({ reqs: { type: 'array', items: obj({ id: str, text: str }) }, notes: str });
 
 const reqList = (t) => approvedReqs(t).map((r) => `- ${r.id}: ${r.text}`).join('\n');
@@ -313,25 +315,49 @@ ${output.slice(-6000)}
 summary에 무엇을 고쳤는지 쓴다.`;
 }
 
-export function docs(t, template, lastFailure) {
+const REF_RULE = { req: '승인 요구 ID 전부', code: '코드 경로 하나 이상', test: '테스트 경로 하나 이상' };
+const FMT_KO = { md: '마크다운', html: 'HTML' };
+
+/**
+ * M4 문서 단계. set: 작업에 저장한 풀린 양식 세트, template: 예전 단일 .md 템플릿 본문(세트면 빈 값),
+ * failure: 직전 문서 검사 실패 사유, changed: 이 작업에서 바뀐 파일(작업 시작 대비, 산출 문서 제외)
+ */
+export function docs(t, set, { template = '', failure = '', changed = [] } = {}) {
   const items = t.items
     .map((i) => (staleItem(t, i) ? itemLine(t, i) : `- ${i.id}: ${i.title} (${liveReqs(t, i.reqs).join(', ')})`))
     .join('\n');
-  return `## 문서화
-아래 템플릿 형식으로 \`${t.config.docOutput}\` 파일을 쓴다. 이미 있으면 갱신한다.
-- 템플릿의 제목(#으로 시작하는 줄)은 모두 그대로 남긴다. 하네스가 제목을 검사한다.
-- 이 파일 외에는 고치지 않는다. 다른 파일을 고치면 하네스가 되돌린다.
-- 계획이 아니라 실제로 구현된 코드를 읽고, 그 결과를 기준으로 쓴다.
-${lastFailure ? `\n## 직전 문서 검사 실패\n${lastFailure}\n` : ''}
+  const files = set.files
+    .map((f) => {
+      const secs = f.sections.map((s) => `    - ${s.title}${s.guide ? ` — ${s.guide}` : ''}`).join('\n');
+      const refs = f.refs.length ? f.refs.map((r) => REF_RULE[r]).join(', ') : '없음';
+      return `- \`${f.path}\` (${FMT_KO[f.format] || f.format})${set.legacy ? '' : ' — 하네스가 양식 파일을 이 경로에 놓았다(이미 있던 파일은 그대로). 양식 구조와 제목은 그대로 두고 본문을 채운다.'}
+  필수 섹션 (제목 그대로, 본문은 공백 빼고 ${f.minChars}자 이상${f.format === 'html' ? ', h1~h3 제목 요소' : ''}):
+${secs}
+  필수 참조: ${refs}`;
+    })
+    .join('\n');
+  const code = set.files.some((f) => f.format === 'html') ? '마크다운은 `백틱`, HTML은 <code>' : '`백틱`';
+  return `## 문서화 — 양식 ${set.title}
+아래 산출 파일만 쓴다. 이미 있으면 갱신한다. 하네스가 파일·섹션·참조를 검사한다.
+${files}
+
+## 규칙
+- 산출 파일 외에는 고치지 않는다. 다른 파일(코드·테스트·메모 포함)을 고치면 하네스가 되돌리고 문서 검사 실패로 센다.
+- 섹션 본문은 실제 내용으로 채운다. 제목만 남기거나 안내 주석만 두면 실패다 (주석은 본문으로 세지 않는다).
+- 코드·테스트 경로는 저장소 기준 상대 경로만 ${code}로 감싸 쓴다. 하네스가 저장소에 있는 파일인지 확인한다. 없는 경로·저장소 밖 경로는 실패다.
+- 요구 ID는 아래 승인된 요구사항의 ID만 쓴다. 필수 참조가 승인 요구인 파일에는 승인 요구 ID를 모두 적는다.
+- 계획이 아니라 실제로 구현된 코드를 읽고, 그 결과를 기준으로 쓴다. 코드는 고치지 않는다.
+- 구현이 승인 요구와 다르면 문서는 구현대로 쓰고 mismatches에 {req: 요구 ID, detail: 무엇이 다른지}로 보고한다 (없으면 빈 배열). 하네스가 사용자 판단까지 완료를 보류한다.
+${failure ? `\n## 직전 문서 검사 실패\n${failure}\n` : ''}
 ## 요구사항
 ${reqList(t)}
 
 ## 완료된 작업 항목
 ${items}
 
-## 템플릿
-${template}
-
+## 이 작업에서 바뀐 파일 (작업 시작 대비)
+${changed.map((c) => `- ${c.path} (${c.status})`).join('\n') || '- 없음'}
+${template ? `\n## 템플릿\n${template}\n` : ''}
 summary에 문서에 무엇을 썼는지 쓴다.`;
 }
 

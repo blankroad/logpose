@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { listDocSets } from './docset.js';
 import { f8Tally, itemOutcome, reqProgress, resultTally } from './ledger.js';
 import { UserError, evidenceTally, limitText, progress } from './runner.js';
 
@@ -136,10 +137,8 @@ export function createServer({ store, runner, uiDir, templatesDir }) {
         const t = store.get(parts[2]);
         return t ? send(res, 200, detail(t, runner)) : send(res, 404, { error: '작업이 없음' });
       }
-      if (req.method === 'GET' && parts[1] === 'templates') {
-        const list = fs.existsSync(templatesDir) ? fs.readdirSync(templatesDir).filter((f) => f.endsWith('.md')) : [];
-        return send(res, 200, list);
-      }
+      // M4: 문서 양식 목록 — 세트(폴더 + 매니페스트)와 예전 단일 .md 템플릿. 잘못된 세트는 error와 함께 (고를 수 없음)
+      if (req.method === 'GET' && parts[1] === 'templates') return send(res, 200, listDocSets(templatesDir));
       if (req.method === 'GET' && parts[1] === 'repo-config') {
         return send(res, 200, store.repoConfig(url.searchParams.get('repo') || ''));
       }

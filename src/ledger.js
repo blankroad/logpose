@@ -21,7 +21,7 @@ export const OUTCOME_KO = {
   satisfied: '예외 · 이미 충족',
 };
 /** 수락 보류 예외 */
-export const EXCEPTION_KO = { 'req-change': '요구 변경', limit: '검증 제한', followup: '후속 제안 미결정', dissent: '에이전트 이견' };
+export const EXCEPTION_KO = { 'req-change': '요구 변경', limit: '검증 제한', followup: '후속 제안 미결정', dissent: '에이전트 이견', 'doc-mismatch': '요구·구현 불일치' };
 /** F8: 전환 검토를 안내하는 연속 수락 수 (PLAN-final F8 추천 기준). 안내만 하고 자동 전환하지 않는다 */
 export const F8_THRESHOLD = 20;
 
@@ -145,8 +145,8 @@ export function resultTally(t) {
 export const openFollowups = (t) => (t.followups || []).filter((f) => ['proposed', 'adopted', 'drafted', 'approved'].includes(f.status));
 
 /**
- * 수락을 사용자 판단까지 보류하는 예외 (PLAN-final F4). 문서가 보고한 요구·구현 불일치(M4)와 교차 검토 이견(M5)은
- * 그 단계가 들어올 때 여기에 더한다.
+ * 수락을 사용자 판단까지 보류하는 예외 (PLAN-final F4). M4: 문서 단계 에이전트가 보고한 요구·구현 불일치(t.docMismatches).
+ * 교차 검토 이견(M5)은 그 단계가 들어올 때 여기에 더한다.
  */
 export function acceptExceptions(t) {
   const out = [];
@@ -157,6 +157,8 @@ export function acceptExceptions(t) {
   if (open.length) out.push({ kind: 'followup', text: `사용자가 정하지 않은 후속 제안 ${open.length}건 (${open.map((f) => f.id).join(', ')})` });
   const ds = t.dissents || [];
   if (ds.length) out.push({ kind: 'dissent', text: `에이전트가 사유를 들어 이견을 냄 ${ds.length}건 — ${ds.map((d) => `${d.item || '작업'} ${d.kind === 'blocked' ? '진행 불가' : '재계획 요청'}: ${d.reason}`).join(' / ')}` });
+  const mm = t.docMismatches || [];
+  if (mm.length) out.push({ kind: 'doc-mismatch', text: `문서 단계 에이전트가 요구와 구현이 다르다고 보고함 ${mm.length}건 — ${mm.map((m) => `${m.req || '(요구 미지정)'}: ${m.detail}`).join(' / ')}` });
   return out;
 }
 
