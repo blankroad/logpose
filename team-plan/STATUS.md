@@ -63,3 +63,9 @@ MEDIATION_DONE
 - logpose 이름·아이콘 B 반영 `a36c9e7`, 기록 `8670e27`, M1a 구성 갱신 `be92a56`. 홈 CLAUDE.md 레포 지도 갱신.
 - M1a 시작: Herdr 워크스페이스 w3 `m1a`. 오케스트레이터 m1a-orch(sol, network_access, w3:p1) → m1a-impl(opus, w3:p2) 구현 중. 검증 m1a-review-opus·m1a-review-sol, 중재·반환은 team-plan/impl/M1a-orch.md. 통합 후 w3 닫음.
 - M1a 통합 `e121df7` (113/113). 워크스페이스 w3 닫음.
+- M2 시작: 워크스페이스 w4 `m2`, m2-orch(sol, w4:p1) → m2-impl(opus, bypassPermissions+거부목록, w4:p2). 오케스트레이터 지시는 ORCH-TEMPLATE.md에서 생성. 남은 사용자 질문 1~5는 PLAN-final 추천안을 기본값으로 진행(사용자: '끝까지 진행').
+
+- 2026-12-13 M2 오케스트레이터 BLOCKED(반복 상한). 남은 차단 1건: 늦은 응답 확인 기준의 동시 읽기 덮어쓰기·저장 실패 미재시도(중재 4차). 메인 결정: 수정 방향이 구체적이고 범위가 좁아 수정 4차 1회 추가 허용. 같은 워크스페이스 w4·같은 워커로 진행.
+- 2026-12-14 수정 4차 뒤에도 BLOCKED(중재 5차 차단 2건: 손상 판 반복 차단, 키 순서 재게시). 메인이 직접 고침(`M2.md` 메인 수정) → 검증 6차에서 비 UTF-8 손상 식별 1건 → 메인 수정 2 → 검증 7차(Sol만, 이 한 점).
+- 메인 실제 Claude 스모크(sonnet 5.5, sandbox-exec 경계): 의도→계획→구현→검증→수락 대기, 가져오기 작업 트리 반영 확인. `M2.md` 기록.
+- ORCH-TEMPLATE에 통합 차단 기준 추가(완료 조건·정상 흐름 회귀·미해소·새 회귀만 차단, 그 밖 방어 강화는 후속) — M2에서 변조 방어 경계 사례로 회차가 길어진 교훈.
