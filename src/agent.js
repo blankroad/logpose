@@ -1,6 +1,7 @@
 // 에이전트 백엔드. 하네스는 run() 하나만 알면 된다: 다른 백엔드(Codex 등)는 같은 모양으로 추가한다.
-//   run({ cwd, prompt, schema, tools, resume, model, effort, system })
+//   run({ cwd, prompt, schema, tools, resume, model, effort, system, maxBudgetUsd })
 //   → { ok, output, sessionId, costUsd, error }
+// maxBudgetUsd: 이 호출에 쓸 수 있는 남은 비용 상한 (없으면 상한 없음). claude -p --max-budget-usd 로 넘긴다.
 import { spawn } from 'node:child_process';
 
 // 작업 트리·이력을 바꾸는 git 명령은 막는다. 막지 못한 경우도 하네스의 diff 검사가 잡는다.
@@ -14,7 +15,7 @@ export class ClaudeCliAgent {
     this.timeoutMs = timeoutMs;
   }
 
-  run({ cwd, prompt, schema, tools, resume, model, effort, system }) {
+  run({ cwd, prompt, schema, tools, resume, model, effort, system, maxBudgetUsd }) {
     const args = ['-p', '--output-format', 'json', '--permission-mode', 'dontAsk', '--tools', tools.join(',')];
     args.push('--allowedTools', ...tools);
     if (tools.includes('Bash')) args.push('--disallowedTools', ...GIT_DENY);
@@ -23,6 +24,7 @@ export class ClaudeCliAgent {
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
     if (system) args.push('--append-system-prompt', system);
+    if (Number.isFinite(maxBudgetUsd) && maxBudgetUsd > 0) args.push('--max-budget-usd', String(maxBudgetUsd));
 
     return new Promise((resolve) => {
       let stdout = '';

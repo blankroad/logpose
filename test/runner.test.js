@@ -32,7 +32,7 @@ class FakeAgent {
     this.calls = [];
   }
   async run(call) {
-    this.calls.push({ stage: call.stage, item: call.item?.id, prompt: call.prompt, tools: call.tools, resume: call.resume });
+    this.calls.push({ stage: call.stage, item: call.item?.id, prompt: call.prompt, tools: call.tools, resume: call.resume, maxBudgetUsd: call.maxBudgetUsd, system: call.system });
     const queue = this.script[call.stage];
     if (!queue?.length) throw new Error(`가짜 에이전트: ${call.stage} 응답이 없음`);
     const next = queue.shift();
@@ -60,13 +60,17 @@ const intentOut = (reqs = [{ id: 'REQ-1', text: 'add(a,b)는 a+b를 돌려준다
   assumptions: [],
   questions: [],
 });
+// M1a부터 항목에 유형(kind)·testFiles·allowProtected가 있다. 예전 흐름 테스트는 testFiles가 필요 없는 유형(chore)으로 둔다.
 const item = (over = {}) => ({
   id: 'T1',
   title: 'add 구현',
+  kind: 'chore',
   reqs: ['REQ-1'],
   acceptance: 'add(2,3)=5',
   verify: "grep -q 'return a + b' add.js",
   tests: [],
+  testFiles: [],
+  allowProtected: [],
   ...over,
 });
 const impl = (fn) => (call) => {

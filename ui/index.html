@@ -28,6 +28,12 @@
         <label>린트<input name="lint" placeholder="npx eslint . / ruff check . / cargo clippy -- -D warnings"></label>
         <label>린트 자동 수정 <span class="muted">(선택)</span><input name="lintFix" placeholder="ruff check --fix . && ruff format ."></label>
         <label>최대 실패 횟수 <span class="muted">(넘으면 재계획)</span><input name="maxFailures" type="number" min="1" value="3"></label>
+        <label>판정 방식<select name="testReport"><option value="">종료 코드 (명령 종료 코드 0 = 통과)</option><option value="node">node --test 실행 보고 (junit: 항목 테스트 케이스 통과·테스트 수·새 skip/todo)</option></select></label>
+      </fieldset>
+      <fieldset>
+        <legend>비용 상한 <span class="muted">(USD, 비우면 상한 없음. 닿으면 다음 호출을 하지 않고 막힘)</span></legend>
+        <label>항목당<input name="maxItemUsd" type="number" min="0" step="0.01" placeholder="상한 없음"></label>
+        <label>작업당<input name="maxTaskUsd" type="number" min="0" step="0.01" placeholder="상한 없음"></label>
       </fieldset>
       <fieldset>
         <legend>문서화 <span class="muted">(선택: 모든 항목이 끝난 뒤 한 번)</span></legend>
@@ -58,6 +64,8 @@
           <button type="submit">보내기</button>
         </form>
         <ul id="d-feedback" class="plain"></ul>
+        <h2>변경 검사 위반 <span class="muted">— 되돌리거나 실패로 처리한 변경 (재계획 뒤에도 남음)</span></h2>
+        <div id="d-violations"></div>
         <h2>계획 이력</h2>
         <div id="d-history"></div>
         <h2>요구 이력 <span class="muted">— 승인한 요구 버전</span></h2>

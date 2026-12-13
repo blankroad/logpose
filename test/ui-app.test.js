@@ -258,6 +258,120 @@ test('수정3차-권고2: 수정안 호출 실패로 막힌 요구 변경에는 
   assert.deepEqual(p.body, { rev: 2 });
 });
 
+const approvedP = [{ version: 1, at: '2026-12-13T00:00:00.000Z', items: [{ id: 'REQ-1', text: 'P 요구' }], diff: [], revisions: [] }];
+/** 머리·막힘 패널 버튼을 누른다 (document 클릭 처리기) */
+function clickAct(ui, html, act) {
+  const m = /<div class="panel bad"([^>]*)>/.exec(html);
+  const dataset = {};
+  for (const [, k, v] of m[1].matchAll(/data-([\w-]+)="([^"]*)"/g)) dataset[k] = v;
+  const holder = { dataset };
+  const btn = { dataset: { act }, closest: (s) => (s === '[data-task]' ? holder : null) };
+  for (const fn of ui.docHandlers.click || []) fn({ target: { closest: (s) => (s === '[data-act]' ? btn : null) } });
+}
+
+test('M1a-10: 계획 승인 화면은 항목 유형·testFiles를 보이고, 보호 파일 수정 허용 요청을 따로 강조한다', async () => {
+  const ui = boot();
+  const item = (over) => ({ id: 'T1', title: 'a', kind: 'feature', reqs: ['REQ-1'], acceptance: '', verify: 'node --test', tests: [], testFiles: ['test/a.test.js'], allowProtected: [], ...over });
+  const p = mkTask('P', 1, {
+    phase: 'plan_review',
+    pendingPlan: {
+      id: 'plan-1',
+      kind: 'plan',
+      items: [item(), item({ id: 'T2', kind: 'config', testFiles: [], allowProtected: [{ path: 'package.json', reason: 'test 스크립트에 폴더 추가' }] })],
+      errors: [],
+      notes: '',
+      reason: '',
+      trigger: null,
+    },
+  });
+  p.reqs.draft = null;
+  p.reqs.approved = approvedP;
+  await open(ui, p);
+  const html = ui.el('#d-review').innerHTML;
+  assert.match(html, /<div class="warnbox" data-protected="1"><b>보호 파일 수정 허용 요청 1건 — 승인하면 이 경로만 고칠 수 있습니다<\/b>/);
+  assert.match(html, /<td>T2<\/td><td><code>package\.json<\/code><\/td><td>test 스크립트에 폴더 추가<\/td>/);
+  assert.match(html, /<td>feature<\/td>/);
+  assert.match(html, /<code>test\/a\.test\.js<\/code>/);
+
+  const ui2 = boot();
+  const q = mkTask('Q', 1, { phase: 'plan_review', pendingPlan: { ...p.pendingPlan, items: [item()] } });
+  q.reqs.draft = null;
+  q.reqs.approved = approvedP;
+  await open(ui2, q);
+  assert.doesNotMatch(ui2.el('#d-review').innerHTML, /warnbox/, '허용 요청이 없으면 강조 상자도 없음');
+});
+
+test('M1a-11: 진행 불가로 막힌 작업은 사유와 함께 그대로 재시도·요구 변경·재계획 요청 버튼을 보인다', async () => {
+  const ui = boot();
+  const t = mkTask('B', 1, { phase: 'blocked', blockedFrom: 'running', blockKind: 'agent', blockItem: 'T1', blockReason: 'T1 진행 불가 — 에이전트: 요구가 모순', config: { maxFailures: 3 } });
+  t.reqs.draft = null;
+  t.reqs.approved = approvedP;
+  await open(ui, t);
+  const html = ui.el('#d-alert').innerHTML;
+  assert.match(html, /진행 불가 — 에이전트가 멈춤을 요청함 \(실패로 세지 않음\)/);
+  assert.match(html, /요구가 모순/);
+  assert.match(html, /data-act="resume">그대로 재시도/);
+  assert.match(html, /data-act="req-change"/);
+  assert.match(html, /data-act="block-replan"/);
+  clickAct(ui, html, 'block-replan');
+  await flush();
+  const [p] = posts(ui.calls);
+  assert.equal(p.url, '/api/tasks/B/block-replan');
+});
+
+test('M1a-13·14: 비용 — 상한이 없으면 "상한 없음", 항목별 호출 수와 비용을 보이고, 상한에 막히면 상한을 바꿔 보낼 수 있다', async () => {
+  const ui = boot();
+  const items = [{ id: 'T1', title: 'a', kind: 'chore', reqs: ['REQ-1'], stage: 'implement', marks: {}, fails: {}, failures: 0, calls: 3, costUsd: 0.125 }];
+  const t = mkTask('C', 1, { phase: 'running', items, config: { maxFailures: 3, maxItemUsd: '', maxTaskUsd: '' }, costUsd: 0.2 });
+  t.reqs.draft = null;
+  t.reqs.approved = approvedP;
+  await open(ui, t);
+  assert.match(ui.el('#d-head').innerHTML, /비용 \$0\.20 · 비용 상한 없음/);
+  const m = ui.el('#d-matrix').innerHTML;
+  assert.match(m, /<th>호출<\/th><th>비용 <span class="muted">\/ 상한 없음<\/span><\/th>/);
+  assert.match(m, /<td class="c">3<\/td><td class="c">\$0\.13<\/td>/);
+
+  const ui2 = boot();
+  const b = mkTask('D', 1, {
+    phase: 'blocked',
+    blockedFrom: 'running',
+    blockKind: 'budget',
+    blockItem: 'T1',
+    blockReason: '비용 상한에 닿아 구현 호출을 하지 않음',
+    items,
+    config: { maxFailures: 3, maxItemUsd: 0.1, maxTaskUsd: '' },
+  });
+  b.reqs.draft = null;
+  b.reqs.approved = approvedP;
+  await open(ui2, b);
+  assert.match(ui2.el('#d-head').innerHTML, /상한 항목 \$0\.10 · 작업 상한 없음/);
+  const html = ui2.el('#d-alert').innerHTML;
+  assert.match(html, /비용 상한에 닿음 — 다음 호출을 하지 않음/);
+  assert.match(html, /id="bg-item"[^>]*value="0\.1"/);
+  ui2.el('#bg-item').value = '0.5';
+  ui2.el('#bg-task').value = '';
+  clickAct(ui2, html, 'budget');
+  await flush();
+  const [p] = posts(ui2.calls);
+  assert.equal(p.url, '/api/tasks/D/budget');
+  assert.deepEqual(p.body, { maxItemUsd: '0.5', maxTaskUsd: '' });
+});
+
+test('M1a-4③: 변경 검사 위반 기록을 계획 버전·항목·단계와 함께 보인다', async () => {
+  const ui = boot();
+  const t = mkTask('V', 1, {
+    phase: 'running',
+    violations: [{ at: '2026-12-13T00:00:00.000Z', item: 'T1', stage: 'implement', plan: 1, list: [{ kind: 'protected', file: 'package.json', restore: true }] }],
+  });
+  t.reqs.draft = null;
+  t.reqs.approved = approvedP;
+  t.plan = { version: 2, history: [] };
+  await open(ui, t);
+  const html = ui.el('#d-violations').innerHTML;
+  assert.match(html, /계획 v1 · T1 · 구현/);
+  assert.match(html, /<code>package\.json<\/code> — 보호 파일 → 되돌림/);
+});
+
 test('수정4차-2: 의도 패널의 "요구 변경 취소"는 그 패널의 초안 번호를 보낸다', async () => {
   const ui = boot();
   const a = mkTask('A', 6);

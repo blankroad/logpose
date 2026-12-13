@@ -18,9 +18,12 @@ export function runCommand(cmd, cwd, { timeoutMs = 600_000, logFile } = {}) {
       log?.end();
       resolve({ ...result, tail, timedOut, durationMs: Date.now() - started, logFile });
     };
+    // NODE_TEST_CONTEXT: 앱이 node --test 아래에서 돌 때(테스트) 물려받으면, 관문의 node --test가 자기를
+    // 테스트 자식 프로세스로 여겨 보고 형식을 무시한다. 관문은 언제나 독립 실행으로 돌린다.
+    const { NODE_TEST_CONTEXT, ...env } = process.env;
     const child = spawn('/bin/sh', ['-c', cmd], {
       cwd,
-      env: { ...process.env, CI: '1' },
+      env: { ...env, CI: '1' },
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
