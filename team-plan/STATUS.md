@@ -59,3 +59,7 @@ MEDIATION_DONE
 - 사용자 결정: 아이콘 **B (fable 시안)** 채택. design/icon/fable/ → 이름 반영 커밋 때 ui 파비콘·헤더에 적용.
 - 사용자 정정: 코딩은 git worktree가 아니라 **Herdr 별도 워크스페이스**에서 저장소를 직접 수정. M0는 이미 worktree로 진행 중이라 검토 완료 후 main 통합·worktree 정리, M1a부터 새 방식.
 - 아이콘 작업 완료(산출물 design/icon/). 워크스페이스 w2(logpose-icon) 닫음.
+- M0 통합: `af3a69e` (astra 5차·fable 5차 REVIEW_PASS, main 60/60, 실서버 확인). worktree·impl 브랜치 제거, w1 워커 패인(impl/astra/fable) 닫음.
+- logpose 이름·아이콘 B 반영 `a36c9e7`, 기록 `8670e27`, M1a 구성 갱신 `be92a56`. 홈 CLAUDE.md 레포 지도 갱신.
+- M1a 시작: Herdr 워크스페이스 w3 `m1a`. 오케스트레이터 m1a-orch(sol, network_access, w3:p1) → m1a-impl(opus, w3:p2) 구현 중. 검증 m1a-review-opus·m1a-review-sol, 중재·반환은 team-plan/impl/M1a-orch.md. 통합 후 w3 닫음.
+- M1a 통합 `e121df7` (113/113). 워크스페이스 w3 닫음.
