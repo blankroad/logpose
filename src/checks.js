@@ -81,6 +81,8 @@ export const PROFILES = ['node'];
 /** 예외로 뺄 수 있는 필수 검사 (테스트는 뺄 수 없다: 케이스 판정의 바탕) */
 /** M3 수락 방식 */
 export const ACCEPT_MODES = ['all', 'exceptions'];
+/** M5 교차 검토 백엔드 (src/review.js) */
+export const REVIEW_BACKENDS = ['codex'];
 export const WAIVABLE = { lint: '린트', typecheck: '타입 검사' };
 /** 비용 상한 설정 (USD). 빈 값이면 상한 없음. */
 export const BUDGET_KEYS = ['maxItemUsd', 'maxTaskUsd'];
@@ -106,6 +108,16 @@ export const DEFAULT_CONFIG = {
   docOutput: '',
   // M3 수락 방식 (PLAN-final F4·F8): 'all' 전체 수락(파일럿 기본) | 'exceptions' 예외만 확인 (예외 없는 작업은 자동 완료·사용자 미확인)
   acceptMode: 'all',
+  // M5 교차 검토 (PLAN-final F5): 자동 검사를 통과한 완료 후보를 구현과 다른 계열 모델이 읽기 전용으로 작업당 한 번 검토한다.
+  // review: '' (검토 안 함, 기본) | 'codex' (codex exec). reviewRequired: 필수 검토(기본 꺼짐) — 막히면 사용자가 다시 검토 또는 미검토로 수락.
+  // reviewModel: 비우면 src/review.js의 기본 모델. reviewTimeoutSec: 호출 시간 한도. reviewMaxUsd: 작업당 검토 비용 상한(빈 값 = 없음),
+  // reviewUsdPerMTok: 토큰 100만 개당 USD (codex는 비용을 주지 않아 토큰으로 환산, 빈 값이면 비용 0으로 기록)
+  review: '',
+  reviewRequired: false,
+  reviewModel: '',
+  reviewTimeoutSec: 600,
+  reviewMaxUsd: '',
+  reviewUsdPerMTok: '',
   testGlobs: DEFAULT_TEST_GLOBS,
   protected: DEFAULT_PROTECTED,
   suppressions: DEFAULT_SUPPRESSIONS,
@@ -236,6 +248,12 @@ export function configErrors(c, waivers = []) {
   const errors = [];
   if (c.acceptMode !== undefined && !ACCEPT_MODES.includes(c.acceptMode)) errors.push(`acceptMode는 ${ACCEPT_MODES.join(', ')} 중 하나여야 함 (${c.acceptMode})`);
   if (c.profile && !PROFILES.includes(c.profile)) errors.push(`profile은 ${PROFILES.join(', ')} 또는 빈 값이어야 함 (${c.profile})`);
+  if (c.review && !REVIEW_BACKENDS.includes(c.review)) errors.push(`review(교차 검토 백엔드)는 ${REVIEW_BACKENDS.join(', ')} 또는 빈 값이어야 함 (${c.review})`);
+  if (c.reviewRequired && !c.review) errors.push('필수 교차 검토를 켜려면 검토 백엔드(review)를 골라야 함');
+  // 수정 1차(차단 5): 검토 비용은 토큰 × 가격으로만 환산되므로 가격 없이는 상한이 적용되지 않는다
+  if (Number(c.reviewMaxUsd) > 0 && !(Number(c.reviewUsdPerMTok) > 0)) {
+    errors.push('검토 비용 상한(reviewMaxUsd)을 쓰려면 검토 토큰 가격(reviewUsdPerMTok, 100만 개당 USD 양수)을 적어야 함 — 가격 없이는 비용을 환산하지 못해 상한이 적용되지 않음');
+  }
   for (const w of waivers) {
     if (!WAIVABLE[w?.check]) errors.push(w?.check === 'test' ? '테스트 명령은 예외로 뺄 수 없음 (케이스 판정의 바탕)' : `예외로 뺄 수 없는 검사: ${w?.check}`);
     else if (!String(w.reason || '').trim()) errors.push(`${WAIVABLE[w.check]} 예외에는 사유를 적어야 함`);

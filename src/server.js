@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { listDocSets } from './docset.js';
-import { f8Tally, itemOutcome, reqProgress, resultTally } from './ledger.js';
+import { CodexReviewer } from './review.js';
+import { constraintReport, constraintTally, f8Tally, itemOutcome, reqProgress, resultTally, reviewState } from './ledger.js';
 import { UserError, evidenceTally, limitText, progress } from './runner.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
@@ -82,10 +83,17 @@ function detail(t, runner) {
     reqProgress: reqProgress(t),
     results: resultTally(t),
     f8: f8Tally(runner.store.list()),
+    // M5: 교차 검토 판정(만료 포함)·미검토 이력, 작업 제약 기록, 이 저장소의 설정별 제약 기록(모델 교체·제약 완화 전후 비교)
+    review: reviewState(t),
+    constraints: constraintTally(t),
+    constraintReport: constraintReport(runner.store.list(), t.repo),
   };
 }
 
 export function createServer({ store, runner, uiDir, templatesDir }) {
+  // M5: 서버로 띄운 앱은 교차 검토 백엔드로 codex exec를 쓴다 (실행 파일은 LOGPOSE_CODEX_BIN, 기본 codex).
+  // 실행기에 이미 백엔드를 넘겼거나(시험의 가짜 바이너리) 명시적으로 null이면 그대로 둔다. 실제 호출은 작업이 검토를 켰을 때만.
+  if (runner.reviewer === undefined) runner.reviewer = new CodexReviewer({ bin: process.env.LOGPOSE_CODEX_BIN || 'codex' });
   return http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -132,6 +140,10 @@ export function createServer({ store, runner, uiDir, templatesDir }) {
       if (req.method === 'GET' && parts[1] === 'f8') {
         const repo = url.searchParams.get('repo');
         return send(res, 200, f8Tally(store.list().filter((t) => !repo || t.repo === repo)));
+      }
+      // M5: 제약 기록 — 설정(모델·검토·제약 세트)별 검사 발동·누락·재시도·비용·고정 회귀 사례 (?repo=로 저장소 하나만)
+      if (req.method === 'GET' && parts[1] === 'constraints') {
+        return send(res, 200, constraintReport(store.list(), url.searchParams.get('repo') || ''));
       }
       if (req.method === 'GET' && parts[1] === 'tasks' && parts.length === 3) {
         const t = store.get(parts[2]);

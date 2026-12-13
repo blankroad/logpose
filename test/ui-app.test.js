@@ -831,3 +831,176 @@ test('M4 화면: 새 작업의 문서 양식 목록 — 세트는 제목과 산�
   assert.match(html, /<option value="broken" disabled>broken — 쓸 수 없음: 양식 broken: 필수 섹션/);
   assert.match(html, /<option value="tech-note\.md">tech-note\.md<\/option>/);
 });
+
+// ───────── M5: 교차 검토 판정 · 제약 기록 ─────────
+const verdict = (over = {}) => ({ n: 1, tree: 'a'.repeat(40), checkpoint: 1, backend: 'codex', model: 'gpt-6.2-astra', required: true, kind: 'pass', reason: '요구대로', summary: '요구대로', dissents: [], attempts: [{ kind: 'pass', reason: '요구대로' }], blocked: false, unreviewed: null, dissentAccepted: null, expired: false, ...over });
+// 서버의 reviewState처럼: 지금 판정이 미해결 유효한 이견이면 openDissent (수정 1차 차단 1)
+const reviewOf = (current) => ({ enabled: true, backend: 'codex', model: 'gpt-6.2-astra', required: true, current, openDissent: current?.kind === 'valid' && !current.dissentAccepted && !current.expired ? current : null, history: current ? [current] : [], unreviewed: [], costUsd: 0 });
+const acceptTask = (id, current, over = {}) => {
+  const t = mkTask(id, 1, { phase: 'accept_review', acceptCheck: { mode: 'all', exceptions: [] }, f8: f8Blank, review: reviewOf(current), ...over });
+  t.reqs.draft = null;
+  t.reqs.approved = approvedP;
+  return t;
+};
+
+test('M5 화면: 수락 화면에 교차 검토 판정 — 유효한 이견은 수락을 막고 "이견 수용", 필수 검토 막힘은 "다시 검토"·"미검토로 수락"', async () => {
+  // 유효한 이견: 근거 위치와 근거 무효 이견을 함께 보이고, 수락 버튼은 꺼짐
+  const ui = boot();
+  const dissents = [
+    { file: 'add.js', line: 2, quote: 'return a + b;', issue: '문자열을 이어 붙임', req: 'REQ-1', valid: true, why: 'add.js:2' },
+    { file: 'lib/x.js', line: 1, quote: 'x()', issue: '없는 파일', req: '', valid: false, why: '변경본에 없는 파일' },
+  ];
+  await open(ui, acceptTask('V', verdict({ kind: 'valid', reason: '유효한 이견 1건 (근거 무효 1건)', dissents })));
+  const rv = ui.el('#d-review').innerHTML;
+  assert.match(rv, /data-review-state="valid"/);
+  assert.match(rv, /교차 검토 codex:gpt-6\.2-astra \(필수\) — 유효한 이견/);
+  assert.match(rv, /<code>add\.js:2<\/code> <span class="fail">유효<\/span>/);
+  assert.match(rv, /근거 무효 — 변경본에 없는 파일/);
+  assert.match(rv, /data-review-hold="1"/);
+  assert.match(rv, /data-review="accept" disabled/);
+  assert.match(rv, /data-review="review-accept"/);
+  assert.doesNotMatch(rv, /data-review="review-waive"/);
+  ui.el('#rv-text').value = '호출부에서 막음';
+  await ui.fire('#d-review', 'click', ui.panelTarget(rv, { review: 'review-accept' }));
+  const [p] = posts(ui.calls);
+  assert.equal(p.url, '/api/tasks/V/review-accept');
+  assert.deepEqual(p.body, { text: '호출부에서 막음' });
+
+  // 필수 검토 막힘: 다시 검토·미검토로 수락
+  const ui2 = boot();
+  await open(ui2, acceptTask('B', verdict({ kind: 'unavailable', reason: '검토 시간 초과 (600초)', blocked: true, attempts: [{ kind: 'unavailable', reason: '검토 시간 초과' }, { kind: 'unavailable', reason: '검토 시간 초과' }] })));
+  const b = ui2.el('#d-review').innerHTML;
+  assert.match(b, /필수 검토 막힘/);
+  assert.match(b, /data-review="accept" disabled/);
+  assert.match(b, /data-review="review-retry"/);
+  assert.match(b, /data-review="review-waive"/);
+  assert.match(b, /시도 2회/);
+  await ui2.fire('#d-review', 'click', ui2.panelTarget(b, { review: 'review-retry' }));
+  assert.equal(posts(ui2.calls)[0].url, '/api/tasks/B/review-retry');
+
+  // 통과: 수락 버튼이 켜져 있음, 판정 만료면 다시 막힘
+  const ui3 = boot();
+  await open(ui3, acceptTask('P', verdict()));
+  assert.match(ui3.el('#d-review').innerHTML, /data-review="accept" >/);
+  assert.match(ui3.el('#d-review').innerHTML, /data-review-state="pass"/);
+  const ui4 = boot();
+  await open(ui4, acceptTask('E', verdict({ expired: true, expiredWhy: '검토 뒤 변경본이 바뀜 (검증본 1 → 2)' })));
+  assert.match(ui4.el('#d-review').innerHTML, /판정 만료 — 검토 뒤 변경본이 바뀜 \(검증본 1 → 2\)/);
+  assert.match(ui4.el('#d-review').innerHTML, /data-review="accept" disabled/);
+});
+
+test('M5 화면: 제약 기록 — 이 작업의 검사별 발동·검토·재시도·누락·비용, 저장소의 설정별 같은 표와 고정 회귀 사례', async () => {
+  const ui = boot();
+  const constraints = {
+    violations: { protected: 1, suppression: 2 },
+    fails: { implement: 1, verify: 2 },
+    cases: { fail: 1 },
+    review: { pass: 0, valid: 1, invalid: 0, unavailable: 1, expired: 1, unreviewed: 0, dissentAccepted: 0 },
+    retries: { items: 3, review: 1, docs: 0, total: 4 },
+    missed: [{ task: 'C', at: '2026-12-14T00:00:00Z', reason: '음수 테스트 없음' }],
+    agentCostUsd: 0.5,
+    reviewCostUsd: 0.25,
+    costUsd: 0.75,
+    regressions: [],
+  };
+  const row = (label, o) => ({ setup: { label, constraints: 'abc123' }, from: '2026-12-01T00:00:00Z', to: '2026-12-14T00:00:00Z', tasks: 2, accepted: 1, missed: 1, open: 0, violations: { protected: 1 }, fails: { verify: 2 }, cases: {}, review: { valid: 1 }, retries: 4, costUsd: 1.5, reviewCostUsd: 0.25, regressions: 1, ...o });
+  const constraintReport = {
+    repo: '/repo/C',
+    rows: [row('claude-opus-5-5 · codex:gpt-6.2-astra (필수) · 제약 abc123'), row('claude-sonnet-5-5 · 검토 없음 · 제약 abc123', { missed: 0, retries: 1 })],
+    totals: { tasks: 4, missed: 1, retries: 5, costUsd: 3, regressions: 1 },
+    missed: [{ task: 'C', title: '작업 C', at: '2026-12-14T00:00:00Z', reason: '음수 테스트 없음' }],
+    regressions: [{ task: 'C', item: 'T1', reqs: ['REQ-1'], case: 'test/add.test.js › add', file: 'test/add.test.js' }],
+  };
+  const review = { ...reviewOf(null), unreviewed: [{ n: 1, checkpoint: 1, kind: 'unavailable', reason: '검토 시간 초과', by: 'user', text: 'codex 장애 — 직접 읽음', at: '2026-12-14T00:00:00Z' }] };
+  await open(ui, mkTask('C', 1, { phase: 'done', f8: f8Blank, constraints, constraintReport, review }));
+  const h = ui.el('#d-constraints').innerHTML;
+  // 미검토 이력은 완료 뒤에도 보인다
+  assert.match(h, /data-unreviewed-log="1"[\s\S]*판정 1 · 검증본 1 · 검토 불가 \(검토 시간 초과\) — 사용자가 사유를 적어 미검토로 수락: codex 장애 — 직접 읽음/);
+  assert.match(h, /data-constraints="task"/);
+  assert.match(h, /보호 파일 1 · 우회 표시 2/);
+  assert.match(h, /구현 1 · 검증 2/);
+  assert.match(h, /유효한 이견 1 · 검토 불가 1 · 만료 1/);
+  assert.match(h, /4 <span class="muted">\(항목 3 · 검토 1 · 문서 0\)/);
+  assert.match(h, /\$0\.75 <span class="muted">\(검토 \$0\.25\)/);
+  assert.match(h, /data-constraints="repo"/);
+  assert.match(h, /claude-opus-5-5 · codex:gpt-6\.2-astra \(필수\) · 제약 abc123/);
+  assert.match(h, /claude-sonnet-5-5 · 검토 없음/);
+  assert.match(h, /data-regression="test\/add\.test\.js › add"/);
+  assert.match(h, /음수 테스트 없음/);
+  assert.match(h, /자동으로 줄이지 않습니다/);
+});
+
+test('M5 화면(수정 1차 차단 1): 같은 변경본에 미해결 유효한 이견이 있으면 "다시 검토" 없이 수락 꺼짐, 뒤 판정이 통과여도 "이견 수용"만', async () => {
+  const ui = boot();
+  const dissents = [{ file: 'add.js', line: 2, quote: 'return a + b;', issue: '문자열을 이어 붙임', req: 'REQ-1', valid: true, why: 'add.js:2' }];
+  const v = verdict({ kind: 'valid', reason: '유효한 이견 1건', dissents });
+  await open(ui, acceptTask('V', v, { review: { ...reviewOf(v), openDissent: v } }));
+  const rv = ui.el('#d-review').innerHTML;
+  assert.doesNotMatch(rv, /data-review="review-retry"/, '같은 변경본의 이견은 다시 검토로 우회 불가');
+  assert.match(rv, /data-review="review-accept"/);
+  assert.match(rv, /data-review="accept" disabled/);
+  // 같은 tree의 뒤 판정이 통과여도 보류
+  const ui2 = boot();
+  const p = verdict({ n: 2 });
+  await open(ui2, acceptTask('W', p, { review: { ...reviewOf(p), history: [v, p], openDissent: v } }));
+  const r2 = ui2.el('#d-review').innerHTML;
+  assert.match(r2, /data-review-hold="1"[\s\S]*유효한 이견/);
+  assert.match(r2, /data-review="accept" disabled/);
+  assert.doesNotMatch(r2, /data-review="review-retry"/);
+  assert.match(r2, /data-review="review-accept"/);
+  assert.match(r2, /판정 1/);
+});
+
+test('M5 화면(수정 2차 차단 4): 지운 파일을 인용한 유효 이견은 "삭제된 근거(지우기 전 내용)"로, 지금 변경본의 인용과 구분', async () => {
+  const ui = boot();
+  const dissents = [
+    { file: 'add.js', line: 2, quote: 'return a + b;', issue: '문자열을 이어 붙임', req: 'REQ-1', valid: true, changed: true, deleted: false, why: 'add.js:2' },
+    { file: 'old.js', line: 2, quote: 'keep()', issue: '지운 함수를 부르던 곳', req: '', valid: true, changed: true, deleted: true, why: 'old.js:2 (삭제된 근거 — 이 작업이 지운 파일의 지우기 전 내용)' },
+    { file: 'main.js', line: 1, quote: 'add(1, 2)', issue: '호출부', req: '', valid: true, changed: false, deleted: false, why: 'main.js:1 (바뀌지 않은 파일 — 변경본에 그대로 있음)' },
+  ];
+  await open(ui, acceptTask('D', verdict({ kind: 'valid', reason: '유효한 이견 3건', dissents })));
+  const rv = ui.el('#d-review').innerHTML;
+  const li = (f) => rv.match(new RegExp(`<li data-dissent="valid"[^>]*>(?:(?!</li>)[\\s\\S])*${f.replace('.', '\\.')}(?:(?!</li>)[\\s\\S])*</li>`))?.[0] || '';
+  assert.match(li('old.js'), /data-origin="deleted"/);
+  assert.match(li('old.js'), /삭제된 근거 — 지우기 전 내용/);
+  assert.match(li('add.js'), /data-origin="current"/);
+  assert.doesNotMatch(li('add.js'), /삭제된 근거/);
+  assert.match(li('main.js'), /data-origin="unchanged"/);
+  assert.match(li('main.js'), /바뀌지 않은 파일/);
+});
+
+test('M5 화면(수정 1차 차단 4·5):이 작업의 고정 회귀 사례는 작업 표 옆에 따로, 저장소 목록과 구별 — A·B 작업이 서로 다른 사례', async () => {
+  const blank = { violations: {}, fails: {}, cases: {}, review: {}, retries: { items: 0, review: 0, docs: 0, total: 0, known: true }, missed: [], agentCostUsd: 0, reviewCostUsd: 0, costUsd: 0 };
+  const repoRegs = [
+    { task: 'A', item: 'T1', reqs: ['REQ-1'], case: 'test/a.test.js › a', file: 'test/a.test.js' },
+    { task: 'B', item: 'T1', reqs: ['REQ-2'], case: 'test/b.test.js › b', file: 'test/b.test.js' },
+  ];
+  const rep = { repo: '/r', rows: [], totals: { tasks: 2, missed: 0, retries: 0, costUsd: 0, regressions: 2 }, missed: [], regressions: repoRegs };
+  const html = async (id) => {
+    const ui = boot();
+    await open(ui, mkTask(id, 1, { phase: 'done', f8: f8Blank, constraints: { ...blank, regressions: repoRegs.filter((r) => r.task === id) }, constraintReport: rep, review: reviewOf(null) }));
+    return ui.el('#d-constraints').innerHTML;
+  };
+  const a = await html('A');
+  const b = await html('B');
+  const taskPart = (h) => h.match(/<div data-task-regressions="1">([\s\S]*?)<\/div>/)?.[1] || '';
+  assert.match(taskPart(a), /data-task-regression="test\/a\.test\.js › a"/);
+  assert.doesNotMatch(taskPart(a), /b\.test\.js/);
+  assert.match(taskPart(b), /data-task-regression="test\/b\.test\.js › b"/);
+  assert.doesNotMatch(taskPart(b), /a\.test\.js/);
+  // 저장소 목록은 따로 (두 작업 모두)
+  assert.match(a, /data-regression="test\/a\.test\.js › a"[\s\S]*data-regression="test\/b\.test\.js › b"/);
+  // 예전 기록: 재시도를 모르면 "확인 불가"
+  const ui = boot();
+  await open(ui, mkTask('L', 1, { phase: 'done', f8: f8Blank, constraints: { ...blank, retries: { items: null, review: 0, docs: 0, total: null, known: false }, regressions: [] }, constraintReport: rep, review: reviewOf(null) }));
+  assert.match(ui.el('#d-constraints').innerHTML, /재시도 확인 불가/);
+});
+
+test('M5 화면(수정 1차 차단 5): 검토 비용 상한은 응답 뒤에 아는 비용으로만 판정한다고 표시', async () => {
+  const ui = boot();
+  const c = verdict({ kind: 'unavailable', reason: '검토 비용 상한 초과 ($3.00 > $2.00)', blocked: true });
+  await open(ui, acceptTask('K', c, { review: { ...reviewOf(c), maxUsd: 2, costUsd: 3 }, config: { review: 'codex', reviewMaxUsd: 2, reviewUsdPerMTok: 3 } }));
+  const rv = ui.el('#d-review').innerHTML;
+  assert.match(rv, /비용 \$3\.00 \/ 상한 \$2\.00/);
+  assert.match(rv, /응답 뒤에 알려 주는 토큰 수로 환산 — 호출 중 청구액을 미리 막지 못함/);
+});

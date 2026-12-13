@@ -47,6 +47,15 @@
         <p class="muted">전환은 아래 "파일럿 집계 (F8)"의 연속 수락·수동 확인에서만 발견한 문제를 보고 사용자가 정합니다. 앱은 자동으로 바꾸지 않습니다.</p>
       </fieldset>
       <fieldset>
+        <legend>교차 검토 <span class="muted">(저장소 설정으로 남음. 자동 검사를 통과한 완료 후보를 구현과 다른 계열 모델이 읽기 전용으로 한 번 검토)</span></legend>
+        <label>검토 백엔드<select name="review"><option value="">검토 안 함 (기본)</option><option value="codex">codex exec — 승인 요구·검증본 diff·검사 증거만 전달</option></select></label>
+        <label><span><input name="reviewRequired" type="checkbox"> 필수 검토 <span class="muted">(기본 꺼짐 — 켜면 검토가 막힐 때 "다시 검토" 또는 사유를 적은 "미검토로 수락"까지 완료 보류)</span></span></label>
+        <label>검토 모델 <span class="muted">(비우면 gpt-6.2-astra)</span><input name="reviewModel" placeholder="gpt-6.2-astra"></label>
+        <label>시간 한도 (초)<input name="reviewTimeoutSec" type="number" min="1" placeholder="600"></label>
+        <label>검토 비용 상한 (USD, 작업당) <span class="muted">(토큰 가격 필수. 비용은 응답 뒤에야 알 수 있어 호출 중 청구를 미리 막지 못함 — 넘긴 응답은 판정으로 쓰지 않고 다음 호출을 막음)</span><input name="reviewMaxUsd" type="number" min="0" step="0.01" placeholder="상한 없음"></label>
+        <label>토큰 가격 <span class="muted">(100만 개당 USD — codex는 비용을 알려 주지 않아 토큰으로 환산, 비우면 비용 0으로 기록)</span><input name="reviewUsdPerMTok" type="number" min="0" step="0.01" placeholder="환산 안 함"></label>
+      </fieldset>
+      <fieldset>
         <legend>문서화 <span class="muted">(선택: 모든 항목이 끝난 뒤 한 번)</span></legend>
         <label>문서 양식<select name="docTemplate"><option value="">문서화 안 함</option></select></label>
         <label>문서 경로 <span class="muted">(저장소 기준 · 여러 파일 양식은 폴더)</span><input name="docOutput" placeholder="docs/design/login.md"></label>
@@ -86,6 +95,8 @@
         <div id="d-log"></div>
         <h2>파일럿 집계 (F8) <span class="muted">— 예외 없음으로 분류된 작업의 수락·반려 (모든 작업)</span></h2>
         <div id="d-f8"></div>
+        <h2>제약 기록 <span class="muted">— 검사별 발동·교차 검토·누락·재시도·비용·고정 회귀 사례. 모델 교체·제약 완화 전후를 설정별로 비교</span></h2>
+        <div id="d-constraints"></div>
         <h2>격리 공간 · 검증본 · 가져오기 <span class="muted">— 통과한 항목마다 돌아갈 지점, 미완료 변경은 따로 보관</span></h2>
         <div id="d-handoff"></div>
         <div id="d-diff"></div>

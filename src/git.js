@@ -95,6 +95,13 @@ export function hasFile(root, tree, file) {
   return git(root, ['cat-file', '-e', `${tree}:${file}`], { allowFail: true }).status === 0;
 }
 
+/** M5: tree에 있는 일반 파일의 내용 (UTF-8). 없거나 일반 파일이 아니면 null */
+export function readBlob(root, tree, file) {
+  if (!tree || !isFile(root, tree, file)) return null;
+  const r = git(root, ['cat-file', 'blob', `${tree}:${file}`], { allowFail: true });
+  return r.status === 0 ? r.stdout : null;
+}
+
 /**
  * tree에서 그 경로가 일반 파일(모드 100644·100755)인가. 심볼릭 링크(120000)·디렉터리·서브모듈은 아니다.
  * 부모 폴더가 링크면 git은 그 아래를 저장하지 않으므로 항목이 없다 (false).

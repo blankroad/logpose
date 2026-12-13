@@ -412,6 +412,7 @@
           <tr><td class="mono">src/checks.js</td><td class="num">347</td><td>기본 설정, diff 규칙 검사, 계획 검사(M1b: 케이스 참조·프로필), 설정 검사(M1b: 프로필 필수 검사·예외, 예전 설정 변환 <code>upgradeConfig</code>), 문서 제목 검사 (순수 함수)</td></tr>
           <tr><td class="mono">src/testreport.js</td><td class="num">432</td><td>node --test 실행 보고(junit) 붙이기·해석·판정. M1b: 케이스 실행 인수(<code>caseCommand</code>, 이름 패턴 이스케이프), 케이스 분류(<code>classifyCases</code>·<code>resolveProbe</code>·<code>classifyFailures</code>), reporter 옵션 충돌 검출</td></tr>
           <tr><td class="mono">src/ledger.js</td><td class="num">190</td><td>M3: 요구별 진척(<code>reqProgress</code>), 항목 결과·결과 구분 집계(<code>itemOutcome</code>·<code>resultTally</code>), 수락 보류 예외(<code>acceptExceptions</code>), F8 파일럿 집계(<code>f8Tally</code>) (순수 함수)</td></tr>
+          <tr><td class="mono">src/review.js</td><td class="num">244</td><td>M5: 교차 검토 백엔드 <code>CodexReviewer</code>(<code>codex exec</code> 읽기 전용·구조화 판정 스키마·시간 제한·프로세스 그룹 종료·토큰 비용 환산), 판정 해석(<code>parseVerdict</code>), 인용 위치 확인·분류(<code>citationCheck</code>·<code>classifyReview</code>), 검토 프롬프트(<code>reviewPrompt</code>)</td></tr>
           <tr><td class="mono">src/docset.js</td><td class="num">370</td><td>M4: 문서 양식 세트 — 매니페스트 읽기·검사(<code>loadDocSet</code>, 예전 단일 .md는 1파일 세트), 목록(<code>listDocSets</code>), 문서 경로 풀기(<code>resolveDocSet</code>), 섹션 읽기(<code>parseSections</code>, HTML h1~h3), 참조 읽기(<code>docRefs</code>), 산출 문서 검사(<code>checkDocs</code>) (순수 함수)</td></tr>
           <tr><td class="mono">src/diag.js</td><td class="num">180</td><td>M1b: 도구 출력(eslint stylish·unix, ruff, tsc, <code>help:</code>)·테스트 실패 스택에서 위치(파일:줄:열)·규칙·해결법을 읽고 한 줄로 만든다</td></tr>
           <tr><td class="mono">src/prompts.js</td><td class="num">357</td><td>공통 시스템 프롬프트, 단계별 프롬프트(M1b: 테스트 준비 <code>prepare</code>, 케이스 참조 규칙, 위치·해결법이 붙은 린트 수정), 출력 JSON 스키마</td></tr>
@@ -447,7 +448,10 @@
                                                   docs (if template)
                                                         |
                                                         v
-                                                  accept_review (검증 제한 표시)
+                                                  review (M5, if enabled — same tree: reuse verdict)
+                                                        |
+                                                        v
+                                                  accept_review (검증 제한·검토 판정 표시)
                                                    |accept        |reject
                                                    v              v
                                                   done         rejected
@@ -457,7 +461,9 @@ running / plan_review / replanning -- req-change (단계 경계에서) --&gt; in
   -- req-change-cancel --&gt; 하던 단계로 (새 버전 없음, 보류한 계획안 복원)
 any phase  -- 2 agent errors in a row / 3 doc failures --&gt; blocked --resume--&gt; previous
 any phase  -- abort --&gt; aborting (자식 프로세스 그룹 종료 대기, 잠금 유지) --&gt; aborted
-accept_review -- req-change --&gt; intent_review (재계획)</code></pre></div>
+accept_review -- req-change --&gt; intent_review (재계획)
+accept_review -- review-retry --&gt; review    (M5: 새 판정, 자동 재시도 1회)
+accept_review -- review-waive {text} / review-accept {text} --&gt; done   (M5: 미검토 수락 / 이견 수용 수락)</code></pre></div>
     <p>사용자 입력을 기다리는 단계는 <code>intent_review</code>, <code>plan_review</code>, <code>blocked</code>, <code>accept_review</code> 네 개다. 끝난 단계는 <code>done</code>, <code>rejected</code>, <code>aborted</code>. 나머지 단계는 <code>loop()</code>가 이어서 실행한다. 서버를 재시작하면 <code>resumeAll()</code>이 끝나지 않은 작업을 다시 돌린다.</p>
     <ul>
       <li><b>의도 확인</b>: 에이전트가 읽기 도구(Read, Grep, Glob)만으로 요청을 자기 말로 다시 쓰고, REQ 목록·가정·질문을 돌려준다. REQ 목록은 <b>초안</b>(<code>t.reqs.draft</code>)이 된다. 사용자는 REQ를 체크 해제(승인 시 삭제)하거나, 글로 수정을 요청한다(<code>intent_revise</code>: 에이전트가 <code>{reqs, notes}</code> 수정안을 내고 앱이 ID별로 추가·삭제·문장 변경·그대로를 만든다. 모든 변경은 미채택으로 시작해 사용자가 하나씩 채택한다). 승인은 화면이 본 초안 번호(<code>rev</code>)가 최신이고 미결정 변경이 없을 때만 받으며, <code>t.reqs.approved</code>에 요구 버전(버전·시각·REQ 목록·바뀐 점)으로 쌓인다. 계획·재계획·구현·문서 프롬프트와 계획 검사는 승인된 최신 버전만 읽는다(<code>src/reqs.js</code>).</li>
@@ -671,11 +677,59 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
       <li><b>F8 집계</b> (<code>f8Tally</code>, 모든 작업): 수락 판정 때 예외가 없던 작업의 수락·반려·사용자 미확인·판단 대기 수, 판정 시각 순서로 마지막 반려 뒤 연속 사용자 수락 수(사용자 미확인은 세지도 끊지도 않음), 수동 확인에서만 발견한 문제(예외 없음 작업의 반려 사유). 예외 있는 작업은 따로 센다. 연속 수락이 20건 이상이면 전환 검토를 안내만 하고 설정은 바꾸지 않는다(<code>autoSwitch: false</code>).</li>
     </ul>
 
+    <h3>교차 검토와 제약 기록 (M5)</h3>
+    <p>자동 검사 증거와 구현(Claude)과 다른 계열 모델(Codex CLI)의 독립 검토 이견을 함께 보고 완료 여부를 정한다. 검토는 판단 근거를 더할 뿐이고 이견만으로 다시 구현하지 않는다. 백엔드는 <code>src/agent.js</code>처럼 <code>run()</code> 하나로 교체할 수 있고(<code>src/review.js</code>), 상태 전환은 실행기(<code>toCandidate</code>·<code>openReview</code>·<code>stepReview</code>), 판정 상태·보류 예외·제약 집계는 <code>src/ledger.js</code>의 순수 함수(<code>reviewState</code>·<code>acceptExceptions</code>·<code>constraintTally</code>·<code>constraintReport</code>)가 한다.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>검토 설정 (저장소별)</th><th>기본</th><th>설명</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">review</td><td class="mono">''</td><td>검토 안 함 | <code>codex</code></td></tr>
+          <tr><td class="mono">reviewRequired</td><td class="mono">false</td><td>필수 검토. 막히면 사용자 결정(<code>다시 검토</code> · 사유를 적은 <code>미검토로 수락</code>)까지 완료 보류. 끄면 미검토로 남기고 진행(보류 예외 <code>미검토</code>)</td></tr>
+          <tr><td class="mono">reviewModel</td><td class="mono">gpt-6.2-astra</td><td><code>codex exec -m</code></td></tr>
+          <tr><td class="mono">reviewTimeoutSec</td><td class="mono">600</td><td>호출 시간 한도 — 넘으면 프로세스 그룹(손자 포함) 종료, 검토 불가</td></tr>
+          <tr><td class="mono">reviewMaxUsd</td><td class="mono">''</td><td>작업당 검토 비용 상한 — 양수 <code>reviewUsdPerMTok</code> 필수. codex가 사용량을 응답 뒤에 알려 주므로 호출 중 청구를 미리 막지 못함: 응답 뒤 누적이 상한을 넘었거나 사용량 이벤트가 없으면 그 응답을 판정으로 쓰지 않고 검토 불가(재시도 없음, 관측 비용 보존), 닿은 뒤에는 부르지 않음. 예전에 저장된 가격 없는 상한은 실행 때 부르지 않고 검토 불가</td></tr>
+          <tr><td class="mono">reviewUsdPerMTok</td><td class="mono">''</td><td>토큰 100만 개당 USD — <code>--json</code> 이벤트의 토큰 수로 비용 환산(비우면 0)</td></tr>
+        </tbody>
+      </table>
+    </div>
+<div class="code"><div class="code-head">review flow</div><pre><code>items done (+ docs check) ─▶ candidate = last checkpoint tree
+   │ same tree already judged ──────────────────────────────▶ accept_review (verdict reused)
+   ▼
+ review ── codex exec -m &lt;model&gt; -s read-only -C &lt;workspace&gt; --json
+   │         --output-schema &lt;verdict schema&gt; -o &lt;last message&gt; -   (stdin: reqs + diff + evidence)
+   ├─ pass ─────────────────────────────────────────────────▶ accept_review (accept ok)
+   ├─ valid dissent ── no auto re-implement ────────────────▶ accept_review (accept refused until
+   │                                                            review-accept {reason} or req-change fix)
+   └─ invalid evidence / unavailable ── auto retry ×1 ──┬─ ok ─▶ (as above)
+                                                        └─ again ─▶ required: accept_review, accept refused
+                                                                     → review-retry | review-waive {reason}
+                                                                  optional: unreviewed (auto) → accept_review
+ new checkpoint after a verdict (req-change → rework) ─▶ old verdict expired ─▶ review again</code></pre></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>분류</th><th>조건</th><th class="center">자동 재시도</th><th>완료</th></tr></thead>
+        <tbody>
+          <tr><td>통과</td><td><code>verdict: pass</code></td><td class="center">—</td><td>수락 가능</td></tr>
+          <tr><td>유효한 이견</td><td>이견 하나 이상의 인용이 변경본(완료 후보 tree)에 있음: 그 파일 그 줄(±2) 근처 글에 인용이 있음(공백 무시, 여러 줄). 바뀌지 않은 호출부도 유효(<code>changed: false</code>), 이 작업이 지운 파일은 지우기 전 내용에서 찾고 삭제된 근거로 표시(<code>deleted</code> — 수락 화면 <code>data-origin="deleted"</code>·판정 이벤트). 같은 변경본의 미해결 이견은 다시 검토·미검토로 수락·뒤 판정으로 풀리지 않음(<code>openDissent</code>, 모든 수락 경로)</td><td class="center">없음</td><td>보류(예외만 확인이어도). 요구 변경으로 수정하거나 <code>review-accept {text}</code></td></tr>
+          <tr><td>근거 무효</td><td>모든 인용이 변경본에 없음(변경본에 없는 파일·그 줄 근처에 없는 글·줄 범위 밖·빈 인용) 또는 근거 없는 이견</td><td class="center">1회</td><td>필수: 막힘 · 선택: 미검토로 진행</td></tr>
+          <tr><td>검토 불가</td><td>시간 초과·비정상 종료·실행 실패·출력 해석 실패(JSON 아님·스키마 불일치)·<code>verdict: invalid</code>·검토가 격리 공간을 바꿈(되돌림)·백엔드 없음·비용 상한</td><td class="center">1회 (백엔드 없음·비용 상한 제외)</td><td>위와 같음</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><b>전달 자료</b>: 승인 요구(현재 버전), 검증본 diff(작업 시작 → 완료 후보, 20만 자에서 자름), 검사 증거(완료 항목의 유형·M1b 케이스 결과·검사 명령과 종료 코드, 문서 검사 결과, 검증 제한). 요청 원문·에이전트 대화는 보내지 않는다.</li>
+      <li><b>판정 기록</b> (<code>t.review.history[]</code>): <code>{n, tree, checkpoint, backend, model, required, why, retry, kind, reason, summary, dissents[{file, line, quote, issue, req, valid, why}], attempts[{kind, reason, error, costUsd, tokens, sessionId, log}], blocked, unreviewed{by, text}, dissentAccepted{text}, expired{reason, tree}}</code>. 수락 기록 <code>acceptance.review</code>와 승인 기록(<code>review-retry</code>·<code>review-waive</code>·<code>review-accept</code>·<code>accept</code>)에 판정 요약이 남는다. 미검토 이력은 완료 뒤에도 남는다.</li>
+      <li><b>판정 만료</b>: 판정은 검증본 tree에 묶인다. 새 검증본이 생기면 다음 완료 후보에서 이전 판정에 <code>expired</code>를 남기고 다시 검토한다. 판정 tree가 지금 검증본과 다르면 수락 거부(보류 예외 <code>검토 판정 만료</code>). 검토는 자동 검사를 통과한 뒤에만 돌기 때문에 필수 검사 실패는 검토와 무관하게 실패로 남는다.</li>
+      <li><b>안전</b>: 호출은 M2 규칙 그대로 — 프로세스 그룹을 기록(<code>t.procs</code>, kind <code>review</code>)하고 시간 초과·중단 때 그룹 종료를 기다린 뒤 돌려준다. 늦은 응답은 반영하지 않는다. 앞뒤로 원본·앱 상태를 비교해 바뀌면 막고, 격리 공간이 바뀌면 되돌린 뒤 검토 불가로 분류한다. OS 실행 경계(<code>sandbox-exec</code>)로 감싸지 않고 codex의 <code>-s read-only</code>에 맡긴다.</li>
+      <li><b>제약 기록</b> (<code>t.triggers</code> + <code>t.review</code>): 변경 검사 위반 종류별(범위 밖·보호 파일·허용 안 된 테스트·우회 표시·잠긴 테스트), 판정 실패 단계별(실패 재현·구현·검증·린트·재검증·문서)과 실패 케이스 분류별, 검토 시도 분류별·만료·미검토·이견 수용, 누락(반려 사유), 재시도(실제로 다시 실행한 것만 — 항목·문서는 실패 뒤 그 호출·검사 명령이 실제로 시작될 때 <code>noteRetryStart</code>가 <code>t.triggers.retries</code>에 세고(비용 상한·실행 경계에 막히면 표시 보존, 문서 3회 실패 막힘 뒤 재개 포함, 새 문서 단계의 첫 실행 제외), 검토는 실제로 다시 부른 호출. 실패 뒤 바로 재계획이면 0), 비용(에이전트 + 검토), 고정 회귀 사례(실패 재현 → 통과 케이스 — 화면은 이 작업 것과 저장소 전체를 따로). 저장소 표는 설정 묶음(구현 모델 · 검토 백엔드:모델(필수/선택) · 제약 세트 해시 — 검사 명령·실행 경로·켜짐·문서 양식·사유 있는 예외 포함)별 한 행 — 린트 명령만 달라도 다른 행, 모델 교체·제약 완화 전후를 같은 열로 비교한다. M5 전 작업은 위반 목록·항목 실패 수에서 다시 세고, 재시도 기록이 없는 작업은 실패 수로 채우지 않고 "재시도 확인 불가"로 둔다. 앱은 제약을 자동으로 줄이지 않는다.</li>
+    </ul>
+
     <h3>저장 형식</h3>
 <div class="code"><div class="code-head">data/ layout</div><pre><code>data/
   tasks/&lt;YYYYMMDDHHMMSS-xxxx&gt;.json   task state (atomic write, events capped at 2000)
   tasks/&lt;id&gt;/logs/NNNN-&lt;item&gt;-&lt;stage&gt;.log   full gate output
   tasks/&lt;id&gt;/logs/NNNN-&lt;item|task&gt;-&lt;stage&gt;-agent.log   agent call prompt + response (M3)
+  tasks/&lt;id&gt;/logs/NNNN-review.log     cross-review call prompt + response / error (M5)
   tasks/&lt;id&gt;/lease.json              current attempt number (M2)
   tasks/&lt;id&gt;/approvals.jsonl         user approvals: intent/plan approve, import, accept/reject, abort (M2)
   tasks/&lt;id&gt;/late.&lt;executor&gt;.jsonl   late responses not applied — signed chain per executor (M2 fix 2; legacy late.jsonl only within the first-seen range)
@@ -699,6 +753,7 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
           <tr><td class="mono">GET</td><td class="mono">/api/tasks/:id/partials/:n[/patch]</td><td>M2: 미완료 패치 열기·내려받기 (마지막 검증본 대비)</td></tr>
           <tr><td class="mono">GET</td><td class="mono">/api/tasks/:id/logs/:name</td><td>M3: 시도 기록의 로그 열기 (관문 출력, 에이전트 호출의 프롬프트·응답 — 로그 폴더 바로 아래 일반 파일만)</td></tr>
           <tr><td class="mono">GET</td><td class="mono">/api/f8[?repo=]</td><td>M3: F8 파일럿 집계 (상세 <code>f8</code>와 같음)</td></tr>
+          <tr><td class="mono">GET</td><td class="mono">/api/constraints[?repo=]</td><td>M5: 제약 기록 <code>{repo, rows[{setup, tasks, accepted, missed, open, violations, fails, cases, review, retries, costUsd, reviewCostUsd, regressions}], totals, missed, regressions}</code>. 작업 상세에 <code>review</code>·<code>constraints</code>·<code>constraintReport</code>. 동작 <code>review-retry</code>·<code>review-waive {text}</code>·<code>review-accept {text}</code>, 교차 검토가 보류하면 <code>accept</code> 거부</td></tr>
           <tr><td class="mono">GET</td><td class="mono">/api/templates</td><td>M4: 문서 양식 목록 <code>[{name, title, description, legacy, out, files[{id, path, format, refs, minChars, sections}]}]</code> — 세트와 예전 단일 .md 템플릿, 잘못된 세트는 <code>error</code>와 함께</td></tr>
           <tr><td class="mono">GET</td><td class="mono">/api/repo-config</td><td>저장소별로 기억한 설정</td></tr>
           <tr><td class="mono">POST</td><td class="mono">/api/tasks</td><td>작업 생성 (저장소당 끝나지 않은 작업 하나)</td></tr>
@@ -720,6 +775,7 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
       <li>머리: 누적 비용, 비용 상한(없으면 <code>비용 상한 없음</code>), 판정 방식(프로필)</li>
       <li>M3: 요구별 진척 표(요구 버전, 상태, 연결 항목·결과·마지막 통과 검증본 tree/커밋·케이스 증거), 진행 표 위 결과 집계와 항목 결과 열, 피드백 대상 선택(작업 전체·항목), 후속 제안(채택·접기), 시도 기록(시도마다 사유·요구·계획 버전·호출·비용, 검증본, 로그 표와 "열기", 요약), 파일럿 집계(F8). 수락 대기 패널의 수락 방식·보류 예외, 자동 완료(사용자 미확인) 패널의 확인 수락·반려, 목록의 "사용자 미확인" 표시, 새 작업 폼의 수락 방식</li>
       <li>M4: 새 작업 폼의 문서 양식 목록(세트 제목과 산출 파일 수·경로 패턴, 잘못된 세트는 사유와 함께 고를 수 없음, 고른 양식의 문서 경로 예시), 머리의 문서 양식·산출 경로·마지막 문서 검사 결과(실패면 사유 목록)·요구·구현 불일치 보고 수, 수락 대기 패널의 <code>요구·구현 불일치</code> 보류 예외</li>
+      <li>M5: 새 작업 폼의 교차 검토(백엔드·필수·모델·시간·비용 상한·토큰 가격), 단계 <code>교차 검토 중</code>, 수락 대기 패널의 판정(분류·근거 위치·근거 무효 사유·시도 수, 보류 사유가 있으면 수락 버튼 꺼짐)과 <code>다시 검토</code>·<code>미검토로 수락</code>·<code>이견 수용</code> 버튼(사유는 메모 칸), 보류 예외 4종, "제약 기록" 절(미검토 이력, 이 작업의 발동·검토·재시도·누락·비용, 저장소의 설정별 표, 고정 회귀 사례, 누락), 시도 기록의 <code>교차 검토</code> 로그</li>
       <li>피드백 입력, 변경 검사 위반 기록, 계획 이력, 이벤트 로그(검사 명령 출력 펼치기)</li>
     </ul>
     <p>화면은 1.5초마다 상태를 다시 읽는다. 펼친 로그와 작성 중인 입력란은 새로 그릴 때 유지한다.</p>
@@ -743,6 +799,12 @@ args.push(<span class="c">'--allowedTools'</span>, ...tools);
   docTemplate: <span class="c">''</span>,      <span class="c">// M4 문서 양식 세트 이름 (templates/docs/&lt;이름&gt;/ 또는 예전 *.md). 비우면 문서 단계 없음</span>
   docOutput: <span class="c">''</span>,        <span class="c">// 문서 경로: file 양식은 파일, dir 양식은 폴더 ({out})</span>
   acceptMode: <span class="c">'all'</span>,      <span class="c">// M3 'all' 전체 수락 | 'exceptions' 예외만 확인 (자동 전환 없음)</span>
+  review: <span class="c">''</span>,           <span class="c">// M5 '' 검토 안 함 | 'codex' (codex exec)</span>
+  reviewRequired: <span class="k">false</span>,  <span class="c">// 필수 검토 (기본 꺼짐)</span>
+  reviewModel: <span class="c">''</span>,      <span class="c">// 비우면 gpt-6.2-astra</span>
+  reviewTimeoutSec: 600,
+  reviewMaxUsd: <span class="c">''</span>,     <span class="c">// 작업당 검토 비용 상한 USD</span>
+  reviewUsdPerMTok: <span class="c">''</span>, <span class="c">// 토큰 100만 개당 USD (비용 환산)</span>
   testGlobs: DEFAULT_TEST_GLOBS,
   protected: DEFAULT_PROTECTED,
   suppressions: DEFAULT_SUPPRESSIONS,
@@ -792,11 +854,13 @@ docs          check ok     docs/slug.md headings ok -&gt; done</code></pre></div
       <li><input type="checkbox" checked><span>M1b 수정 2차 (<code>test/m1b-fix1.test.js</code> +3): 잠긴 테스트 재확인 전후 격리 공간 index 보존(<code>git diff --check</code> 린트가 공백 오류를 계속 막음), 같은 린트 수정이 바꾼 승인 보조 테스트(<code>sample</code>→<code>example</code>)를 함께 재확인·완료, 허용 없는 보호 파일(<code>test/setupTests.js</code>) 린트 수정은 실제로 되돌리고 잠금을 갱신하지 않음</span></li>
       <li><input type="checkbox" checked><span>M3 (<code>test/m3.test.js</code> 14개, <code>test/ui-app.test.js</code> +3): 요구 상태 6가지·항목 결과·결과 집계·보류 예외 단위 시험, 실제 흐름(node 프로필 실패→통과 + config)의 요구별 검증본·케이스 증거·수락, 재계획한 작업의 시도별 요구·계획 버전·검사 tree·로그·요약을 새 Store·서버로 다시 열기(로그 폴더 밖 거부), 요구 변경 시도의 요구 버전, 항목 의견이 그 항목의 다음 호출에만·한 번만, 후속 제안 기록 → 채택 → 요구·계획 재승인 → 활성(취소·체크 해제 경로), 시연: 전체 수락·예외만 확인 각각의 수락·반려·사용자 미확인 기록과 F8 집계(자동 전환 없음), 연속 수락 순서. 화면: 요구별 진척·결과 열·보류 예외, 사용자 미확인 패널·F8 표, 피드백 대상·후속 제안 요청·시도 기록</span></li>
       <li><input type="checkbox" checked><span>M4 (<code>test/m4.test.js</code> 22개 — 수정 2차 +2: 바깥 <code>~~~</code> 안 백틱 예제가 있는 정상 SADS 통과·펜스 문자/길이 규칙, 수정 1차 +5: 승인 테스트 파일 <code>qa/add-cases.mjs</code>만 참조한 흐름, 한글 경로, <code>REQ-1a</code> 부분 일치, 빈 펜스, <code>test/ui-app.test.js</code> +2): 단위 — 매니페스트 세트·예전 .md 변환·잘못된 매니페스트 거절, 문서 경로 풀기와 거절(glob·<code>..</code>·절대·확장자·보호·테스트 경로), HTML h1~h3 섹션(주석·script·style 제외), 경로·요구 ID 참조 읽기, 검사 실패 사유(파일 없음·제목만·짧은 본문·제목 누락·없는 코드/테스트 경로·저장소 밖·승인본에 없는 요구·승인 요구 누락·필수 참조 없음). 가짜 에이전트 시연 — <code>html-tech-doc</code> 정상 산출(양식 구조 유지, 검사 통과, 문서만 담긴 검증본), <code>aspice-sads-suds</code> 한 파일 없음 → 실패 → 두 파일 통과, 실패 3회 막힘·재개 뒤 통과, 산출 경로 밖 변경 되돌림+실패와 가져오기 뒤 원본에 코드·산출 문서만, 양식 없음 → 문서 단계·산출 문서 없음, 요구·구현 불일치 보고 → 예외만 확인에서도 보류(보고 없으면 자동 완료), 예전 작업, 양식 목록 API. 화면 — 머리 문서 줄·불일치 예외, 새 작업 양식 목록</span></li>
+      <li><input type="checkbox" checked><span>M5 (<code>test/m5.test.js</code> 31개 — 수정 2차 +5: 이견 뒤 막힌 판정의 미검토 수락 거부, 비용 상한 막힘 뒤 재구현 재시도 1, 문서 6회 실행 = 재시도 5, 저장된 가격 없는 상한은 부르지 않음, 삭제된 근거 이벤트, <code>test/ui-app.test.js</code> 수정 2차 +1: 삭제된 근거·바뀌지 않은 파일·지금 변경본 구분. 수정 1차 +7: 같은 변경본 이견의 다시 검토·수락 거부와 이견 수용, 바뀌지 않은 호출부 인용 유효·없는 인용 무효, 실제 재시도만(재계획 대기 0·예전 기록 모름·검토 자동+사용자), 검사 명령·경로별 설정 행, 비용 상한 초과·사용량 없음·가격 필수, <code>test/ui-app.test.js</code> +5 — 수정 1차 +3: 이견 보류 버튼, 작업별 고정 회귀 사례·재시도 확인 불가, 비용 상한 안내 —실제 codex·claude 호출 없음: 임시 폴더의 가짜 codex 바이너리(절대 경로)와 가짜 에이전트만): 백엔드 인수(<code>exec -s read-only -m -C --json --output-schema -o -</code>, stdin 프롬프트)·토큰 비용 환산, 시간 초과 때 손자까지 그룹 종료·비정상 종료·출력 해석 실패·스키마 불일치·중단·실행 파일 없음, 판정 해석, 분류 단위(인용 위치·줄 범위·바뀌지 않은 파일·지운 파일·혼합). 시연: 통과(전달 자료 확인), 유효한 이견 보류·이견 수용(자동 재구현 없음), 근거 무효 → 재시도 1회 → 막힘 → 다시 검토, 검토 불가(시간 초과·해석 실패) → 미검토로 수락·이력 유지(새 Store로 다시 읽기), 선택 검토의 미검토 진행, 비용 상한, 판정 만료(요구 변경 → 검증 실패 기록 유지 → 재검토), 검증본 불일치 수락 거부, 검토가 격리 공간을 바꾸면 되돌림, 설정 검사·저장소 설정, 백엔드 없음, 검토 중 중단, 서버의 기본 백엔드, 제약 기록(보호 파일·우회 표시·실패·검토 이견·누락·재시도·비용, 설정별 행, API)</span></li>
       <li><input type="checkbox" checked><span>실제 <code>claude -p</code>(haiku) 끝까지 실행: slugify 4항목 완료, 화면 확인 (v0.1)</span></li>
+      <li><input type="checkbox"><span>실제 <code>codex exec</code>로 대표 저장소의 완료 후보 검토 (M5 검토 통과 뒤)</span></li>
       <li><input type="checkbox"><span>실제 <code>claude -p</code>에서 쓰기 거부 규칙이 막는지 확인, 실제 저장소 파일럿 (M2 검토 통과 뒤)</span></li>
     </ul>
-<div class="code log"><div class="code-head">npm test — node --test test/*.test.js (2026-12-14, M4 수정 2차 후, macOS 네이티브)</div><pre><code>ℹ tests 284
-ℹ pass 284
+<div class="code log"><div class="code-head">npm test — node --test test/*.test.js (2026-12-14, M5 수정 2차 후, macOS 네이티브, PATH·LOGPOSE_CODEX_BIN을 가짜 실행 파일에 고정)</div><pre><code>ℹ tests 321
+ℹ pass 321
 ℹ fail 0</code></pre></div>
 
     <h2>실행 및 운영</h2>
@@ -836,7 +900,11 @@ npm test</code></pre></div>
           <tr><td>스냅샷이 무시 파일(<code>.gitignore</code> 대상)을 포함하지 않음</td><td>무시 경로의 설정·의존성 변경을 못 봄</td><td class="nw">후속</td></tr>
           <tr><td>문서 참조는 코드 표시(<code>`백틱`</code>·<code>&lt;code&gt;</code>·<code>mono</code>·<code>.code-head</code>)로 감싼 한 줄 경로만 읽음. 경로 구분자가 없는 참조는 알려진 코드 확장자일 때만 경로로 봄. 문서 안 링크(<code>[](경로)</code>, <code>href</code>)·여러 줄 코드 블록 안 경로는 보지 않음. 경로가 있는지만 확인하고 내용이 맞는지(설명이 코드와 일치하는지)는 사람이 봄. 섹션 본문은 글자 수만 봄</td><td>표시 없이 쓴 경로는 검사에서 빠지고, 내용 오류는 수락·불일치 보고로 잡음</td><td class="nw">후속</td></tr>
           <tr><td>Jira/Confluence 게시 없음. 문서는 저장소 파일(가져오기)로만 공유</td><td>—</td><td class="nw">후속 (게시 대상·승인 절차 결정 뒤)</td></tr>
-          <tr><td>저장소당 끝나지 않은 작업 하나(격리 공간은 작업마다 따로지만 같은 저장소 병렬 작업은 M6), 모노레포 미지원, Claude 단일 백엔드</td><td>—</td><td class="nw">M5·M6</td></tr>
+          <tr><td>저장소당 끝나지 않은 작업 하나(격리 공간은 작업마다 따로지만 같은 저장소 병렬 작업은 M6), 모노레포 미지원, 구현 에이전트는 Claude 단일 백엔드</td><td>—</td><td class="nw">M6</td></tr>
+          <tr><td>교차 검토 백엔드는 <code>codex exec</code> 하나. 시험은 가짜 codex 바이너리로만 했고 실제 codex로 끝까지 검토한 확인은 아직 없음. 검토는 OS 실행 경계 대신 codex의 <code>-s read-only</code>에 맡기고 앞뒤 상태 비교로 검출</td><td>실제 codex의 출력·토큰 이벤트 형식이 바뀌면 검토 불가로 분류됨</td><td class="nw">파일럿</td></tr>
+          <tr><td>인용 위치 확인은 "변경본(완료 후보 tree)의 그 파일 그 줄 근처에 그 글이 있는가"까지. 이견 내용이 맞는지는 사람이 봄</td><td>그럴듯한 인용을 붙인 틀린 이견도 유효로 보임 — 수용 사유·요구 변경으로 사람이 판단</td><td class="nw">—</td></tr>
+          <tr><td>검토 비용은 codex가 응답 뒤에 알려 주는 토큰 × 설정 가격으로만 환산(상한에는 가격 필수), 작업 비용 상한과 따로 셈</td><td>호출 중 청구액을 미리 제한할 수 없음 — 상한을 넘긴 호출의 비용은 이미 청구되고, 앱은 그 응답을 쓰지 않고 다음 호출을 막을 뿐</td><td class="nw">후속</td></tr>
+          <tr><td>제약 기록은 기록·비교만. 고정 회귀 사례 재실행과 제약 완화 결정은 사용자가 함</td><td>—</td><td class="nw">약 6개월 뒤</td></tr>
         </tbody>
       </table>
     </div>
@@ -853,7 +921,9 @@ npm test</code></pre></div>
           <tr><td class="nw">M1b <span class="muted">(구현됨, 검토 중)</span></td><td>같은 테스트 케이스의 실패 → 통과 확인(node 프로필, 케이스 참조·분류·테스트 준비·잠금), refactor·satisfied·config 근거, 등록된 테스트·린트·타입 검사 프로필과 승인, 기존 실패 기본 차단과 사유 있는 예외, 위치·규칙·해결법 표시</td><td class="center nw">M–L</td></tr>
           <tr><td class="nw">M3 <span class="muted">(구현됨, 검토 중)</span></td><td>요구별 진척, 요구·계획·코드 버전별 시도와 증거, 결과 구분, 항목 피드백·후속 제안, 수락 기록(전체 수락·예외만 확인)과 F8 집계</td><td class="center">M</td></tr>
           <tr><td class="nw">M4 <span class="muted">(구현됨, 검토 중)</span></td><td>양식 세트(폴더 + 매니페스트, 단일 HTML 기술 문서·SADS/SUDS), 산출 파일·섹션 본문·요구·코드·테스트 참조 검사, 산출 경로 쓰기 범위, 요구·구현 불일치 보류</td><td class="center">M</td></tr>
-          <tr><td class="nw">M5</td><td>다른 계열 모델의 읽기 전용 검토, 제약별 효과 측정</td><td class="center">M</td></tr>
+          <tr><td class="nw">M5 <span class="muted">(구현됨, 검토 중)</span></td><td>다른 계열 모델(codex exec)의 읽기 전용 완료 후보 검토 — 통과·유효한 이견·근거 무효·검토 불가, 자동 재시도 1회, 필수 검토 막힘의 사용자 결정과 미검토 이력, 판정 만료. 제약 기록(검사별 발동·누락·재시도·비용·고정 회귀 사례, 설정별 비교)</td><td class="center">M</td></tr>
+          <tr><td class="nw">약 6개월 뒤</td><td>제약 기록과 고정 회귀 사례 재실행으로 줄일 제약 결정 (사용자)</td><td class="center">—</td></tr>
+          <tr><td class="nw">M6 <span class="muted">(선택)</span></td><td>수요가 확인되면 모노레포·같은 저장소 병렬 작업·외부 게시 중 필요한 범위</td><td class="center">L</td></tr>
         </tbody>
       </table>
     </div>
@@ -862,7 +932,7 @@ npm test</code></pre></div>
     <ul>
       <li>첫 파일럿 저장소와 필수 검사 (테스트·린트·타입 검사)</li>
       <li>변경 인계 방식: 패치 기본, 커밋을 원하면 전용 브랜치</li>
-      <li>교차 검토 모델 계열과 비용 한도 (M5)</li>
+      <li>교차 검토 모델 계열과 비용 한도 (M5): 기본값은 PLAN-final 추천안(codex 한 곳, 변경분·검사 증거·승인 요구만, 필수 꺼짐) — 저장소별 설정으로 바꿈. 실제 가격(<code>reviewUsdPerMTok</code>)과 필수로 켤 저장소는 사용자 결정</li>
       <li>제품 이름</li>
     </ul>
 
@@ -871,6 +941,9 @@ npm test</code></pre></div>
       <table>
         <thead><tr><th>날짜</th><th>버전</th><th>내용</th><th>작성</th></tr></thead>
         <tbody>
+          <tr><td class="mono">2026-12-14</td><td class="mono">0.16</td><td>M5 수정 2차(중재 2차 남은 차단 1–4) 반영: 미검토 수락에도 미해결 이견 보류, 재시도는 실제 호출·검사 시작 기준(예산 막힘·문서 재개), 저장된 가격 없는 상한의 실행 시 확인, 삭제된 근거 표시, 테스트 수</td><td>Claude (초안)</td></tr>
+          <tr><td class="mono">2026-12-14</td><td class="mono">0.15</td><td>M5 수정 1차(중재 1차 차단 1–7) 반영: 같은 변경본의 미해결 이견 보류, 실제 재시도만 집계, 설정 묶음의 검사 명령·경로, 작업별 고정 회귀 사례, 검토 비용 상한(가격 필수·응답 뒤 판정·사전 차단 불가), 인용 확인을 완료 후보 tree 기준으로, 테스트 수</td><td>Claude (초안)</td></tr>
+          <tr><td class="mono">2026-12-14</td><td class="mono">0.14</td><td>M5 구현 반영: 구성 요소(<code>src/review.js</code>), 교차 검토와 제약 기록 절(검토 설정 표·흐름·판정 표·판정 기록·만료·안전·제약 기록), 저장 형식, HTTP API, 화면, 설정, 테스트, 알려진 한계, 로드맵, 미결 사항</td><td>Claude (초안)</td></tr>
           <tr><td class="mono">2026-12-14</td><td class="mono">0.13</td><td>M4 구현 반영: 구성 요소(<code>src/docset.js</code>), 문서 단계(양식 매니페스트 형식·검사 표·쓰기 범위·요구·구현 불일치 보류), 수락 보류 예외, 저장 형식, HTTP API, 화면, 설정, 테스트, 알려진 한계, 로드맵</td><td>Claude (초안)</td></tr>
           <tr><td class="mono">2026-12-14</td><td class="mono">0.12</td><td>M3 구현 반영: 구성 요소(<code>src/ledger.js</code>), 요구별 진척·증거·공유 기록 절(요구 상태, 결과 구분, 시도 기록, 항목 피드백, 후속 제안, 수락 방식·보류 예외, F8 집계), 저장 형식, HTTP API, 화면, 설정, 테스트, 로드맵</td><td>Claude (초안)</td></tr>
           <tr><td class="mono">2026-12-14</td><td class="mono">0.11</td><td>M1b 수정 3차(중재 3차) 반영: 위반이 남은 잠긴 테스트를 다시 잠그지 않음, 재확인 중 중단 시 작업 트리 정리, 파일↔디렉터리 교체 왕복, 테스트 수</td><td>Claude (초안)</td></tr>

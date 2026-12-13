@@ -8,6 +8,8 @@
 //  replanning ─▶ plan_review ─(사용자 재승인)─▶ running
 //  running/plan_review/replanning 중 "요구 변경" ─(단계 경계)─▶ intent_review ─(새 버전 승인)─▶ replanning
 //  모든 항목 완료 ─▶ docs (문서 양식이 지정된 경우, M4: 양식 세트의 산출 파일만 쓰고 앱이 섹션·참조를 검사) ─▶ accept_review ─(사용자 수락)─▶ done / (반려) rejected
+//  M5: 교차 검토를 켠 저장소는 accept_review 전에 review (완료 후보 = 마지막 검증본을 다른 계열 모델이 읽기 전용으로 한 번 검토,
+//      근거 무효·검토 불가는 자동 재시도 1회). 판정은 검증본 tree에 묶이고, 변경본이 바뀌면 만료되어 다시 검토한다.
 //  어느 단계든 abort ─▶ aborting (자식 프로세스 그룹 종료 대기) ─▶ aborted
 //
 // M2: 모든 실행(에이전트·관문·문서)은 원본 저장소가 아니라 격리 공간(t.workspace.path)에서 한다. 항목이 통과할 때마다
@@ -41,7 +43,8 @@ import { formatDiag, formatDiags, parseDiagnostics } from './diag.js';
 import { DocSetError, checkDocs, formatDocProblems, loadDocSet, resolveDocSet } from './docset.js';
 import * as P from './prompts.js';
 import * as R from './reqs.js';
-import { EXCEPTION_KO, acceptExceptions, openFollowups } from './ledger.js';
+import { EXCEPTION_KO, acceptExceptions, openFollowups, reviewState } from './ledger.js';
+import { DEFAULT_REVIEW_MODEL, VERDICT_KO, classifyReview, reviewPrompt } from './review.js';
 import {
   CASE_KO,
   baselineOf,
@@ -175,7 +178,9 @@ function samePlan(body, p) {
   }
 }
 
-const BUDGET_KO = { maxItemUsd: '항목당 비용 상한', maxTaskUsd: '작업당 비용 상한' };
+const BUDGET_KO = { maxItemUsd: '항목당 비용 상한', maxTaskUsd: '작업당 비용 상한', reviewMaxUsd: '검토 비용 상한', reviewUsdPerMTok: '검토 토큰 가격(100만 개당 USD)' };
+/** M5: 빈 값 또는 0보다 큰 숫자인 검토 설정 */
+const REVIEW_NUM_KEYS = ['reviewMaxUsd', 'reviewUsdPerMTok'];
 /** 비용 상한 입력: 빈 값이면 상한 없음(''), 아니면 0보다 큰 숫자. 잘못된 값은 조용히 버리지 않고 거부한다. */
 function parseBudget(k, v) {
   const s = String(v ?? '').trim();
@@ -208,7 +213,7 @@ function pickConfig(input = {}) {
   for (const k of CONFIG_KEYS) {
     if (input[k] === undefined || input[k] === null) continue;
     const def = DEFAULT_CONFIG[k];
-    if (BUDGET_KEYS.includes(k)) {
+    if (BUDGET_KEYS.includes(k) || REVIEW_NUM_KEYS.includes(k)) {
       out[k] = parseBudget(k, input[k]);
     } else if (typeof def === 'number') {
       const n = Number(input[k]);
@@ -302,9 +307,12 @@ export class Runner {
    * sandbox: { bin } 실행 경계 도구 (기본 /usr/bin/sandbox-exec). 쓸 수 없으면 에이전트·관문을 띄우지 않고 막는다 (fail-closed).
    * { testOnlyNoBoundary: true }: 시험 전용 — 경계 없이 띄운다. 경계 도구를 쓸 수 없는 검증 환경에서 가짜 백엔드의
    * 실행기·회귀 시험을 돌리려고만 쓴다. CLI·서버는 이 값을 넘기지 않는다 (운영은 항상 경계 필수).
+   * reviewer: M5 교차 검토 백엔드 (src/review.js의 run() 모양, 예: CodexReviewer). 없으면 검토를 켠 작업은 검토 불가로 분류된다.
+   * 실행기는 스스로 실제 codex를 띄우지 않는다: 서버(createServer)가 비어 있으면(undefined) codex exec 백엔드를 붙이고, null이면 그대로 둔다.
    */
-  constructor({ store, agent, templatesDir, sandbox = {} }) {
+  constructor({ store, agent, reviewer, templatesDir, sandbox = {} }) {
     this.store = store;
+    this.reviewer = reviewer;
     this.sandboxBin = sandbox.bin || SB.SANDBOX_BIN;
     this.noBoundary = sandbox.testOnlyNoBoundary === true;
     this.agent = agent;
@@ -340,9 +348,11 @@ export class Runner {
     const config = { ...DEFAULT_CONFIG, ...this.store.repoConfig(root), ...pickConfig(input) };
     // 새 작업은 화면에서 고르고 승인한 설정이 기준이다 (예전 설정에서 바꾼 표시는 남기지 않음)
     delete config.legacyReport;
-    for (const k of BUDGET_KEYS) config[k] = parseBudget(k, config[k]);
+    for (const k of [...BUDGET_KEYS, ...REVIEW_NUM_KEYS]) config[k] = parseBudget(k, config[k]);
     config.testDir = normDir(config.testDir);
     config.acceptMode ||= 'all';
+    config.review ||= '';
+    config.reviewRequired = config.reviewRequired === true;
     // 필수 검사 예외: 빈 명령만 뺄 수 있고 사유가 있어야 한다 (검증 제한으로 기록)
     const waivers = (Array.isArray(fields.waivers) ? fields.waivers : [])
       .map((w) => ({ check: String(w?.check || '').trim(), reason: String(w?.reason || '').trim() }))
@@ -361,6 +371,7 @@ export class Runner {
     const busy = this.store.list().find((x) => x.repo === root && !END.has(x.phase));
     if (busy) throw new UserError(`이 저장소에서 끝나지 않은 작업이 있음: ${busy.title} (중단하거나 끝낸 뒤 시작)`);
     const { model, effort, testAll, lint, lintFix, profile, testDir, typecheck, typecheckOn, maxItemUsd, maxTaskUsd, docTemplate, docOutput, acceptMode } = config;
+    const { review, reviewRequired, reviewModel, reviewTimeoutSec, reviewMaxUsd, reviewUsdPerMTok } = config;
     // 격리 공간: 원본의 지금 작업 트리(커밋 안 한 변경 포함)로 만든다. 원본 상태는 가져오기 전 확인에 쓴다.
     const id = this.store.newId();
     let made;
@@ -369,7 +380,29 @@ export class Runner {
     } catch (e) {
       throw new UserError(`격리 공간을 만들 수 없음: ${e.message}`);
     }
-    this.store.setRepoConfig(root, { model, effort, testAll, lint, lintFix, profile, testDir, typecheck, typecheckOn, maxItemUsd, maxTaskUsd, docTemplate, docOutput, acceptMode });
+    this.store.setRepoConfig(root, {
+      model,
+      effort,
+      testAll,
+      lint,
+      lintFix,
+      profile,
+      testDir,
+      typecheck,
+      typecheckOn,
+      maxItemUsd,
+      maxTaskUsd,
+      docTemplate,
+      docOutput,
+      acceptMode,
+      // M5: 저장소별 교차 검토 설정 (필수 여부·모델·시간·비용 한도)
+      review,
+      reviewRequired,
+      reviewModel,
+      reviewTimeoutSec,
+      reviewMaxUsd,
+      reviewUsdPerMTok,
+    });
     const at = now();
     const node = profile === 'node';
     const t = this.store.create({
@@ -385,6 +418,10 @@ export class Runner {
       followups: [],
       dissents: [],
       docSet,
+      // M5: 교차 검토 판정 이력과 검사별 발동 기록 (제약 재평가용)
+      review: { history: [], pending: null, costUsd: 0, calls: 0, tokens: { input: 0, output: 0 } },
+      // retries: 실패 뒤 실제로 다시 실행한 횟수 (항목·문서). 수정 1차부터 기록 — 없으면 예전 기록이라 재시도를 모른다
+      triggers: { violations: {}, fails: {}, cases: {}, retries: {} },
       ...made,
     });
     if (docSet) this.store.appendApproval(t.id, { action: 'doc-scope', set: docSet.name, paths: docSet.files.map((f) => f.path) });
@@ -393,7 +430,10 @@ export class Runner {
       ? `node 프로필 (테스트 \`${testAll}\`${testDir ? ` · 실행 경로 ${testDir}` : ''} · 린트 ${lint ? `\`${lint}\`` : '없음(예외)'}${typecheckOn ? ` · 타입 검사 ${typecheck ? `\`${typecheck}\`` : '없음(예외)'}` : ''})`
       : '프로필 없음 (종료 코드 판정 — 검증 제한)';
     const docLine = docSet ? `문서 양식 ${docSet.title} — 산출 경로(문서 단계의 쓰기 범위): ${docSet.files.map((f) => f.path).join(', ')}` : '';
-    this.event(t, { type: 'phase', status: 'ok', summary: `작업 생성 — ${how} → 격리 공간 ${t.workspace.path} → 의도 확인 시작`, detail: [limitText(t), docLine].filter(Boolean).join('\n') || undefined });
+    const reviewLine = review
+      ? `교차 검토 ${review}:${reviewModel || DEFAULT_REVIEW_MODEL} (${reviewRequired ? '필수' : '선택'}, 시간 한도 ${reviewTimeoutSec}초, 비용 상한 ${capText(reviewMaxUsd)})`
+      : '';
+    this.event(t, { type: 'phase', status: 'ok', summary: `작업 생성 — ${how} → 격리 공간 ${t.workspace.path} → 의도 확인 시작`, detail: [limitText(t), docLine, reviewLine].filter(Boolean).join('\n') || undefined });
     this.kick(t.id);
     return t;
   }
@@ -693,28 +733,54 @@ export class Runner {
         const late = t.phase === 'done' && t.acceptance?.decision === 'auto';
         if (!late) need('accept_review');
         if (action === 'reject' && !text) throw new UserError('반려 사유를 적어야 함');
-        const limit = limitText(t);
-        const check = t.acceptCheck || { mode: acceptModeOf(t), exceptions: acceptExceptions(t) };
-        t.acceptance = {
-          decision: action,
-          text,
-          at: now(),
-          mode: check.mode,
-          exceptions: check.exceptions,
-          limit,
-          evidence: evidenceTally(t),
-          checkpoints: (t.checkpoints || []).length,
-          ...(late ? { late: true, autoAt: t.acceptance.at } : {}),
-        };
-        this.store.appendApproval(t.id, { action, text, limit, evidence: t.acceptance.evidence, mode: check.mode, exceptions: check.exceptions, ...(late ? { late: true } : {}) });
-        t.phase = action === 'accept' ? 'done' : 'rejected';
-        if (!late || action === 'reject') t.doneAt = now();
-        const after = late ? ' (자동 완료 뒤 사용자 확인)' : '';
-        this.event(t, {
-          type: 'review',
-          status: action === 'accept' ? 'ok' : 'fail',
-          summary: action === 'accept' ? `사용자 수락 → 작업 완료${after}${limit ? ` (${limit})` : ''}` : `사용자 반려${after}: ${text}`,
-        });
+        // M5: 교차 검토가 완료를 보류하면(유효한 이견·필수 검토 막힘·판정 만료) 수락할 수 없다. 반려는 언제나 할 수 있다
+        if (action === 'accept' && !late) {
+          const hold = this.reviewHold(t);
+          if (hold) throw new UserError(hold);
+        }
+        this.decide(t, action, text, { late });
+        return t;
+      }
+      case 'review-retry': {
+        // M5: 사용자가 다시 검토를 요청한다 (막힘·만료·미검토·통과 뒤). 새 판정은 자동 재시도 1회를 다시 갖는다.
+        // 수정 1차(차단 1): 같은 변경본에 미해결 유효한 이견이 있으면 다시 검토로 보류를 우회할 수 없다 (수정 또는 사유 있는 수용)
+        need('accept_review');
+        if (!t.config.review) throw new UserError('이 작업은 교차 검토를 쓰지 않음');
+        const od = reviewState(t).openDissent;
+        if (od) throw new UserError(`같은 변경본에 미해결 유효한 이견이 있어 다시 검토할 수 없음 (판정 ${od.n}) — 요구 변경으로 수정하거나 사유를 적어 "이견 수용"`);
+        this.openReview(t, '사용자가 다시 검토를 요청함', 'user');
+        this.store.appendApproval(t.id, { action: 'review-retry', tree: t.review.pending.tree, checkpoint: t.review.pending.checkpoint });
+        break;
+      }
+      case 'review-waive': {
+        // M5: 필수 검토가 막힌 완료 후보를 사유와 함께 미검토로 수락한다 (미검토 이력은 완료 뒤에도 남음)
+        need('accept_review');
+        const rs = reviewState(t);
+        // 수정 2차(차단 1): 모든 수락 경로에 같은 보류 규칙 — 같은 변경본에 미해결 유효한 이견이 있으면 마지막 판정이 막힘이어도 미검토 수락 불가
+        if (rs.openDissent) throw new UserError(`같은 변경본에 미해결 유효한 이견이 있어 미검토로 수락할 수 없음 (판정 ${rs.openDissent.n}) — 요구 변경으로 수정하거나 사유를 적어 "이견 수용"`);
+        const cur = rs.current;
+        if (!cur || cur.expired || !cur.blocked || cur.unreviewed) throw new UserError('필수 검토가 막힌 완료 후보에서만 미검토로 수락할 수 있음');
+        if (!text) throw new UserError('미검토로 수락하는 사유를 적어야 함 (미검토 이력으로 남음)');
+        const v = t.review.history.at(-1);
+        v.unreviewed = { by: 'user', text, at: now() };
+        this.store.appendApproval(t.id, { action: 'review-waive', text, n: v.n, kind: v.kind, reason: v.reason, tree: v.tree });
+        this.event(t, { type: 'review', stage: 'review', status: 'warn', summary: `필수 검토 막힘을 미검토로 수락 — ${text}`, detail: `${VERDICT_KO[v.kind]}: ${v.reason}` });
+        t.acceptCheck = { ...(t.acceptCheck || { at: now(), mode: acceptModeOf(t) }), exceptions: acceptExceptions(t) };
+        this.decide(t, 'accept', text, { late: false });
+        return t;
+      }
+      case 'review-accept': {
+        // M5: 유효한 이견을 사용자가 사유와 함께 수용하고 수락한다 (수정하려면 요구 변경)
+        need('accept_review');
+        const od = reviewState(t).openDissent;
+        if (!od) throw new UserError('수용할 유효한 이견이 없음');
+        if (!text) throw new UserError('이견을 수용하는 사유를 적어야 함');
+        const v = t.review.history.find((h) => h.n === od.n);
+        v.dissentAccepted = { text, at: now() };
+        this.store.appendApproval(t.id, { action: 'review-accept', text, n: v.n, dissents: v.dissents.filter((d) => d.valid).map((d) => `${d.file}:${d.line}`), tree: v.tree });
+        this.event(t, { type: 'review', stage: 'review', status: 'warn', summary: `교차 검토 이견을 사유와 함께 수용 — ${text}` });
+        t.acceptCheck = { ...(t.acceptCheck || { at: now(), mode: acceptModeOf(t) }), exceptions: acceptExceptions(t) };
+        this.decide(t, 'accept', text, { late: false });
         return t;
       }
       case 'followup-adopt': {
@@ -921,6 +987,8 @@ export class Runner {
         return this.stepRunning(t);
       case 'docs':
         return this.stepDocs(t);
+      case 'review':
+        return this.stepReview(t);
       default:
         throw new Error(`알 수 없는 단계: ${t.phase}`);
     }
@@ -1149,8 +1217,9 @@ export class Runner {
         // 새 문서 단계: 이전 문서 단계(요구 변경 전 구현)의 불일치 보고·검사 결과는 지금 코드와 맞지 않아 새로 받는다
         t.docMismatches = [];
         t.docCheck = null;
+        delete t.docRetryArmed; // 새 문서 단계의 첫 실행은 재시도가 아님
         this.event(t, { type: 'phase', status: 'ok', summary: '모든 항목 완료 → 문서화' });
-      } else this.toAcceptReview(t, '모든 항목 완료');
+      } else this.toCandidate(t, '모든 항목 완료');
       return;
     }
     if (item.stage === 'pending') {
@@ -1167,6 +1236,7 @@ export class Runner {
     if (!item.baseline && t.config.testAll) return this.measureBaseline(t, item);
     // node 프로필: 시작 기준을 잴 수 없거나 기존 실패(이 항목의 대상이 아닌 케이스)가 있으면 기본 차단한다
     if (t.config.profile === 'node' && !this.baselineOk(t, item)) return;
+    // 재시도 집계는 실제 호출·검사가 시작될 때 (noteRetryStart — agentCall·gate). 예산·실행 경계에 막히면 표시를 보존한다 (수정 2차)
     switch (item.stage) {
       case 'red':
         return this.doRed(t, item);
@@ -1987,15 +2057,33 @@ export class Runner {
       this.event(t, { type: 'check', stage: 'docs', status: 'ok', summary: `문서 검사 통과 — ${set.title}: ${paths.join(', ')}`, detail: docCheckLines(check) });
       this.addCheckpoint(t, 'docs', `문서 ${paths.join(', ')}`, after);
       t.docFailure = null;
-      this.toAcceptReview(t, '문서 검사 통과');
+      this.toCandidate(t, '문서 검사 통과');
       return;
     }
     const problem = formatDocProblems(check.problems);
     t.docAttempts = (t.docAttempts || 0) + 1;
+    this.trigger(t, 'fails', 'docs');
     t.docFailure = problem;
     const short = check.problems.map((p) => `${p.file}: ${p.text}`).join(' / ');
     this.event(t, { type: 'check', stage: 'docs', status: 'fail', summary: `문서 검사 실패 (${t.docAttempts}/3): ${short.length > 600 ? `${short.slice(0, 600)}…` : short}`, detail: `${problem}\n\n${docCheckLines(check)}` });
+    // 다음 문서 실행(자동 재시도 또는 막힘 뒤 사용자 재개)이 실제로 시작될 때 재시도로 센다 (수정 2차: 막힘 뒤 재개 포함)
+    t.docRetryArmed = true;
     if (t.docAttempts >= 3) this.block(t, `문서 검사 3회 실패: ${short.length > 600 ? `${short.slice(0, 600)}…` : short}`);
+  }
+
+  /**
+   * 제약 기록의 재시도 (수정 2차): 실패 뒤 같은 항목·문서 단계의 호출이나 검사가 실제로 시작될 때만 센다.
+   * 비용 상한·실행 경계에 막혀 시작하지 못하면 표시를 남겨 두고, 실제로 시작할 때 센다.
+   */
+  noteRetryStart(t, item, stage) {
+    if (stage === 'docs') {
+      if (!t.docRetryArmed) return;
+      delete t.docRetryArmed;
+      this.trigger(t, 'retries', 'docs');
+    } else if (item?.retryArmed) {
+      delete item.retryArmed;
+      this.trigger(t, 'retries', 'items');
+    }
   }
 
   /** M4: 문서 단계 에이전트가 보고한 요구·구현 불일치 → 수락 보류 예외 (ledger.acceptExceptions의 doc-mismatch) */
@@ -2108,6 +2196,267 @@ export class Runner {
     const why = { abort: '중단', blocked: '막힘', replan: '재계획' }[reason] || reason;
     this.event(t, { type: 'checkpoint', item: itemId, status: 'warn', summary: `미완료 패치 ${n} 보관 (${itemId}, ${why}) — ${base ? `검증본 ${base}` : '작업 시작'} 대비 변경 ${entry.files.length}개` });
     return entry;
+  }
+
+  /** 사용자 수락·반려 기록 (수락 화면·자동 완료 뒤 확인·M5 미검토 수락·이견 수용 수락 공통) */
+  decide(t, action, text, { late = false } = {}) {
+    const limit = limitText(t);
+    const check = t.acceptCheck || { mode: acceptModeOf(t), exceptions: acceptExceptions(t) };
+    const review = this.reviewSummary(t);
+    t.acceptance = {
+      decision: action,
+      text,
+      at: now(),
+      mode: check.mode,
+      exceptions: check.exceptions,
+      limit,
+      evidence: evidenceTally(t),
+      checkpoints: (t.checkpoints || []).length,
+      ...(review ? { review } : {}),
+      ...(late ? { late: true, autoAt: t.acceptance.at } : {}),
+    };
+    this.store.appendApproval(t.id, { action, text, limit, evidence: t.acceptance.evidence, mode: check.mode, exceptions: check.exceptions, ...(review ? { review } : {}), ...(late ? { late: true } : {}) });
+    t.phase = action === 'accept' ? 'done' : 'rejected';
+    if (!late || action === 'reject') t.doneAt = now();
+    const after = late ? ' (자동 완료 뒤 사용자 확인)' : '';
+    this.event(t, {
+      type: 'review',
+      status: action === 'accept' ? 'ok' : 'fail',
+      summary: action === 'accept' ? `사용자 수락 → 작업 완료${after}${limit ? ` (${limit})` : ''}` : `사용자 반려${after}: ${text}`,
+    });
+  }
+
+  // ───────────── M5: 교차 검토 ─────────────
+
+  /** 제약 기록: 검사별 발동 횟수 (작업 단위, 재계획·요구 변경 뒤에도 유지) */
+  trigger(t, group, key, n = 1) {
+    t.triggers ||= { violations: {}, fails: {}, cases: {}, retries: {} };
+    const g = (t.triggers[group] ||= {});
+    g[key] = (g[key] || 0) + n;
+  }
+
+  /** 수락 기록에 붙이는 판정 요약 (검토를 쓰지 않았고 이력도 없으면 null) */
+  reviewSummary(t) {
+    const s = reviewState(t);
+    const c = s.current;
+    if (!s.enabled && !c) return null;
+    if (!c) return { kind: null, backend: s.backend, model: s.model, required: s.required };
+    return {
+      n: c.n,
+      kind: c.kind,
+      backend: c.backend,
+      model: c.model,
+      required: c.required,
+      tree: c.tree,
+      checkpoint: c.checkpoint,
+      expired: c.expired,
+      dissents: (c.dissents || []).filter((d) => d.valid).map((d) => `${d.file}:${d.line}`),
+      unreviewed: c.unreviewed || null,
+      dissentAccepted: c.dissentAccepted || null,
+    };
+  }
+
+  /** 교차 검토가 완료(수락)를 보류하는 사유 (없으면 null) */
+  reviewHold(t) {
+    if (!t.config.review) return null;
+    const rs = reviewState(t);
+    const cur = rs.current;
+    if (rs.openDissent) return `교차 검토의 유효한 이견이 남아 있음 (판정 ${rs.openDissent.n}, 같은 변경본) — 요구 변경으로 수정하거나, 사유를 적어 "이견 수용"으로 수락`;
+    if (!cur) return '교차 검토 판정이 없음 — "다시 검토"로 검토해야 수락할 수 있음';
+    if (cur.expired) return `교차 검토 판정이 만료됨 (${cur.expiredWhy}) — "다시 검토"로 지금 변경본을 검토해야 함`;
+    if (cur.kind === 'valid' && !cur.dissentAccepted) return '교차 검토의 유효한 이견이 남아 있음 — 요구 변경으로 수정하거나, 사유를 적어 "이견 수용"으로 수락';
+    if (cur.blocked && !cur.unreviewed) return '필수 검토가 막혀 있음 — "다시 검토" 또는 사유를 적어 "미검토로 수락"';
+    return null;
+  }
+
+  /**
+   * 완료 후보: 자동 검사(와 문서 검사)를 모두 통과한 마지막 검증본. 교차 검토를 켰으면 그 tree의 판정이 없을 때만 검토하고(작업당 한 번),
+   * 같은 변경본의 판정이 있으면 그대로 쓴다. 검토 뒤 변경본이 바뀌었으면 이전 판정을 만료로 기록하고 다시 검토한다.
+   */
+  toCandidate(t, why) {
+    if (!t.config.review) return this.toAcceptReview(t, why);
+    t.review ||= { history: [], pending: null, costUsd: 0, calls: 0, tokens: { input: 0, output: 0 } };
+    const last = t.review.history.at(-1);
+    if (last && !last.expired && last.tree === this.lastTree(t)) return this.toAcceptReview(t, `${why} (같은 변경본의 교차 검토 판정 ${VERDICT_KO[last.kind]} 유지)`);
+    this.openReview(t, why, 'auto');
+  }
+
+  /** 검토를 연다 (완료 후보 또는 사용자 "다시 검토"). 이전 판정의 tree가 지금 변경본과 다르면 만료로 기록한다 */
+  openReview(t, why, by) {
+    const tree = this.lastTree(t);
+    const n = (t.checkpoints || []).at(-1)?.n || 0;
+    for (const h of t.review.history) {
+      if (h.expired || h.tree === tree) continue;
+      h.expired = { at: now(), reason: `검토 뒤 변경본이 바뀜 (검증본 ${h.checkpoint} → ${n})`, tree };
+      this.event(t, { type: 'review', stage: 'review', status: 'warn', summary: `교차 검토 판정 만료 — 판정 ${h.n}(${VERDICT_KO[h.kind]}, 검증본 ${h.checkpoint}) 뒤 변경본이 바뀜 → 다시 검토` });
+    }
+    t.review.pending = { tree, checkpoint: n, at: now(), why, by, attempts: [] };
+    t.phase = 'review';
+    this.event(t, { type: 'phase', stage: 'review', status: 'ok', summary: `${why} → 교차 검토 (${t.config.review}:${t.config.reviewModel || DEFAULT_REVIEW_MODEL}, 검증본 ${n}${t.config.reviewRequired ? ', 필수' : ''})` });
+  }
+
+  /** 검토에 넘기는 검사 증거: 완료 항목마다 유형·증거(케이스 결과·검사 명령)와 문서 검사 결과 */
+  reviewEvidence(t) {
+    const lines = [];
+    for (const i of t.items.filter((x) => x.stage === 'done')) {
+      const e = i.evidence;
+      lines.push(`- ${i.id} (${i.kind || '유형 없음'}) ${i.title} — 요구 ${(i.reqs || []).join(', ')} · 증거: ${e ? EVIDENCE_KO[e.type] : '없음'}`);
+      if (e) lines.push(...this.evidenceText(e).split('\n').map((l) => `    ${l}`));
+    }
+    if (t.docCheck?.ok) lines.push(`- 문서 검사 통과: ${(t.docSet?.files || []).map((f) => f.path).join(', ')}`);
+    return lines.join('\n');
+  }
+
+  /**
+   * 교차 검토 한 번 (M5). 승인 요구·검증본 diff(시작 → 완료 후보)·검사 증거만 넘기고, 읽기 전용으로 격리 공간에서 돌린다.
+   * 분류: 통과·유효한 이견(인용 위치가 변경본에 있음)·근거 무효·검토 불가. 근거 무효·검토 불가는 자동 재시도 최대 1회.
+   * 그 뒤에도 막히면 필수 검토는 사용자 결정(다시 검토·사유를 적은 미검토 수락)까지 완료를 보류하고, 필수가 아니면 미검토로 남기고 진행한다.
+   * 유효한 이견은 자동 재구현하지 않는다 (수정은 사용자가 요구 변경으로, 아니면 사유를 적어 수용).
+   */
+  async stepReview(t) {
+    const p = t.review?.pending;
+    if (!p) return this.toCandidate(t, '교차 검토 다시 열기');
+    const c = t.config;
+    const ws = this.dir(t);
+    // 검토 중 변경본이 바뀌었으면(예전 기록과 섞임 등) 지금 변경본으로 다시 연다
+    if (p.tree !== this.lastTree(t)) return this.openReview(t, p.why, p.by);
+    const start = t.workspace?.startTree || p.tree;
+    const changed = git.changes(ws, start, p.tree);
+    const cap = capOf(c.reviewMaxUsd);
+    let skip = null;
+    if (!this.reviewer) skip = '검토 백엔드가 없음 (실행기에 검토 백엔드를 넘기지 않음)';
+    // 수정 2차(차단 3): 예전에 저장된 설정처럼 상한은 있는데 양수 토큰 가격이 없으면 비용을 환산할 수 없어 상한을 적용하지 못한다 → 부르지 않음
+    else if (Number.isFinite(cap) && !(Number(c.reviewUsdPerMTok) > 0)) skip = `검토 비용 상한(${usd(cap)})을 적용할 수 없어 부르지 않음 — 저장된 설정에 검토 토큰 가격(reviewUsdPerMTok)이 없음`;
+    else if ((t.review.costUsd || 0) >= cap) skip = `검토 비용 상한에 닿아 부르지 않음 — 검토 누적 ${usd(t.review.costUsd)} / ${usd(cap)}`;
+    const att = t.attempt;
+    const call = `${t.id}:${att}.${++this.seq}`;
+    let res;
+    let log = null;
+    if (skip) res = { ok: false, kind: 'skip', error: skip };
+    else {
+      const diff = git.diffPatch(ws, start, p.tree).toString('utf8');
+      const prompt = reviewPrompt({
+        reqVersion: R.approvedVersion(t),
+        reqs: R.approvedReqs(t),
+        diff,
+        changed,
+        evidence: this.reviewEvidence(t),
+        limit: limitText(t),
+        checkpoint: p.checkpoint,
+      });
+      const before = git.snapshot(ws);
+      const watch = this.watch(t);
+      const cur = { stage: 'review', item: null, startedAt: now(), call };
+      t.current = cur;
+      this.event(t, { type: 'agent', stage: 'review', status: 'run', call, summary: `교차 검토 — ${c.review}:${c.reviewModel || DEFAULT_REVIEW_MODEL} 호출 (${call}, 시도 ${p.attempts.length + 1})` });
+      try {
+        res = await this.reviewer.run({
+          cwd: ws,
+          prompt,
+          model: c.reviewModel || DEFAULT_REVIEW_MODEL,
+          timeoutMs: Math.max(1, Number(c.reviewTimeoutSec) || 600) * 1000,
+          usdPerMTok: c.reviewUsdPerMTok,
+          ...this.procHooks(t, 'review'),
+        });
+      } catch (e) {
+        res = { ok: false, kind: 'spawn', error: e.message };
+      }
+      const costUsd = res.costUsd || 0;
+      if (this.isStale(t, att)) {
+        if (this.owns(t)) {
+          if (t.current === cur) t.current = null;
+          t.review.costUsd = (t.review.costUsd || 0) + costUsd;
+        }
+        this.late(t, { call, stage: 'review', attempt: att, ok: Boolean(res.ok), summary: res.ok ? res.output.summary : res.error, costUsd });
+        return;
+      }
+      if (t.current === cur) t.current = null;
+      t.review.costUsd = (t.review.costUsd || 0) + costUsd;
+      t.review.calls = (t.review.calls || 0) + 1;
+      t.review.tokens = { input: (t.review.tokens?.input || 0) + (res.tokens?.input || 0), output: (t.review.tokens?.output || 0) + (res.tokens?.output || 0) };
+      log = this.reviewLog(t, { call, prompt, res });
+      // 원본·앱 상태가 바뀌었으면 막는다 (M2 쓰기 거부 검사)
+      if (this.tamperCheck(t, watch, '교차 검토 호출')) return;
+      if (res.reaped === false) {
+        this.block(t, `교차 검토 호출 뒤 ${this.procsReason((t.procs || []).filter((x) => x.stuck))}`, { kind: 'procs' });
+        return;
+      }
+      // 읽기 전용 검토가 격리 공간을 바꿨으면 되돌리고 검토 불가로 (그 판정은 믿지 않는다)
+      const after = git.snapshot(ws);
+      if (after !== before) {
+        const touched = git.changes(ws, before, after);
+        for (const f of touched) git.restoreFile(ws, before, f.path);
+        res = { ...res, ok: false, kind: 'write', error: `검토가 격리 공간을 바꿈 (되돌림): ${touched.map((f) => f.path).join(', ')}` };
+      }
+      // 수정 1차(차단 5): 비용 상한이 있으면 응답 뒤에 안 비용으로 판정한다. CLI는 사용량을 응답 뒤에 알려 주므로 호출 중 청구를
+      // 미리 막지는 못한다 — 대신 상한을 넘긴 응답·환산 근거(토큰 사용량)가 없는 응답은 통과·이견으로 쓰지 않고, 관측 비용은 그대로 둔다
+      if (Number.isFinite(cap) && res.ok) {
+        if (res.usage === false) res = { ...res, ok: false, kind: 'cost', error: '비용 환산 근거 없음 — codex가 토큰 사용량을 알려 주지 않아 검토 비용 상한을 확인할 수 없음 (이 응답은 판정으로 쓰지 않음)' };
+        else if (t.review.costUsd > cap) res = { ...res, ok: false, kind: 'cost', error: `검토 비용 상한 초과 (검토 누적 ${usd(t.review.costUsd)} > ${usd(cap)}) — 이 응답은 판정으로 쓰지 않음` };
+      }
+    }
+    const cls = classifyReview(res, { changed, read: (f) => git.readBlob(ws, p.tree, f), readStart: (f) => git.readBlob(ws, start, f) });
+    const attempt = { at: now(), call, kind: cls.kind, reason: cls.reason, error: res.ok ? null : res.kind || 'error', costUsd: res.costUsd || 0, tokens: res.tokens || null, sessionId: res.sessionId || null, log };
+    p.attempts.push(attempt);
+    this.runLog(t, { kind: 'review', stage: 'review', item: null, call, status: cls.kind, tree: p.tree, log });
+    const detail = [
+      cls.summary ? `요약: ${cls.summary}` : '',
+      // 수정 2차(차단 4): 지운 파일의 인용은 지금 변경본의 근거와 구분해 "삭제된 근거"로
+      cls.dissents.map((d) => `- ${d.valid ? (d.deleted ? '유효 (삭제된 근거 — 지우기 전 내용)' : d.changed === false ? '유효 (바뀌지 않은 파일)' : '유효') : '근거 무효'} ${d.file}:${d.line} — ${d.issue}${d.req ? ` (${d.req})` : ''}${d.valid ? '' : ` [${d.why}]`}`).join('\n'),
+    ]
+      .filter(Boolean)
+      .join('\n');
+    // 상한에 닿았거나(부르지 않음·초과·환산 근거 없음) 백엔드가 없으면 자동 재시도하지 않는다
+    const retryable = (cls.kind === 'invalid' || cls.kind === 'unavailable') && res.kind !== 'skip' && res.kind !== 'cost' && !((t.review.costUsd || 0) >= cap);
+    if (retryable && p.attempts.length < 2) {
+      this.event(t, { type: 'review', stage: 'review', status: 'warn', call, summary: `교차 검토 ${VERDICT_KO[cls.kind]}: ${cls.reason} → 자동 재시도 1회`, detail: detail || undefined, costUsd: attempt.costUsd });
+      return; // 단계는 review 그대로: 루프가 한 번 더 부른다
+    }
+    const required = Boolean(c.reviewRequired);
+    const blockedKind = cls.kind === 'invalid' || cls.kind === 'unavailable';
+    const v = {
+      n: t.review.history.length + 1,
+      at: now(),
+      tree: p.tree,
+      checkpoint: p.checkpoint,
+      backend: c.review,
+      model: c.reviewModel || DEFAULT_REVIEW_MODEL,
+      required,
+      why: p.why,
+      retry: p.by === 'user' ? 'user' : null,
+      kind: cls.kind,
+      reason: cls.reason,
+      summary: cls.summary,
+      dissents: cls.dissents,
+      attempts: p.attempts,
+      blocked: blockedKind && required,
+      unreviewed: blockedKind && !required ? { by: 'auto', text: '필수 검토가 아님 — 미검토로 진행', at: now() } : null,
+      dissentAccepted: null,
+      expired: null,
+    };
+    t.review.history.push(v);
+    t.review.pending = null;
+    const head = {
+      pass: '교차 검토 통과',
+      valid: `교차 검토 유효한 이견 — 완료 보류 (자동 재구현하지 않음: 요구 변경으로 수정하거나 사유를 적어 수용)`,
+      invalid: required ? '교차 검토 근거 무효 (재시도 뒤에도) — 필수 검토 막힘: 다시 검토 또는 사유를 적어 미검토로 수락' : '교차 검토 근거 무효 (재시도 뒤에도) — 필수 아님: 미검토로 진행',
+      unavailable: required ? '교차 검토 불가 — 필수 검토 막힘: 다시 검토 또는 사유를 적어 미검토로 수락' : '교차 검토 불가 — 필수 아님: 미검토로 진행',
+    }[cls.kind];
+    this.event(t, { type: 'review', stage: 'review', status: cls.kind === 'pass' ? 'ok' : 'warn', call, summary: `${head} — ${cls.reason}`, detail: detail || undefined, costUsd: attempt.costUsd });
+    this.toAcceptReview(t, `${p.why} → 교차 검토 ${VERDICT_KO[cls.kind]}`);
+  }
+
+  /** 검토 호출 로그 (프롬프트·응답)를 관문 로그와 같은 폴더에. 파일 이름 (못 쓰면 null) */
+  reviewLog(t, { call, prompt, res }) {
+    try {
+      const file = this.store.logFile(t, 'review');
+      const out = res.ok ? JSON.stringify(res.output, null, 2) : `오류 (${res.kind || 'error'}): ${res.error || ''}${res.raw ? `\n\n원문:\n${res.raw}` : ''}`;
+      const head = [`호출 ${call}`, `교차 검토 ${t.config.review}:${t.config.reviewModel || DEFAULT_REVIEW_MODEL}`, `비용 ${usd(res.costUsd)} · 토큰 입력 ${res.tokens?.input || 0} / 출력 ${res.tokens?.output || 0}${res.sessionId ? ` · 스레드 ${res.sessionId}` : ''}`];
+      fs.writeFileSync(file, `${head.join('\n')}\n\n## 프롬프트\n${prompt}\n\n## 응답 (${res.ok ? '성공' : '실패'})\n${out}\n`);
+      return path.basename(file);
+    } catch {
+      return null;
+    }
   }
 
   /** 마지막 항목(과 문서) 뒤: 사용자 수락 대기. 기록된 검증 제한(프로필 없음이면 케이스 확인 없음)과 유형별 증거 집계를 함께 보인다 */
@@ -2507,6 +2856,7 @@ export class Runner {
       this.block(t, `실행 경계 없이 ${STAGE_KO[stage]} 에이전트를 띄우지 않음: ${sandbox.error}`, { kind: 'sandbox', item: item?.id || null });
       return { ok: false, skipped: true, halt: true, error: sandbox.error };
     }
+    this.noteRetryStart(t, item, stage);
     // 실제 남은 예산을 넘지 않게 백만분의 1달러 단위로 내림한다 (올려 맞추지 않는다. 그보다 작은 잔액은 위에서 막음)
     const maxBudgetUsd = Number.isFinite(left) ? Math.floor(left * 1e6) / 1e6 : undefined;
     // 수정안 호출은 초안 전용 세션이라 계획 대화에 남지 않는다: 여기서 피드백을 쓰면 계획에 전달되지 않고 사라지므로 소모하지 않는다.
@@ -2823,6 +3173,7 @@ export class Runner {
       this.block(t, `실행 경계 없이 ${STAGE_KO[stage] || stage} 명령을 띄우지 않음: ${sandbox.error}`, { kind: 'sandbox', item: item.id });
       return { ok: false, halt: true, skipped: true, code: -1, tail: '', durationMs: 0, logFile };
     }
+    this.noteRetryStart(t, item, stage);
     const watch = this.watch(t);
     // M3: 검사한 코드 버전 (명령을 돌리기 직전 격리 공간의 tree)와 그때의 요구·계획 버전
     const ver = this.versions(t);
@@ -3004,6 +3355,7 @@ export class Runner {
 
   /** 위반 기록: 작업 단위 기록(t.violations, 재계획 뒤에도 보임)과 이벤트 */
   recordViolations(t, item, stage, violations) {
+    for (const v of violations) this.trigger(t, 'violations', v.kind);
     if (violations.length) {
       t.violations = [
         ...(t.violations || []),
@@ -3036,6 +3388,9 @@ export class Runner {
     if (item.kind === 'satisfied' && caseMode(t, item) && to === 'implement') to = 'red';
     item.failures += 1;
     item.fails[stage] = (item.fails[stage] || 0) + 1;
+    // M5 제약 기록: 판정 실패 단계와 실패 케이스 분류 (항목이 재계획으로 바뀌어도 작업 단위로 남음)
+    this.trigger(t, 'fails', stage);
+    for (const c of cases || []) if (c.status && c.status !== 'pass') this.trigger(t, 'cases', c.status);
     const ds = diags?.length ? diags : (cases || []).map((c) => c.diag).filter(Boolean);
     const extra = { ...(cases?.length ? { cases } : {}), ...(ds.length ? { diags: ds } : {}) };
     item.lastFailure = { stage, message: message.slice(0, 6000), at: now(), ...extra };
@@ -3053,7 +3408,10 @@ export class Runner {
       summary: `${item.id} ${STAGE_KO[stage]} 실패 (누적 ${item.failures}/${max}) → ${STAGE_KO[to]}${to === 'red' ? (TEST_ITEM.has(item.kind) ? '(테스트 준비)' : '(기존 결과 다시 확인)') : ''}으로 되돌아감`,
       diags: item.lastFailure.diags,
     });
-    if (item.failures >= max) this.toReplan(t, item, `${item.id}가 ${item.failures}회 실패함`);
+    if (item.failures >= max) {
+      delete item.retryArmed;
+      this.toReplan(t, item, `${item.id}가 ${item.failures}회 실패함`);
+    } else item.retryArmed = stage; // 다음 실행 때 재시도로 셈 (stepRunning)
   }
 
   toReplan(t, item, reason) {

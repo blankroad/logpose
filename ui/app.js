@@ -12,6 +12,7 @@ const PHASE = {
   running: ['진행 중', 'run'],
   replanning: ['재계획 중', 'run'],
   docs: ['문서화 중', 'run'],
+  review: ['교차 검토 중', 'run'],
   accept_review: ['수락 대기', 'wait'],
   done: ['완료', 'ok'],
   rejected: ['반려', 'fail'],
@@ -29,7 +30,7 @@ const STAGES = [
 ];
 const KIND_KO = { add: '추가', remove: '삭제', edit: '문장 변경', same: '그대로' };
 const approvedReqs = (t) => t.reqs?.approved?.at(-1)?.items || [];
-const STAGE_KO = { intent: '의도', 'intent-revise': '요구 수정안', plan: '계획', replan: '재계획', implement: '구현', verify: '검증', lint: '린트', 'lint-fix': '린트 수정', reverify: '재검증', docs: '문서', baseline: '시작 기준', red: '실패 재현', prepare: '테스트 준비' };
+const STAGE_KO = { intent: '의도', 'intent-revise': '요구 수정안', plan: '계획', replan: '재계획', implement: '구현', verify: '검증', lint: '린트', 'lint-fix': '린트 수정', reverify: '재검증', docs: '문서', baseline: '시작 기준', red: '실패 재현', prepare: '테스트 준비', review: '교차 검토' };
 const CASE_KO = { missing: '파일 없음', error: '실행 오류', none: '대상 0건', fail: '단언 실패', pass: '통과' };
 const EVIDENCE_KO = { 'fail-to-pass': '실패 재현 → 통과', 'same-before-after': '변경 전후 같은 케이스 통과', 'check-command': '검사 명령', 'existing-result': '기존 검사 결과 연결', 'no-case': '케이스 확인 없음 (검증 제한)' };
 
@@ -46,7 +47,7 @@ function selectTask(id) {
   task = null;
   itemFilter = null;
   reviewKey = '';
-  for (const s of ['#d-head', '#d-alert', '#d-review', '#d-progress', '#d-results', '#d-matrix', '#d-feedback', '#d-followups', '#d-runs', '#d-log', '#d-f8', '#d-handoff', '#d-diff', '#d-violations', '#d-history', '#d-reqs', '#d-events']) $(s).innerHTML = '';
+  for (const s of ['#d-head', '#d-alert', '#d-review', '#d-progress', '#d-results', '#d-matrix', '#d-feedback', '#d-followups', '#d-runs', '#d-log', '#d-f8', '#d-constraints', '#d-handoff', '#d-diff', '#d-violations', '#d-history', '#d-reqs', '#d-events']) $(s).innerHTML = '';
   for (const k of Object.keys(drawn)) delete drawn[k];
   location.hash = id || '';
 }
@@ -141,8 +142,10 @@ showProfile();
 /** 새 작업 폼 → 만들기 요청 본문. 프로필 승인과 빠진 검사의 사유(예외)는 설정이 아니라 승인 기록으로 간다. */
 function newTaskBody(f) {
   const config = {};
-  for (const k of ['profile', 'testAll', 'testDir', 'lint', 'lintFix', 'typecheck', 'maxFailures', 'maxItemUsd', 'maxTaskUsd', 'docTemplate', 'docOutput', 'model', 'effort', 'acceptMode']) config[k] = f.get(k) ?? '';
+  for (const k of ['profile', 'testAll', 'testDir', 'lint', 'lintFix', 'typecheck', 'maxFailures', 'maxItemUsd', 'maxTaskUsd', 'docTemplate', 'docOutput', 'model', 'effort', 'acceptMode', 'review', 'reviewModel', 'reviewTimeoutSec', 'reviewMaxUsd', 'reviewUsdPerMTok']) config[k] = f.get(k) ?? '';
   config.typecheckOn = f.get('typecheckOn') === 'on';
+  // M5: 교차 검토 필수 여부 (기본 꺼짐). 검토 백엔드를 고르지 않으면 필수도 끈다
+  config.reviewRequired = Boolean(config.review) && f.get('reviewRequired') === 'on';
   const body = { repo: f.get('repo'), title: f.get('title'), request: f.get('request'), config };
   if (config.profile === 'node') {
     body.approveProfile = f.get('approveProfile') === 'on';
@@ -399,7 +402,7 @@ function syncApprove() {
 }
 
 function renderReview(t) {
-  const key = `${t.id}|${t.phase}|${JSON.stringify(t.reqs?.draft || null)}|${JSON.stringify(t.pendingPlan || null)}|${t.plan.version}|${t.acceptance?.decision || ''}|${(t.acceptCheck?.exceptions || []).length}`;
+  const key = `${t.id}|${t.phase}|${JSON.stringify(t.reqs?.draft || null)}|${JSON.stringify(t.pendingPlan || null)}|${t.plan.version}|${t.acceptance?.decision || ''}|${(t.acceptCheck?.exceptions || []).length}|${JSON.stringify(t.review?.current || null)}`;
   if (key === reviewKey) return;
   reviewKey = key;
   if (panelOf(t) === 'intent' && t.reqs?.draft) {
@@ -436,14 +439,16 @@ function renderReview(t) {
       .filter((k) => ev[k])
       .map((k) => `${EVIDENCE_KO[k]} ${ev[k]}`)
       .join(' · ');
+    const rv = reviewPanel(t);
     $('#d-review').innerHTML = `<div class="panel attn" data-task="${esc(t.id)}" data-panel="accept" data-rev="">
       <h3>사용자 수락 대기 — 모든 항목이 자동 검사를 통과함</h3>
       ${acceptCheckLine(t)}
       ${tally ? `<p data-evidence="1"><b>판정 근거:</b> ${esc(tally)}</p>` : ''}
       ${t.verifyLimit ? `<div class="warnbox" data-limit="1"><b>검증 제한:</b> ${esc(t.verifyLimit)}</div>` : ''}
+      ${rv.html}
       <p data-import-state="1">검증본 ${cps.length}개 · 가져오기 ${(t.imports || []).length}회. ${importState(t)}</p>
-      <label>수락·반려 메모 <span class="muted">(반려는 사유 필수 — 자동 검사가 놓친 문제면 그 내용을 적습니다. 파일럿 집계에 남음)</span><textarea id="rv-text" rows="2"></textarea></label>
-      <div class="btns"><button class="primary" data-review="accept">수락 — 작업 완료</button> <button data-review="reject">반려</button></div></div>`;
+      <label>수락·반려 메모 <span class="muted">(반려는 사유 필수 — 자동 검사가 놓친 문제면 그 내용을 적습니다. 파일럿 집계에 남음${rv.hold ? '. 미검토 수락·이견 수용도 이 칸의 사유가 필수' : ''})</span><textarea id="rv-text" rows="2"></textarea></label>
+      <div class="btns"><button class="primary" data-review="accept" ${rv.hold ? 'disabled' : ''}>수락 — 작업 완료</button> ${rv.btns} <button data-review="reject">반려</button></div></div>`;
     $('#rv-text').value = stash.get(t);
   } else if (t.phase === 'done' && t.acceptance?.decision === 'auto') {
     // 예외만 확인: 예외 없는 작업은 자동 완료되고 사용자 미확인으로 남는다. 나중에 확인해 수락·반려를 기록할 수 있다
@@ -689,7 +694,17 @@ function feedbackState(f) {
 const OUTCOME_KO = { pending: '대기', active: '진행', fail: '실패', pass: '통과', limited: '검증 제한', refactor: '예외 · 변경 전후', config: '예외 · 설정', satisfied: '예외 · 이미 충족' };
 /** 항목 결과 (서버가 계산해 보냄 — 예전 응답이면 빈 값) */
 const outcomeOf = (t, i) => i.outcome || { key: '', ko: '' };
-const EXCEPTION_KO = { 'req-change': '요구 변경', limit: '검증 제한', followup: '후속 제안 미결정', dissent: '에이전트 이견', 'doc-mismatch': '요구·구현 불일치' };
+const EXCEPTION_KO = {
+  'req-change': '요구 변경',
+  limit: '검증 제한',
+  followup: '후속 제안 미결정',
+  dissent: '에이전트 이견',
+  'doc-mismatch': '요구·구현 불일치',
+  'review-dissent': '교차 검토 이견',
+  'review-blocked': '필수 검토 막힘',
+  'review-expired': '검토 판정 만료',
+  unreviewed: '미검토',
+};
 const FOLLOWUP_KO = { proposed: '미결정', adopted: '채택 (요구 변경 대기)', drafted: '요구 초안에 들어감', approved: '요구 승인됨 (계획 승인 대기)', active: '활성 (계획에 연결)', dismissed: '접음', dropped: '요구 승인 때 빠짐' };
 const short = (h) => (h ? String(h).slice(0, 8) : '');
 const when = (iso) => (iso ? new Date(iso).toLocaleString('ko-KR') : '');
@@ -704,6 +719,100 @@ function acceptCheckLine(t) {
   return `<div class="warnbox" data-exceptions="${ex.length}"><b>수락 방식: ${mode} — 예외 ${ex.length}건이라 사용자 판단까지 보류</b><ul class="plain">${ex
     .map((e) => `<li><b>${esc(EXCEPTION_KO[e.kind] || e.kind)}</b> — ${esc(e.text)}</li>`)
     .join('')}</ul></div>`;
+}
+
+// ───────── M5: 교차 검토 판정 · 제약 기록 ─────────
+const VERDICT_KO = { pass: '통과', valid: '유효한 이견', invalid: '근거 무효', unavailable: '검토 불가' };
+
+/**
+ * 수락 화면의 교차 검토 판정. hold: 수락을 막는 사유(유효한 이견 미수용·필수 검토 막힘·판정 만료) — 서버도 같은 규칙으로 거부한다.
+ * 버튼: 다시 검토(검토를 쓰는 작업), 미검토로 수락(필수 검토 막힘), 이견 수용(유효한 이견) — 둘 다 메모 칸의 사유가 필수.
+ */
+function reviewPanel(t) {
+  const s = t.review;
+  if (!s?.enabled && !s?.current) return { html: '', btns: '', hold: '' };
+  const c = s.current;
+  const who = `${esc(s.backend || c?.backend || '')}:${esc(s.model || c?.model || '')}${s.required ? ' (필수)' : ' (선택)'}`;
+  if (!c) return { html: `<div class="warnbox" data-review-state="none"><b>교차 검토 ${who}:</b> 판정 없음</div>`, btns: '<button data-review="review-retry">다시 검토</button>', hold: '판정 없음' };
+  // 수정 1차(차단 1): 같은 변경본의 미해결 유효한 이견은 뒤 판정과 무관하게 보류하고, 다시 검토로 우회하지 못한다
+  const od = s.openDissent || null;
+  let hold = '';
+  if (od) hold = `유효한 이견(판정 ${od.n}, 같은 변경본) — 수정(요구 변경)하거나 사유를 적어 수용. 다시 검토로는 풀리지 않음`;
+  else if (c.expired) hold = `판정 만료 — ${c.expiredWhy || '검토 뒤 변경본이 바뀜'}`;
+  else if (c.blocked && !c.unreviewed) hold = '필수 검토 막힘 — 다시 검토 또는 사유를 적어 미검토로 수락';
+  const maxUsd = Number(s.maxUsd ?? t.config?.reviewMaxUsd) || 0;
+  const cost = maxUsd
+    ? `<div class="muted small" data-review-cost="1">검토 비용 ${usd(s.costUsd || 0)} / 상한 ${usd(maxUsd)} — 비용은 codex가 응답 뒤에 알려 주는 토큰 수로 환산 — 호출 중 청구액을 미리 막지 못함. 상한을 넘은 응답은 통과로 쓰지 않고, 넘은 뒤에는 부르지 않음</div>`
+    : '';
+  const attempts = (c.attempts || []).map((a, i) => `<li>시도 ${i + 1}: <b>${esc(VERDICT_KO[a.kind] || a.kind)}</b> — ${esc(a.reason)}${a.log ? ` <span class="muted">(로그 ${esc(a.log)} — 아래 시도 기록에서 열기)</span>` : ''}</li>`).join('');
+  const ds = (c.dissents || [])
+    // 수정 2차(차단 4): 유효 인용의 근거 위치 — 지금 변경본(바뀐 파일) / 바뀌지 않은 파일 / 삭제된 근거(이 작업이 지운 파일의 지우기 전 내용)
+    .map((d) => {
+      const origin = d.deleted ? 'deleted' : d.changed === false ? 'unchanged' : 'current';
+      const where = { deleted: ' <span class="warn">삭제된 근거 — 지우기 전 내용 (지금 변경본에는 없음)</span>', unchanged: ' <span class="muted">바뀌지 않은 파일 — 변경본에 그대로 있음</span>', current: '' }[origin];
+      return { d, origin, where };
+    })
+    .map(({ d, origin, where }) => `<li data-dissent="${d.valid ? 'valid' : 'invalid'}" data-origin="${origin}">${code(`${d.file}:${d.line}`)} ${d.valid ? `<span class="fail">유효</span>${where}` : `<span class="muted">근거 무효 — ${esc(d.why)}</span>`} — ${esc(d.issue)}${d.req ? ` <span class="muted">(${esc(d.req)})</span>` : ''}<div class="muted">인용: ${code(d.quote)}</div></li>`)
+    .join('');
+  const notes = [
+    c.unreviewed ? `<p data-unreviewed="${esc(c.unreviewed.by)}"><b>미검토:</b> ${c.unreviewed.by === 'user' ? `사용자가 사유를 적어 수락 — ${esc(c.unreviewed.text)}` : esc(c.unreviewed.text)}</p>` : '',
+    c.dissentAccepted ? `<p><b>이견 수용 사유:</b> ${esc(c.dissentAccepted.text)}</p>` : '',
+  ].join('');
+  const box = c.kind === 'pass' && !c.expired ? 'okbox' : 'warnbox';
+  const html = `<div class="${box}" data-review-state="${esc(c.expired ? 'expired' : c.kind)}">
+    <b>교차 검토 ${who} — ${esc(VERDICT_KO[c.kind] || c.kind)}</b> <span class="muted">(판정 ${esc(c.n)} · 검증본 ${esc(c.checkpoint)} · tree ${code(short(c.tree))})</span>
+    ${hold ? `<div class="fail" data-review-hold="1"><b>완료 보류:</b> ${esc(hold)}</div>` : ''}
+    <div>${esc(c.reason || '')}${c.summary && c.summary !== c.reason ? ` <span class="muted">— ${esc(c.summary)}</span>` : ''}</div>
+    ${ds ? `<ul class="plain small">${ds}</ul>` : ''}${notes}
+    <details><summary>시도 ${esc((c.attempts || []).length)}회 (근거 무효·검토 불가는 자동 재시도 최대 1회)</summary><ul class="plain small">${attempts}</ul></details>${cost}</div>`;
+  const btns = [];
+  if (s.enabled && !od) btns.push('<button data-review="review-retry">다시 검토</button>');
+  if (!od && !c.expired && c.blocked && !c.unreviewed) btns.push('<button data-review="review-waive">미검토로 수락 (사유 필수)</button>');
+  if (od) btns.push('<button data-review="review-accept">이견 수용 — 사유와 함께 수락</button>');
+  return { html, btns: btns.join(' '), hold };
+}
+
+const VIOL_KO = { 'out-of-scope': '범위 밖', protected: '보호 파일', 'test-tamper': '허용 안 된 테스트', suppression: '우회 표시', 'test-locked': '잠긴 테스트' };
+const FAIL_KO = { ...STAGE_KO };
+const countText = (m, ko) =>
+  Object.entries(m || {})
+    .filter(([, n]) => n)
+    .map(([k, n]) => `${ko[k] || k} ${n}`)
+    .join(' · ') || '—';
+
+/** 제약 기록: 이 작업의 검사별 발동·검토 판정·재시도·비용·고정 회귀 사례, 저장소의 설정별 같은 표 (모델 교체·제약 완화 전후 비교) */
+function renderConstraints(t) {
+  const x = t.constraints;
+  const rep = t.constraintReport;
+  const un = t.review?.unreviewed || [];
+  once('#d-constraints', `${t.id}|${JSON.stringify(x || null)}|${JSON.stringify(rep || null)}|${JSON.stringify(un)}`, () => {
+    if (!x) return '<p class="muted">없음</p>';
+    // 미검토 이력 (완료 뒤에도 남음): 사용자가 사유를 적어 수락했거나, 필수가 아니라 미검토로 진행한 판정
+    const unLog = un.length
+      ? `<div class="warnbox" data-unreviewed-log="1"><b>미검토 이력 ${esc(un.length)}건</b><ul class="plain small">${un
+          .map((u) => `<li>판정 ${esc(u.n)} · 검증본 ${esc(u.checkpoint)} · ${esc(VERDICT_KO[u.kind] || u.kind)} (${esc(u.reason)}) — ${u.by === 'user' ? `사용자가 사유를 적어 미검토로 수락: ${esc(u.text)}` : esc(u.text)} <span class="muted">${esc(when(u.at))}</span></li>`)
+          .join('')}</ul></div>`
+      : '';
+    const mine = `<table data-constraints="task"><tr><th>이 작업</th><th>변경 검사 위반</th><th>판정 실패</th><th>실패 케이스</th><th>교차 검토</th><th>재시도</th><th>누락</th><th>비용</th></tr>
+      <tr><td></td><td>${esc(countText(x.violations, VIOL_KO))}</td><td>${esc(countText(x.fails, FAIL_KO))}</td><td>${esc(countText(x.cases, CASE_KO))}</td><td>${esc(countText(x.review, { ...VERDICT_KO, expired: '만료', unreviewed: '미검토', dissentAccepted: '이견 수용' }))}</td><td>${x.retries.known === false ? `<span class="muted">재시도 확인 불가 (M5 수정 1차 전 기록)</span> · 검토 ${esc(x.retries.review)}` : `${esc(x.retries.total)} <span class="muted">(항목 ${esc(x.retries.items)} · 검토 ${esc(x.retries.review)} · 문서 ${esc(x.retries.docs)})</span>`}</td><td>${esc(x.missed.length)}</td><td>${usd(x.costUsd)} <span class="muted">(검토 ${usd(x.reviewCostUsd)})</span></td></tr></table>`;
+    const rows = (rep?.rows || [])
+      .map(
+        (r) =>
+          `<tr data-setup="${esc(r.setup.constraints)}"><td>${esc(r.setup.label)}<div class="muted">${esc(when(r.from))}${r.to && r.to !== r.from ? ` ~ ${esc(when(r.to))}` : ''}</div></td><td>${esc(r.tasks)}</td><td>${esc(r.accepted)}</td><td>${esc(r.missed)}</td><td>${esc(r.open)}</td><td>${esc(countText(r.violations, VIOL_KO))}</td><td>${esc(countText(r.fails, FAIL_KO))}</td><td>${esc(countText(r.review, VERDICT_KO))}</td><td>${esc(r.retries)}${r.retriesUnknown ? ` <span class="muted">(재시도 모르는 예전 작업 ${esc(r.retriesUnknown)}건 — 검토 재시도만)</span>` : ''}</td><td>${usd(r.costUsd)}</td><td>${esc(r.regressions)}</td></tr>`,
+      )
+      .join('');
+    const repo = rep?.rows?.length
+      ? `<table data-constraints="repo"><tr><th>설정 (구현 모델 · 교차 검토 · 제약 세트)</th><th>작업</th><th>수락</th><th>누락 (반려)</th><th>대기</th><th>변경 검사 위반</th><th>판정 실패</th><th>교차 검토</th><th>재시도</th><th>비용</th><th>고정 회귀 사례</th></tr>${rows}</table>`
+      : '';
+    const regs = rep?.regressions?.length
+      ? `<p><b>저장소 고정 회귀 사례</b> <span class="muted">(이 저장소 모든 작업 — 실패 재현 → 통과로 끝난 케이스, 모델을 바꾸거나 제약을 줄이기 전에 다시 돌린다)</span></p><ul class="plain small">${rep.regressions.map((g) => `<li data-regression="${esc(g.case)}">${code(g.case)} <span class="muted">${esc(g.task)} · ${esc(g.item)} · ${esc((g.reqs || []).join(', '))}</span></li>`).join('')}</ul>`
+      : '<p class="muted">저장소 고정 회귀 사례: 없음</p>';
+    // 수정 1차(차단 4): 이 작업의 고정 회귀 사례는 작업 표 바로 아래에 따로 (저장소 목록과 구별)
+    const own = x.regressions || [];
+    const mineRegs = `<div data-task-regressions="1"><b>이 작업의 고정 회귀 사례 ${esc(own.length)}건</b>${own.length ? `<ul class="plain small">${own.map((g) => `<li data-task-regression="${esc(g.case)}">${code(g.case)} <span class="muted">${esc(g.item)} · ${esc((g.reqs || []).join(', '))}</span></li>`).join('')}</ul>` : ' <span class="muted">없음</span>'}</div>`;
+    const missed = rep?.missed?.length ? `<p><b>누락</b> <span class="muted">(사용자 반려로 드러난 문제)</span></p><ul class="plain small">${rep.missed.map((m) => `<li>${esc(when(m.at))} · ${esc(m.title || m.task)} — ${esc(m.reason)}</li>`).join('')}</ul>` : '';
+    return `${unLog}${mine}${mineRegs}<p class="muted">저장소 ${esc(t.repo)} — 설정별 같은 표. 앱은 제약을 자동으로 줄이지 않습니다.</p>${repo}${regs}${missed}`;
+  });
 }
 
 /** 요구별 진척: 승인 요구(현재 버전)마다 상태·연결 항목·마지막 통과 검증본·케이스 증거 */
@@ -790,7 +899,7 @@ function renderRuns(t) {
         const logs = r.logs.length
           ? `<div class="tscroll"><table><tr><th>시각</th><th>종류</th><th>항목 · 단계</th><th>요구 · 계획</th><th>결과</th><th>검사한 코드</th><th>로그</th></tr>${r.logs
               .map(
-                (l) => `<tr><td class="nw">${esc(new Date(l.at).toLocaleTimeString('ko-KR', { hour12: false }))}</td><td>${l.kind === 'agent' ? '에이전트' : l.kind === 'baseline' ? '시작 기준' : '관문'}</td><td>${esc([l.item, STAGE_KO[l.stage] || l.stage].filter(Boolean).join(' · '))}${l.cmd ? `<div class="cmd" title="${esc(l.cmd)}">${code(l.cmd)}</div>` : ''}</td>${verCell(l)}<td>${esc(l.status)}${l.code !== undefined && l.kind !== 'agent' ? ` (exit ${esc(l.code)})` : ''}</td><td>${l.tree ? `tree ${code(short(l.tree))}` : ''}</td><td>${l.log ? `<button data-log="${esc(l.log)}">열기</button>` : ''}</td></tr>`,
+                (l) => `<tr><td class="nw">${esc(new Date(l.at).toLocaleTimeString('ko-KR', { hour12: false }))}</td><td>${l.kind === 'agent' ? '에이전트' : l.kind === 'baseline' ? '시작 기준' : l.kind === 'review' ? '교차 검토' : '관문'}</td><td>${esc([l.item, STAGE_KO[l.stage] || l.stage].filter(Boolean).join(' · '))}${l.cmd ? `<div class="cmd" title="${esc(l.cmd)}">${code(l.cmd)}</div>` : ''}</td>${verCell(l)}<td>${esc(l.status)}${l.code !== undefined && l.kind !== 'agent' ? ` (exit ${esc(l.code)})` : ''}</td><td>${l.tree ? `tree ${code(short(l.tree))}` : ''}</td><td>${l.log ? `<button data-log="${esc(l.log)}">열기</button>` : ''}</td></tr>`,
               )
               .join('')}</table></div>`
           : '<p class="muted">로그 없음</p>';
@@ -850,6 +959,7 @@ const VIOLATION_KO = {
   protected: '보호 파일 → 되돌림',
   'test-tamper': '허용 안 된 테스트 → 되돌림',
   suppression: '우회 표시 → 직접 지워야 함',
+  'test-locked': '잠긴 테스트 → 재현 때 내용으로 되돌림',
 };
 
 /** 변경 검사 위반 기록 (작업 단위). 재계획 승인 뒤에도 남는다. */
@@ -941,6 +1051,7 @@ function render() {
   renderFollowups(task);
   renderRuns(task);
   renderF8(task);
+  renderConstraints(task);
   renderHandoff(task);
   renderViolations(task);
   renderHistory(task);

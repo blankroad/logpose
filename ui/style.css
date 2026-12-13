@@ -65,6 +65,8 @@ ul.plain.diag li { border-bottom: 0; padding: 1px 0; }
 
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-top: 16px; }
 .warnbox { border: 2px solid var(--warn); background: #fdf6e8; border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+span.warn { color: var(--warn); font-weight: 600; }
+.okbox { border: 1px solid var(--ok); background: #eef8f0; border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
 .panel.attn { border-color: var(--warn); box-shadow: 0 0 0 3px #fdf1dc; }
 .panel.bad { border-color: var(--fail); }
 .panel h3 { margin: 0 0 8px; font-size: 15px; }
