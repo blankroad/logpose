@@ -1,10 +1,10 @@
 # M1a — 기본 검증과 변경 검사 (+ 외부 조사 보강 4건)
 
-작업 / 상태 / 담당 역할·모델 / 실행 세션: M1a / 대기(M0 통합 후 시작) / 구현 opus · 검토 astra
+작업 / 상태 / 담당 역할·모델 / 실행 세션: M1a / WORKING / 오케스트레이터 sol · 구현 opus · 검증 opus-review + sol-review (Herdr 워크스페이스 `m1a`)
 목적: 형식적인 항목(린트만 반복, 저장소에 남지 않는 일회성 단언)을 거르고, 종료 코드만으로 통과시키지 않으며, 우회 경로를 넓게 막는다.
 비범위: 같은 테스트 케이스의 실패→통과 판정과 일반 러너 프로필(M1b), 격리·실제 중단(M2).
-소유 대상 / 작업 위치: `src/*.js`, `ui/*`, `test/*`, `README.md`, `docs/design-harness-codebase.html` / worktree `<repo>/.worktrees/impl` (브랜치 `impl`)
-기준 버전: M0 통합 커밋 (메인이 시작 지시 때 SHA를 알려 줌)
+소유 대상 / 작업 위치: `src/*.js`, `ui/*`, `test/*`, `README.md`, `docs/design-harness-codebase.html` / 저장소 작업 트리 `<repo>`에서 직접 수정 (worktree 없음, 브랜치 `main`)
+기준 버전: `8670e27` (M0 통합 `af3a69e` + logpose 이름 반영 + 기록)
 근거 문서(읽기만): `team-plan/PLAN-final.md`의 F2·F6·M1a(보강 1~4 포함), `team-plan/RESEARCH.md` A1·A2·A5·A10, `team-plan/BRIEF.md:69-73`.
 
 ## 완료 조건
@@ -40,7 +40,9 @@
 규모가 커서 완료 조건 11~14(출구·비용 상한)를 이번에 못 끝내면 반환에 그 사실을 적고 나머지를 먼저 READY_FOR_REVIEW로 올린다(PLAN-final의 이월 규칙).
 
 ## 금지
-M0.md와 같다(git 변경 명령 금지, worktree·이 파일 밖 수정 금지, 하위 에이전트 금지, 의존성 추가 금지).
+- git commit/push/reset/checkout/stash 금지(메인이 통합 커밋). `git status`, `git diff`, `git log`는 된다.
+- 소유 대상 밖 파일 수정 금지. 반환·검토·중재 기록은 `team-plan/impl/` 아래 지정 파일에만 쓴다.
+- 구현·검증 워커는 하위 에이전트를 만들지 않는다. 의존성 추가 금지.
 
 ## 반환 (구현 담당이 작성)
 - 상태:
@@ -50,6 +52,7 @@ M0.md와 같다(git 변경 명령 금지, worktree·이 파일 밖 수정 금지
 - 테스트: 명령, 결과(개수):
 - 이월·남은 제한:
 
-## 검토 (astra 작성)
+## 검증·중재
+검증 결과는 `M1a-review-opus.md`, `M1a-review-sol.md`에 회차별로, 중재안과 오케스트레이터 반환은 `M1a-orch.md`에 쓴다.
 
 ## 메인 통합
