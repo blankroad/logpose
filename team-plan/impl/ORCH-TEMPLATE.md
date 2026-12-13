@@ -12,6 +12,7 @@
 - 검증 1 `@m@-review-opus` (구현과 별도 Opus): 같은 인수.
 - 검증 2 `@m@-review-sol` (너와 별도 Sol): `herdr agent start @m@-review-sol --kind codex --pane <ID> --timeout 60000 -- -m gpt-6.2-sol -s workspace-write -a never`
 - Codex 업데이트 안내가 뜨면 `herdr pane send-keys <ID> esc`로 건너뛴다. bypassPermissions 첫 사용 확인·폴더 신뢰 확인 같은 승인 화면이 뜨면 BLOCKED로 기록하고 메인을 기다린다.
+- 실행 중 Claude Code가 명령 하나에 승인 화면(예: '명령 해석 불확실' 안전 확인)을 띄우면 `herdr pane read <ID>`로 명령을 읽는다. 소유 대상 안 파일 편집·검사 명령이면 `herdr pane send-keys <ID> enter`로 승인하고(커서가 1. Yes), git 상태 변경·`rm -rf`·소유 범위 밖 쓰기면 `esc`로 거절해 기록한다. 이 때문에 멈추지 않도록 워커에게 파일 편집은 셸 heredoc 대신 Edit/Write 도구를 쓰라고 지시한다.
 - 지시는 `herdr agent prompt <이름> "..."`로 짧게, 대기는 `herdr agent wait <이름> --until idle --until blocked --until done --timeout 3600000`.
 
 ## 흐름
