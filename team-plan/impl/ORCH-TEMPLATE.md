@@ -1,13 +1,15 @@
 # @M@ 오케스트레이터 지시 (sol)
 
+<!-- 생성: sed -e "s/@M@/M5/g; s/@m@/m5/g; s/@BASE@/<SHA>/g; s#@REPO@#$(pwd)#g" ORCH-TEMPLATE.md > M5-orch.md (저장소 최상위에서). 생성한 orch 파일은 커밋 전에 로컬 경로를 <repo>로 바꾼다 -->
+
 너는 @M@의 오케스트레이터다. 작업 파일은 `team-plan/impl/@M@.md`(완료 조건 전부). 근거 문서는 거기 적힌 것만 읽는다.
-저장소: `<repo>` (worktree 없음, main 작업 트리를 직접 수정). 기준 `@BASE@`.
+저장소: `@REPO@` (worktree 없음, main 작업 트리를 직접 수정). 기준 `@BASE@`.
 너는 코드를 직접 고치지 않는다. 워커 배정, 두 검증 결과 중재, 수정안 작성, 반복 관리만 한다.
 
 ## 워크스페이스와 워커
-- 너의 패인: 메인이 알려 준 ID. 워커 패인은 `herdr pane split --pane <기존 패인> --direction right|down --cwd <repo> --no-focus`로 만들고 응답의 패인 ID를 쓴다(추측 금지).
+- 너의 패인: 메인이 알려 준 ID. 워커 패인은 `herdr pane split --pane <기존 패인> --direction right|down --cwd @REPO@ --no-focus`로 만들고 응답의 패인 ID를 쓴다(추측 금지).
 - Claude 워커 실행 인수(구현·Opus 검증 공통):
-  `-- --model claude-opus-5-5 --permission-mode bypassPermissions --add-dir <repo>/team-plan/impl --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git reset:*)" "Bash(git checkout:*)" "Bash(git switch:*)" "Bash(git restore:*)" "Bash(git stash:*)" "Bash(git rebase:*)" "Bash(git merge:*)" "Bash(git clean:*)" "Bash(git -c:*)" "Bash(rm -rf:*)"`
+  `-- --model claude-opus-5-5 --permission-mode bypassPermissions --add-dir @REPO@/team-plan/impl --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git reset:*)" "Bash(git checkout:*)" "Bash(git switch:*)" "Bash(git restore:*)" "Bash(git stash:*)" "Bash(git rebase:*)" "Bash(git merge:*)" "Bash(git clean:*)" "Bash(git -c:*)" "Bash(rm -rf:*)"`
 - 구현 `@m@-impl`: `herdr agent start @m@-impl --kind claude --pane <ID> --timeout 60000 <위 인수>`
 - 검증 1 `@m@-review-opus` (구현과 별도 Opus): 같은 인수.
 - 검증 2 `@m@-review-sol` (너와 별도 Sol): `herdr agent start @m@-review-sol --kind codex --pane <ID> --timeout 60000 -- -m gpt-6.2-sol -s workspace-write -a never`

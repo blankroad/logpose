@@ -78,3 +78,7 @@ MEDIATION_DONE
 - M4 시작: 워크스페이스 w7 `m4`, m4-orch(sol, w7:p1). 기준 `7f08599`.
 - 2026-12-14 M4 오케스트레이터가 구현 워커의 Claude Code 명령 승인 화면(python heredoc '해석 불확실')에서 BLOCKED 반환. 메인이 명령 확인 후 승인, 오케스트레이터 재개. ORCH-TEMPLATE에 명령 승인 화면 처리 규칙 추가(소유 범위 안 편집·검사는 승인, 거부 목록·범위 밖은 거절, 편집은 Edit/Write 도구).
 - 2026-12-14 M4 READY(수정 2회·검증 3차). 메인 통합: 284/284 ×2, 실제 Claude 스모크(SADS·SUDS 두 파일 산출·검사 통과·가져오기). w7 닫음.
+- M5 시작: 워크스페이스 w8 `m5`, m5-orch(sol, w8:p1). 기준 `8100da9`.
+- 2026-12-14 사용자 지시로 GitHub 비공개 저장소 blankroad/logpose 생성, main(`8100da9`까지) 푸시. origin 설정. 진행 중인 M5 미커밋 변경은 푸시하지 않음.
+- 2026-12-14 사용자 지시로 blankroad/logpose 공개 전환.
+- 2026-12-14 M5 READY(수정 2회·검증 3차). 메인 통합: 321/321 ×2, bin/todo.js에 검토 백엔드 연결(메인 수정), 실제 Codex astra 교차 검토 스모크 통과. w8 닫음. M0~M5 전부 완료.
