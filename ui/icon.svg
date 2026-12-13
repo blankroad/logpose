@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#1c1b19"/>
+  <!-- next waypoint -->
+  <circle cx="384" cy="128" r="48" fill="#2f5bd3"/>
+  <!-- needle: long tip toward the waypoint, short tail -->
+  <path d="M324 188 L258 346 L124 388 L166 254 Z" fill="#fafaf9"/>
+  <!-- pivot -->
+  <circle cx="212" cy="300" r="24" fill="#1c1b19"/>
+</svg>
