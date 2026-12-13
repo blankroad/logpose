@@ -81,6 +81,10 @@ td code, .events code { font-size: 12px; background: var(--bg); padding: 1px 4px
 .c.pend { color: var(--line); }
 .c sup { color: var(--fail); font-size: 11px; margin-left: 2px; }
 .uncovered { color: var(--fail); font-weight: 600; }
+tr.off td { color: var(--muted); text-decoration: line-through; }
+tr.off td:first-child { text-decoration: none; }
+td.nw { white-space: nowrap; }
+td input[type=checkbox] { width: auto; margin: 0; }
 
 .events { list-style: none; padding: 0; margin: 0; }
 .events li { padding: 6px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 64px 18px 1fr; gap: 6px; }

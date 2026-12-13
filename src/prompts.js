@@ -1,5 +1,7 @@
 // 에이전트에게 주는 지시는 전부 이 파일에 둔다.
 // 모델이 좋아지면 가장 먼저 얇아져야 할 부분이라, 강제는 여기 두지 않고 runner/checks에 둔다.
+// 요구사항은 언제나 사용자가 승인한 최신 버전(approvedReqs)만 넣는다.
+import { approvedReqs } from './reqs.js';
 
 export const SYSTEM = `너는 개발 하네스가 단계별로 호출하는 작업자다.
 - 지금 주어진 단계의 일만 한다. 다음 단계로 넘어갈지는 하네스가 테스트·린트를 직접 실행해서 판정한다.
@@ -35,8 +37,33 @@ export const IMPLEMENT_SCHEMA = obj({
   replanReason: str,
 });
 export const SUMMARY_SCHEMA = obj({ summary: str });
+export const REVISE_SCHEMA = obj({ reqs: { type: 'array', items: obj({ id: str, text: str }) }, notes: str });
 
-const reqList = (t) => t.intent.reqs.map((r) => `- ${r.id}: ${r.text}`).join('\n');
+const reqList = (t) => approvedReqs(t).map((r) => `- ${r.id}: ${r.text}`).join('\n');
+/** 항목의 reqs 중 승인본에 있는 ID만 (삭제된 ID가 프롬프트에 남지 않게) */
+const liveReqs = (t, ids) => {
+  const ok = new Set(approvedReqs(t).map((r) => r.id));
+  return ids.filter((id) => ok.has(id));
+};
+/**
+ * 제목·검증 명령을 에이전트에 보여 주면 안 되는 항목인가: 승인본에 없는 요구에 연결됐거나(삭제),
+ * 요구 버전이 바뀔 때 바뀌거나 삭제된 요구에 연결돼 있어 reqStale 표시가 붙은 항목 (이전 문구에 맞춰 쓴 내용).
+ */
+const staleItem = (t, i) => Boolean(i.reqStale) || liveReqs(t, i.reqs).length !== i.reqs.length;
+/** 계획 항목 한 줄. 위 항목은 ID와 지금 승인본에 있는 요구 ID만 보여 준다. */
+function itemLine(t, i, status) {
+  const head = `- ${i.id}${status ? ` (${status})` : ''}`;
+  const reqs = `reqs=${liveReqs(t, i.reqs).join(',')}`;
+  if (staleItem(t, i)) return `${head}: (바뀌거나 삭제된 요구에 연결됐던 항목 — 내용 생략, 지금 요구사항 기준으로 다시 설계) | ${reqs}`;
+  return `${head}: ${i.title} | ${reqs} | verify=\`${i.verify}\``;
+}
+/** 재진술은 그때 에이전트가 낸 요구가 모두 그대로 승인됐을 때만 쓴다 (빠지거나 바뀐 요구가 문장에 남아 있을 수 있음). */
+function restatementFor(t) {
+  const basis = t.intent?.basis;
+  const ok = new Set(approvedReqs(t).map((r) => `${r.id}\u0000${r.text}`));
+  if (basis && basis.every((r) => ok.has(`${r.id}\u0000${r.text}`))) return t.intent.restatement;
+  return '(사용자가 요구사항을 고쳐서 처음 설명은 생략한다. 아래 승인된 요구사항이 전부다.)';
+}
 
 const gateInfo = (c) =>
   [
@@ -60,11 +87,29 @@ ${t.request}
 4. questions: 사용자가 답해야 진행할 수 있는 질문. 없으면 빈 배열.`;
 }
 
+export function reviseReqs(t, base, request) {
+  return `## 사용자 요청 (원문)
+${t.request}
+
+## 지금 요구사항 초안
+${base.map((r) => `- ${r.id}: ${r.text}`).join('\n') || '- 없음'}
+
+## 사용자의 수정 요청
+${request}
+
+## 할 일: 요구사항 수정안
+코드는 고치지 않는다. 수정 요청을 반영한 요구사항 전체 목록을 반환한다.
+- reqs: 남길 요구는 같은 id를 쓴다. 수정 요청과 관계없는 요구는 문구를 한 글자도 바꾸지 않는다.
+- 빼야 할 요구는 목록에서 뺀다. 새 요구에는 지금 없는 새 id를 붙인다.
+- 사용자가 변경마다 채택 여부를 직접 고른다. 요청하지 않은 변경을 끼워 넣지 않는다.
+- notes: 무엇을 왜 바꿨는지 사용자에게 설명한다.`;
+}
+
 export function plan(t) {
   return `## 확정된 의도
-${t.intent.restatement}
+${restatementFor(t)}
 
-## 요구사항
+## 요구사항 (사용자가 승인한 최종본. 위 설명과 다르면 이 목록을 따른다)
 ${reqList(t)}
 
 ## 하네스 관문
@@ -85,9 +130,13 @@ ${gateInfo(t.config) || '- (전체 테스트·린트 명령 없음: 재검증은
 export function replan(t, frozen) {
   const r = t.replan || {};
   const history = (r.history || []).map((h) => `- [${h.stage}] ${h.message}`).join('\n');
-  const current = t.items
-    .map((i) => `- ${i.id} (${i.stage === 'done' ? '완료' : '미완료'}): ${i.title} | reqs=${i.reqs.join(',')} | verify=\`${i.verify}\``)
-    .join('\n');
+  const current = t.items.map((i) => itemLine(t, i, i.stage === 'done' ? '완료' : '미완료')).join('\n');
+  const held = r.held?.length
+    ? `
+## 보류한 계획안 (승인 전에 사용자가 요구를 바꿔서 보류함. 참고만 하고 지금 요구사항에 맞게 다시 낸다)
+${r.held.map((i) => itemLine(t, i)).join('\n')}
+`
+    : '';
   return `## 재계획이 필요하다
 사유: ${r.reason || '(없음)'}
 
@@ -95,12 +144,12 @@ export function replan(t, frozen) {
 ${reqList(t)}
 
 ## 현재 계획
-${current}
-
+${current || '- 없음 (아직 승인된 계획이 없다)'}
+${held}
 ## 완료된 항목 (바꿀 수 없음, 반환하지 않는다)
-${frozen.map((i) => `- ${i.id}: ${i.title}`).join('\n') || '- 없음'}
+${frozen.map((i) => itemLine(t, i)).join('\n') || '- 없음'}
 
-## ${r.item || ''} 실패 이력
+## ${r.item ? `${r.item} ` : ''}실패 이력
 ${history || '- 없음'}
 
 ## 할 일
@@ -113,7 +162,7 @@ ${history || '- 없음'}
 }
 
 export function implement(t, item) {
-  const reqs = t.intent.reqs.filter((r) => item.reqs.includes(r.id));
+  const reqs = approvedReqs(t).filter((r) => item.reqs.includes(r.id));
   const fail = item.lastFailure
     ? `
 ## 직전 시도가 실패했다 (누적 ${item.failures}회)
@@ -137,7 +186,10 @@ summary에는 무엇을 바꿨는지, changedFiles에는 바꾼 파일을 쓴다
 }
 
 export function lintFix(t, item, cmd, output) {
+  const reqs = approvedReqs(t).filter((r) => item.reqs.includes(r.id));
   return `## ${item.id} 린트 실패
+이 항목이 충족하는 요구사항 (고치면서 이 동작을 깨지 않는다):
+${reqs.map((r) => `- ${r.id}: ${r.text}`).join('\n') || '- 없음'}
 명령: \`${cmd}\`
 출력:
 \`\`\`
@@ -150,7 +202,9 @@ summary에 무엇을 고쳤는지 쓴다.`;
 }
 
 export function docs(t, template, lastFailure) {
-  const items = t.items.map((i) => `- ${i.id}: ${i.title} (${i.reqs.join(', ')})`).join('\n');
+  const items = t.items
+    .map((i) => (staleItem(t, i) ? itemLine(t, i) : `- ${i.id}: ${i.title} (${liveReqs(t, i.reqs).join(', ')})`))
+    .join('\n');
   return `## 문서화
 아래 템플릿 형식으로 \`${t.config.docOutput}\` 파일을 쓴다. 이미 있으면 갱신한다.
 - 템플릿의 제목(#으로 시작하는 줄)은 모두 그대로 남긴다. 하네스가 제목을 검사한다.
@@ -176,16 +230,24 @@ export function fixErrors(errors) {
 ${errors.map((e) => `- ${e}`).join('\n')}`;
 }
 
-export function feedbackBlock(texts) {
+/**
+ * reqsLocked: 요구가 승인된 뒤의 호출. 피드백은 승인된 요구 안에서 반영하고 요구 목록은 바꾸지 않는다
+ * (의도 확인 호출만 피드백으로 요구를 다시 정리한다).
+ */
+export function feedbackBlock(texts, { reqsLocked = true } = {}) {
+  const rule = reqsLocked
+    ? '\n요구 목록은 바꾸지 않는다. 피드백은 위 승인된 요구사항 안에서 반영한다. 피드백이 요구를 빼거나 더하거나 바꾸라고 하면 따르지 말고 notes(또는 summary)에 "요구 변경은 화면에서 사용자가 해야 함"이라고 적는다. 요구 변경은 화면에서 사용자가 한다.'
+    : '';
   return `
 
-## 사용자 피드백 (반드시 반영한다)
+## 사용자 피드백 (반드시 반영한다)${rule}
 ${texts.map((x) => `- ${x}`).join('\n')}`;
 }
 
 export function summarize(stage, out) {
   if (!out || typeof out !== 'object') return String(out ?? '');
   if (stage === 'intent') return `요구사항 ${out.reqs?.length ?? 0}개, 질문 ${out.questions?.length ?? 0}개`;
+  if (stage === 'intent-revise') return `수정안 요구사항 ${out.reqs?.length ?? 0}개${out.notes ? ` — ${out.notes}` : ''}`;
   if (stage === 'plan' || stage === 'replan') return `항목 ${out.items?.length ?? 0}개${out.reason ? ` — ${out.reason}` : ''}`;
   return out.summary || '';
 }

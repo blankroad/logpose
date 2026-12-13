@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { emptyReqs, upgradeTask } from './reqs.js';
 
 const MAX_EVENTS = 2000;
 
@@ -21,7 +22,7 @@ export class Store {
     for (const f of fs.readdirSync(this.tasksDir)) {
       if (!f.endsWith('.json')) continue;
       try {
-        const t = JSON.parse(fs.readFileSync(path.join(this.tasksDir, f), 'utf8'));
+        const t = upgradeTask(JSON.parse(fs.readFileSync(path.join(this.tasksDir, f), 'utf8')));
         this.cache.set(t.id, t);
       } catch {}
     }
@@ -46,6 +47,7 @@ export class Store {
       paused: false,
       costUsd: 0,
       intent: null,
+      reqs: emptyReqs(),
       pendingPlan: null,
       plan: { version: 0, history: [] },
       items: [],
