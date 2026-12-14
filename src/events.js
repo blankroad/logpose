@@ -11,7 +11,8 @@ export function brief(s, max = MAX) {
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }
 
-const timeOf = (ev) => (typeof ev.timestamp === 'string' ? ev.timestamp : typeof ev.time === 'string' ? ev.time : null);
+// 실제 claude stream-json: assistant·user는 timestamp, system·rate_limit_event는 written_at
+const timeOf = (ev) => [ev.timestamp, ev.time, ev.written_at].find((v) => typeof v === 'string') ?? null;
 
 function toolInput(name, input = {}) {
   if (input === null || typeof input !== 'object') return brief(input, 160);
@@ -43,6 +44,8 @@ function claudeLines(ev, line) {
   switch (ev.type) {
     case 'system':
       if (ev.subtype === 'init') return [line('start', ['시작', ev.model, ev.session_id && `세션 ${ev.session_id}`].filter(Boolean).join(' · '))];
+      // 거부 목록(git commit 등)에 걸린 도구 호출
+      if (ev.subtype === 'permission_denied') return [line('error', brief(`권한 거부 · ${ev.tool_name || '도구'}${ev.message ? `: ${ev.message}` : ''}`))];
       return [line('event', `시스템: ${ev.subtype || '알림'}`)];
     case 'assistant': {
       const out = [];

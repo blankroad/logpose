@@ -1,14 +1,17 @@
 #!/usr/bin/env node
-// logpose 서버를 다루는 도우미 (의존성 없음, Node 20+).
+// logpose v2 서버를 다루는 도우미 (의존성 없음, Node 20+). API를 curl로 직접 부르지 말고 이것을 쓴다.
 // 사용법: node lp.mjs [--port 4777] <명령> ...
-//   status                      서버 확인과 작업 목록
-//   config <repo>               저장소별로 기억된 설정 (새 작업 spec의 출발점)
-//   create <spec.json | ->      작업 생성. spec = {repo, title, request, config, approveProfile, waivers}
-//   show <id>                   지금 단계에서 사용자에게 보여 줄 내용과 고를 수 있는 동작
-//   wait <id> [--timeout 초]    사용자 결정 대기·막힘·끝 단계가 될 때까지 기다린 뒤 show (기본 3600초)
-//   act <id> <동작> [json]       동작 보내기 (예: act <id> plan-approve '{"plan":"P2"}')
-//   diff <id> [n]               검증본 n(기본 마지막)의 시작 대비 누적 변경 파일과 diff
-//   url <id>                    화면 주소
+//   status [id]                  서버 확인과 작업 목록. id를 주면 완료 조건 표·남은 것·막힌 사유·할 수 있는 동작
+//   create <작업 파일.json | ->   작업 만들기 (POST /api/tasks) → 작업 id
+//   wait <id> [--timeout 초]      RUNNING이 끝날 때(READY·LIMIT·BLOCKED·ABORTED·DONE)까지 기다린 뒤 status <id>
+//                                시간 초과는 종료 코드 2 (실패 아님, 다시 건다). 기본 3600초, 확인 간격 --interval 초(기본 5)
+//   abort <id>                   중단 (RUNNING·BLOCKED)
+//   retry <id>                   BLOCKED 작업을 막힌 단계부터 다시
+//   import <id> patch|branch     READY·LIMIT 작업을 원본에 가져오기
+//   diff <id> [파일]              시작 상태 대비 바뀐 파일(조건 표시), 파일을 주면 그 파일의 diff
+//   call <id> <n>                호출 n의 역할·모델·시간·비용·토큰·오류·구조화 반환·출력 끝
+//   url [id]                     화면 주소
+// 종료 코드: 0 성공, 1 서버 거부·연결 실패·사용법 오류, 2 wait 시간 초과
 import fs from 'node:fs';
 
 const args = process.argv.slice(2);
@@ -21,16 +24,9 @@ const take = (name, def) => {
 };
 const port = take('port', process.env.LOGPOSE_PORT || '4777');
 const timeoutSec = Number(take('timeout', '3600'));
+const intervalSec = Number(take('interval', '5'));
 const base = `http://127.0.0.1:${port}`;
-
-const PHASE_KO = {
-  intent: '의도 확인 중', intent_review: '의도 확인 대기', intent_revise: '요구 수정안 받는 중',
-  planning: '계획 중', plan_review: '계획 승인 대기', running: '진행 중', replanning: '재계획 중',
-  docs: '문서화 중', review: '교차 검토 중', accept_review: '수락 대기', done: '완료', rejected: '반려',
-  blocked: '막힘', aborting: '중단 중', aborted: '중단',
-};
-const WAIT = new Set(['intent_review', 'plan_review', 'blocked', 'accept_review']);
-const END = new Set(['done', 'rejected', 'aborted']);
+const END = new Set(['READY', 'LIMIT', 'BLOCKED', 'ABORTED', 'DONE']);
 
 function die(msg, code = 1) {
   console.error(msg);
@@ -46,250 +42,206 @@ async function api(method, path, body) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    die(`서버에 연결할 수 없음: ${base}\n서버를 먼저 띄운다 (SKILL.md "1. 서버").`);
+    die(`서버에 연결할 수 없음: ${base}\n서버를 먼저 띄운다 (SKILL.md "2. 서버").`);
   }
   const text = await res.text();
   let j;
-  try { j = JSON.parse(text); } catch { j = { error: text }; }
-  if (!res.ok) die(`거부됨 (${res.status}) ${method} ${path}\n${j.error || text}`);
+  try {
+    j = JSON.parse(text);
+  } catch {
+    j = { error: text };
+  }
+  if (!res.ok) {
+    const errs = (j.errors || []).map((e) => `- ${e.field}: ${e.message}`).join('\n');
+    die(`거부됨 (${res.status}) ${method} ${path}\n${j.error || text}${errs ? `\n${errs}` : ''}`);
+  }
   return j;
 }
 
-const usd = (n) => `$${(Number(n) || 0).toFixed(2)}`;
-const cut = (s, n = 300) => {
-  s = String(s ?? '').replace(/\s+/g, ' ').trim();
-  return s.length > n ? `${s.slice(0, n)}…` : s;
-};
+// ───────────── 표 ─────────────
+const wide = (ch) => /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/.test(ch);
+const width = (s) => [...String(s)].reduce((n, ch) => n + (wide(ch) ? 2 : 1), 0);
+const pad = (s, w) => String(s) + ' '.repeat(Math.max(0, w - width(s)));
+function table(head, rows) {
+  const all = [head, ...rows].map((r) => r.map((c) => (c === null || c === undefined ? '' : String(c))));
+  const ws = head.map((_, i) => Math.max(...all.map((r) => width(r[i] || ''))));
+  return all.map((r) => r.map((c, i) => (i === r.length - 1 ? c : pad(c, ws[i]))).join('  ').trimEnd()).join('\n');
+}
 
-function header(t) {
-  const p = t.progress || {};
-  const lines = [
-    `작업 ${t.id} · ${t.title}`,
-    `단계: ${t.phase} (${PHASE_KO[t.phase] || '?'})${t.paused ? ' · 일시정지됨' : ''} · 항목 ${p.itemsDone ?? 0}/${p.items ?? 0} · 비용 ${usd(t.costUsd)}`,
-    `저장소: ${t.repo}`,
-    `화면: ${base}/#${t.id}`,
+// 표 칸: 줄바꿈·연속 공백만 접고 자르지 않는다 (사용자에게 원문을 그대로 전해야 하므로). 여러 줄 원문은 아래 "원문" 절에 그대로
+const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+const multi = (s) => one(s) !== String(s ?? '');
+/** 원문 한 항목: 한 줄이면 "  이름: 글", 여러 줄이면 "  이름:" 다음 줄부터 글 그대로 */
+const field = (name, s) => (s == null || s === '' ? null : multi(s) ? `  ${name}:\n${s}` : `  ${name}: ${s}`);
+const money = (usd, unknown) => `$${(Number(usd) || 0).toFixed(2)}${unknown ? ` (+codex 비용 미상 ${unknown}건)` : ''}`;
+const dur = (ms) => (ms == null ? '-' : ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`);
+const COND = { met: '충족', unmet: '미충족', checking: '확인 중', 'n/a': '-' };
+const JUDGE = { met: '✓', unmet: '✗', unknown: '?' };
+const judge = (v) => (v == null ? '·' : JUDGE[v] || v);
+const ROLE = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재' };
+const screen = (id) => (id ? `${base}/#/${id}` : base);
+
+function actionLine(id, a) {
+  if (a.op === 'import') return `lp import ${id} ${a.mode}`;
+  return `lp ${a.op} ${id}`;
+}
+
+/** 작업 상세 → 터미널 글: 머리, 완료 조건 표, 남은 것 두 목록, 지적, 할 수 있는 동작 */
+function show(d) {
+  const out = [];
+  const h = d.headline || {};
+  out.push(`${d.id} · ${d.statusText} · ${d.title}`);
+  out.push(`목적: ${d.task.purpose}`);
+  out.push(`저장소: ${d.origin} · ${d.round}/${d.maxRounds}회차 · 비용 ${money(d.usd, d.usdUnknown)} / 한도 $${d.task.limits.maxUsd} · 경과 ${dur(d.elapsedMs)}`);
+  out.push(`화면: ${screen(d.id)}`);
+  if (d.blocked) out.push(`막힌 사유: [${d.blocked.label}] ${d.blocked.reason}${d.blocked.files?.length ? ` (${d.blocked.files.join(', ')})` : ''}`);
+  if (d.imported) out.push(`가져옴: ${d.imported.mode === 'branch' ? `브랜치 ${d.imported.branch}` : `작업 트리에 적용 (${(d.imported.files || []).join(', ') || '변경 없음'})`}`);
+  out.push(`지금: ${h.waiting || '-'}`);
+  if (h.next) out.push(`다음: ${h.next}`);
+
+  const met = d.conditions.filter((c) => c.now.status === 'met').length;
+  out.push('', `완료 조건 (충족 ${met}/${d.conditions.length}) — 판정 ✓ 충족 · ✗ 미충족 · ? 판정 없음 · · 아직`);
+  const rounds = d.conditions[0]?.rounds.map((r) => `${r.round}회차`) || [];
+  out.push(
+    table(
+      ['조건', '검증', ...rounds, '검사', '검증1', '검증2', '지금', '증거', '내용'],
+      d.conditions.map((c) => {
+        const j = c.cur?.judges || {};
+        const rev = c.verify === 'review';
+        return [c.id, c.verify, ...c.rounds.map((r) => COND[r.status] || r.status), judge(j.check), rev ? judge(j.rev1) : '-', rev ? judge(j.rev2) : '-', COND[c.now.status] || c.now.status, `${c.now.have}/${c.now.need}`, one(c.text)];
+      }),
+    ),
+  );
+  for (const c of d.conditions.filter((x) => multi(x.text))) out.push(`${c.id} 원문:\n${c.text}`);
+
+  const R = d.remaining;
+  const toReady = [
+    ...R.toReady.waiting.map((w) => [w.id, '판정 대기', w.missing.map((m) => ROLE[m] || m).join('·')]),
+    ...R.toReady.openFixes.map((l) => [l.id, `${l.condition ?? '-'} 수정 대기`, one(`${l.fix ? `${l.fix.id}: ${l.fix.instruction}` : l.text}`)]),
   ];
-  if (t.current) lines.push(`지금 실행: ${t.current.stage}${t.current.item ? ` (${t.current.item})` : ''}`);
-  return lines.join('\n');
-}
+  out.push('', `남은 것 — 통합 준비됨까지${R.now.running.length ? ` (진행 중: ${R.now.running.map((r) => ROLE[r] || r).join('·')})` : ''}`);
+  out.push(toReady.length ? table(['항목', '상태', '내용'], toReady) : '(없음)');
+  const WHY = { hold: '보류', record: '기록만', nonblocking: '비차단', outOfScope: '범위 밖', blocking: '차단(중재 전)' };
+  out.push('', '남은 것 — 조건 밖으로 남는 것');
+  out.push(R.outside.length ? table(['지적', '조건', '구분', '출처', '내용'], R.outside.map((l) => [l.id, l.condition ?? '-', WHY[l.why] || l.why, `${l.round}회차 ${ROLE[l.source] || l.source}`, one(l.text)])) : '(없음)');
 
-function recentEvents(t, n = 5) {
-  const ev = (t.events || []).slice(-n);
-  if (!ev.length) return '';
-  return `\n최근 기록:\n${ev.map((e) => `- [${e.status || e.type}] ${e.item ? `${e.item} ` : ''}${cut(e.summary, 200)}`).join('\n')}`;
-}
-
-function showIntent(t) {
-  const out = [];
-  const i = t.intent || {};
-  const d = t.reqs?.draft;
-  if (i.restatement) out.push(`\n에이전트의 이해(재진술):\n${i.restatement}`);
-  if (i.assumptions?.length) out.push(`\n가정:\n${i.assumptions.map((a) => `- ${a}`).join('\n')}`);
-  if (i.questions?.length) out.push(`\n에이전트의 질문:\n${i.questions.map((a) => `- ${a}`).join('\n')}`);
-  if (!d) {
-    out.push('\n요구 초안 없음.');
-    return out.join('\n');
-  }
-  out.push(`\n요구 초안 rev ${d.rev}${d.resume ? ' (요구 변경으로 연 초안)' : ''}:`);
-  for (const r of d.items) out.push(`- [${r.on ? 'x' : ' '}] ${r.id}: ${r.text}`);
-  if (d.pending) {
-    const pd = d.pending;
-    out.push(`\n수정안 (상태 ${pd.status}, token ${pd.token ?? '-'}): 요청 "${cut(pd.request, 200)}"`);
-    for (const c of pd.changes || []) {
-      if (c.kind === 'same') continue;
-      out.push(`- ${c.id} ${c.kind} (${c.decision || '미결정'}): ${cut(c.before ?? '없음', 150)} → ${cut(c.after ?? '삭제', 150)}`);
+  if (d.findings.length) {
+    out.push('', '지적');
+    out.push(table(['지적', '조건', '위치', '출처', '심각도', '중재', '지금', '내용'], d.findings.map((f) => [f.id, f.condition ?? '-', f.location || '-', f.sourceLabel, f.severityLabel, f.decisionLabel, f.nowLabel, one(f.text)])));
+    // 원문: 사용자에게 인용할 때는 이 절을 쓴다 (검증 반환·중재 판정·수정 지시 그대로)
+    out.push('', '지적 원문');
+    for (const f of d.findings) {
+      out.push(`${f.id} · ${f.condition ?? '-'} · ${f.location || '-'} · ${f.sourceLabel} · ${f.severityLabel}${f.criterion ? ` (${f.criterion})` : ''} · 중재 ${f.decisionLabel} · 지금 ${f.nowLabel}`);
+      for (const x of [field('내용', f.text), field('이유', f.reason), field('재현', f.repro), field('중재 사유', f.decision?.reason), field(`수정 지시 ${f.fix?.id ?? ''}`.trim(), f.fix?.instruction)]) if (x) out.push(x);
     }
-    if (pd.notes) out.push(`메모: ${cut(pd.notes)}`);
   }
-  out.push(`
-사용자가 고를 동작:
-- 승인: act ${t.id} intent-approve '{"rev":${d.rev}}'  (글 붙이면 거부됨, 미결정 수정안이 있으면 거부됨)
-- 요구 하나 끄기/켜기: act ${t.id} req-toggle '{"id":"REQ-n","on":false,"rev":${d.rev}}'
-- 글로 수정 요청: act ${t.id} req-revise '{"text":"..."}' → 수정안이 오면 변경마다 req-adopt '{"id":"REQ-n","adopt":true,"rev":${d.rev},"token":<token>}'
-- 처음부터 다시 이해시키기: act ${t.id} intent-reject '{"text":"..."}'${d.resume ? `\n- 요구 변경 취소: act ${t.id} req-change-cancel '{"rev":${d.rev}}'` : ''}`);
+  const acts = (h.actions || []).map((a) => actionLine(d.id, a));
+  out.push('', acts.length ? `할 수 있는 동작 (사용자 확인 뒤): ${acts.join(' | ')}` : '할 수 있는 동작: 없음');
+  if (d.status === 'RUNNING') out.push(`진행 중 — 기다리려면 lp wait ${d.id}`);
   return out.join('\n');
 }
 
-function showPlan(t) {
-  const p = t.pendingPlan;
-  if (!p) return '\n승인 대기 계획안 없음.';
-  const out = [`\n계획안 ${p.id} (${p.kind === 'replan' ? '재계획' : '계획'})`];
-  if (p.reason) out.push(`재계획 사유: ${cut(p.reason, 500)}`);
-  if (p.notes) out.push(`메모: ${cut(p.notes, 500)}`);
-  for (const it of p.items || []) {
-    out.push(`- ${it.id} [${it.kind}] ${it.title} — 요구 ${(it.reqs || []).join(', ') || '없음'}`);
-    if (it.acceptance) out.push(`    완료 조건: ${cut(it.acceptance, 300)}`);
-    if (it.testFiles?.length) out.push(`    테스트 파일: ${it.testFiles.join(', ')}`);
-    if (it.testCases?.length) out.push(`    케이스 ${it.testCases.length}개: ${cut(it.testCases.map((c) => c.name).join(' / '), 300)}`);
-    if (it.verify) out.push(`    검증 명령: ${it.verify}`);
-    if (it.allowProtected?.length) out.push(`    보호 파일 허용: ${JSON.stringify(it.allowProtected)}`);
+function readTask(arg) {
+  if (!arg) die('작업 파일 경로 또는 - 가 필요함');
+  let text;
+  try {
+    text = arg === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(arg, 'utf8');
+  } catch (e) {
+    die(`작업 파일을 읽을 수 없음: ${e.message}`);
   }
-  if (p.errors?.length) out.push(`\n계획 검사 오류 (승인 불가):\n${p.errors.map((e) => `- ${typeof e === 'string' ? e : cut(JSON.stringify(e))}`).join('\n')}`);
-  out.push(`
-사용자가 고를 동작:
-${p.errors?.length ? '- (검사 오류가 있어 승인할 수 없음)' : `- 승인: act ${t.id} plan-approve '{"plan":"${p.id}"}'`}
-- 수정 요청: act ${t.id} plan-reject '{"plan":"${p.id}","text":"..."}'
-- 의도부터 다시: act ${t.id} plan-reject '{"plan":"${p.id}","text":"...","toIntent":true}'`);
-  return out.join('\n');
-}
-
-const BLOCK_HINT = {
-  prefail: '기존 테스트 실패로 시작 기준을 못 세움 → 원인을 고친 뒤 resume(다시 측정), 또는 사용자 사유와 함께 prefail-waive {"text"}',
-  baseline: '시작 기준을 잴 수 없음 → 원인을 없앤 뒤 resume',
-  budget: '비용 상한 도달 → 사용자가 정한 값으로 budget {"maxItemUsd":..,"maxTaskUsd":..} 뒤 resume, 또는 abort',
-  agent: '에이전트가 진행 불가라고 함 → 사유를 사용자에게 보이고 feedback {"text"} 뒤 resume, block-replan, 요구 변경(req-change), 또는 abort',
-  procs: '자식 프로세스 종료를 확인하지 못함 → 프로세스를 확인한 뒤 resume',
-  tamper: '원본·앱 상태가 바뀐 것을 감지함 → 무엇이 바꿨는지 확인한 뒤 resume (임의로 되돌리지 않는다)',
-  sandbox: '실행 경계(macOS sandbox-exec / Linux bwrap)를 쓸 수 없음 → 서버 기기의 환경 문제. 사유를 그대로 보이고 사용자가 고친 뒤 resume (경계를 끄지 않는다)',
-  error: '하네스 오류 → 사유를 사용자에게 보이고 resume 또는 abort',
-};
-
-function showBlocked(t) {
-  const out = [`\n막힘 종류: ${t.blockKind || 'error'}${t.blockItem ? ` · 항목 ${t.blockItem}` : ''}${t.blockedFrom ? ` · 막히기 전 단계 ${t.blockedFrom}` : ''}`];
-  out.push(`사유: ${t.blockReason || '(없음)'}`);
-  out.push(`\n처리 선택지: ${BLOCK_HINT[t.blockKind] || BLOCK_HINT.error}`);
-  out.push(`동작 형식: act ${t.id} resume | act ${t.id} feedback '{"text":"...","item":"T1"}' | act ${t.id} abort`);
-  return out.join('\n');
-}
-
-function showAccept(t) {
-  const out = [];
-  const r = t.results || {};
-  out.push(`\n결과: 통과 ${r.pass ?? 0} · 제한 ${r.limited ?? 0} · 지금 실패 ${r.failingNow ?? 0} · 누적 실패 ${r.failures ?? 0} · 비용 ${usd(r.costUsd)}`);
-  if (t.evidence) out.push(`판정 근거: ${Object.entries(t.evidence).filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join(', ') || '없음'}`);
-  if (t.verifyLimit) out.push(`검증 제한: ${t.verifyLimit}`);
-  for (const l of t.limits || []) out.push(`검증 제한(${l.kind}): ${cut(l.reason || JSON.stringify(l), 200)}`);
-  if (t.reqProgress?.length) {
-    out.push('\n요구별:');
-    for (const q of t.reqProgress) out.push(`- ${q.id} ${q.statusKo || q.status}: ${cut(q.text, 160)}`);
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    die(`작업 파일이 JSON이 아님: ${e.message}`);
   }
-  const ex = t.acceptCheck?.exceptions || [];
-  if (ex.length) out.push(`\n수락 예외:\n${ex.map((e) => `- ${typeof e === 'string' ? e : cut(e.ko || e.text || JSON.stringify(e), 200)}`).join('\n')}`);
-  const rv = t.review;
-  if (rv?.enabled) {
-    const c = rv.current;
-    out.push(`\n교차 검토 (${rv.backend} ${rv.model}${rv.required ? ', 필수' : ''}): ${c ? `${c.kind}${c.expired ? ' (만료)' : ''}${c.blocked ? ' (막힘)' : ''} — ${cut(c.reason || c.summary, 400)}` : '판정 없음'}`);
-    for (const d of (c?.dissents || []).filter((x) => x.valid)) out.push(`- 유효한 이견 ${d.file}:${d.line}: ${cut(d.text || d.reason, 200)}`);
-  }
-  if (t.docCheck) out.push(`\n문서 검사: ${t.docCheck.ok ? '통과' : '실패'}${t.docCheck.summary ? ` — ${cut(t.docCheck.summary, 200)}` : ''}`);
-  const cps = t.checkpoints || [];
-  out.push(`\n검증본 ${cps.length}개${cps.length ? ` (마지막 ${cps[cps.length - 1].n}). 변경 보기: diff ${t.id}` : ''}`);
-  out.push(`
-사용자가 고를 동작:
-- 수락: act ${t.id} accept   (교차 검토가 보류하면 거부됨)
-- 반려: act ${t.id} reject '{"text":"사유"}'
-- 교차 검토: review-retry | review-waive '{"text":"사유"}'(필수 검토 막힘) | review-accept '{"text":"사유"}'(유효한 이견 수용)
-- 요구 변경: act ${t.id} req-change
-수락 뒤 원본에 반영: act ${t.id} import '{"checkpoint":"last","mode":"patch"}' (또는 "branch")`);
-  return out.join('\n');
 }
 
-function showEnd(t) {
-  const out = [];
-  const a = t.acceptance;
-  if (a) out.push(`\n결정: ${a.decision}${a.unconfirmed ? ' (자동 완료 · 사용자 미확인 → accept 또는 reject로 확인 필요)' : ''}${a.text ? ` — ${cut(a.text, 200)}` : ''}`);
-  const imps = t.imports || [];
-  out.push(`가져오기: ${imps.length ? imps.map((x) => `${x.mode || 'patch'} 검증본 ${x.checkpoint ?? x.n ?? '?'}${x.ok === false ? ' 실패' : ''}`).join(', ') : '아직 없음'}`);
-  if (t.phase === 'done' && !imps.length) out.push(`원본 반영: act ${t.id} import '{"checkpoint":"last","mode":"patch"}' (사용자 확인 후)`);
-  if (t.workspace && !t.workspace.removedAt) out.push(`격리 공간 정리(가져온 뒤): act ${t.id} cleanup`);
-  return out.join('\n');
-}
-
-function show(t) {
-  const parts = [header(t)];
-  if (t.phase === 'intent_review') parts.push(showIntent(t));
-  else if (t.phase === 'plan_review') parts.push(showPlan(t));
-  else if (t.phase === 'blocked') parts.push(showBlocked(t));
-  else if (t.phase === 'accept_review') parts.push(showAccept(t));
-  else if (END.has(t.phase)) parts.push(showAccept(t).split('\n사용자가 고를 동작:')[0], showEnd(t));
-  else parts.push(`\n진행 중 — 사용자 결정이 필요 없음. wait ${t.id}로 기다린다.`);
-  parts.push(recentEvents(t));
-  return parts.join('\n');
-}
-
-async function readSpec(arg) {
-  if (!arg) die('create에는 spec 파일 경로나 - (표준 입력)가 필요함');
-  const text = arg === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(arg, 'utf8');
-  try { return JSON.parse(text); } catch (e) { die(`spec JSON을 읽을 수 없음: ${e.message}`); }
-}
+const need = (v, what) => v || die(`${what}가 필요함`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clock = () => new Date().toTimeString().slice(0, 8);
 
 const [cmd, ...rest] = args;
-const need = (v, what) => v || die(`${cmd}: ${what}가 필요함`);
-
 switch (cmd) {
   case 'status': {
-    const list = await api('GET', '/api/tasks');
-    console.log(`서버 ${base} 응답함. 작업 ${list.length}개`);
-    for (const t of list) {
-      const p = t.progress || {};
-      console.log(`${t.id}  ${t.phase.padEnd(13)} ${PHASE_KO[t.phase] || ''} · 항목 ${p.itemsDone ?? 0}/${p.items ?? 0} · ${usd(t.costUsd)} · ${t.title} (${t.repo})${t.unconfirmed ? ' · 미확인 자동 완료' : ''}`);
+    if (rest[0]) {
+      console.log(show(await api('GET', `/api/tasks/${encodeURIComponent(rest[0])}`)));
+      break;
     }
-    break;
-  }
-  case 'config': {
-    const repo = need(rest[0], '저장소 경로');
-    console.log(JSON.stringify(await api('GET', `/api/repo-config?repo=${encodeURIComponent(repo)}`), null, 2));
+    const { tasks } = await api('GET', '/api/tasks');
+    console.log(`서버: ${base} (응답함)`);
+    console.log(
+      tasks.length
+        ? table(['작업', '상태', '회차', '조건 충족', '비용', '경과', '제목'], tasks.map((t) => [t.id, t.statusText, `${t.round}/${t.maxRounds}`, `${t.met}/${t.total}`, money(t.usd, t.usdUnknown), dur(t.elapsedMs), t.title]))
+        : '(작업 없음)',
+    );
     break;
   }
   case 'create': {
-    const spec = await readSpec(rest[0]);
-    const t = await api('POST', '/api/tasks', spec);
-    console.log(`만듦: ${t.id} (단계 ${t.phase})\n화면: ${base}/#${t.id}\n다음: wait ${t.id}`);
-    break;
-  }
-  case 'show': {
-    console.log(show(await api('GET', `/api/tasks/${need(rest[0], '작업 id')}`)));
+    const r = await api('POST', '/api/tasks', readTask(rest[0]));
+    console.log(`만듦: ${r.id} (${r.status})\n화면: ${screen(r.id)}\n다음: lp wait ${r.id}`);
     break;
   }
   case 'wait': {
     const id = need(rest[0], '작업 id');
-    const until = Date.now() + timeoutSec * 1000;
+    const end = Date.now() + timeoutSec * 1000;
+    let last = '';
     for (;;) {
-      const t = await api('GET', `/api/tasks/${id}`);
-      if ((WAIT.has(t.phase) || END.has(t.phase)) && !t.active) {
-        console.log(show(t));
+      const d = await api('GET', `/api/tasks/${encodeURIComponent(id)}`);
+      if (END.has(d.status)) {
+        console.log(show(d));
         break;
       }
-      if (t.paused) {
-        console.log(`일시정지됨 — 재개하려면 사용자 확인 후 act ${id} resume\n${show(t)}`);
-        break;
-      }
-      if (Date.now() > until) {
-        console.log(`아직 진행 중 (${t.phase}). 시간 초과는 실패가 아니다 — 다시 wait.\n${header(t)}`);
+      const now = `${d.round}회차 · ${d.headline?.waiting || d.statusText}`;
+      if (now !== last) console.log(`[${clock()}] ${now}`);
+      last = now;
+      if (Date.now() > end) {
+        console.log(`아직 진행 중 (${d.statusText}). 시간 초과는 실패가 아니다 — 다시 lp wait ${id}`);
         process.exit(2);
       }
-      await new Promise((r) => setTimeout(r, 5000));
+      await sleep(intervalSec * 1000);
     }
     break;
   }
-  case 'act': {
+  case 'abort':
+  case 'retry': {
     const id = need(rest[0], '작업 id');
-    const action = need(rest[1], '동작 이름');
-    let body = {};
-    if (rest[2]) {
-      try { body = JSON.parse(rest[2]); } catch (e) { die(`동작 JSON을 읽을 수 없음: ${e.message}`); }
-    }
-    const t = await api('POST', `/api/tasks/${id}/${action}`, body);
-    console.log(`${action} 보냄 → 단계 ${t.phase} (${PHASE_KO[t.phase] || '?'})`);
+    const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/${cmd}`);
+    console.log(cmd === 'retry' ? `${id} 다시 시도 (${r.status}) — lp wait ${id}` : `${id} ${r.statusText}`);
+    break;
+  }
+  case 'import': {
+    const id = need(rest[0], '작업 id');
+    const mode = rest[1];
+    if (mode !== 'patch' && mode !== 'branch') die('방식은 patch | branch');
+    const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/import`, { mode });
+    const im = r.imported || {};
+    console.log(`${id} ${r.statusText} — ${im.mode === 'branch' ? `원본에 브랜치 ${im.branch} (${String(im.commit).slice(0, 10)})` : `원본 작업 트리에 적용: ${(im.files || []).join(', ') || '변경 없음'}`}`);
     break;
   }
   case 'diff': {
     const id = need(rest[0], '작업 id');
-    let n = rest[1];
-    if (!n) {
-      const t = await api('GET', `/api/tasks/${id}`);
-      const cps = t.checkpoints || [];
-      if (!cps.length) die('아직 검증본이 없음');
-      n = cps[cps.length - 1].n;
-    }
-    const v = await api('GET', `/api/tasks/${id}/checkpoints/${n}`);
-    console.log(`검증본 ${n} (시작 대비 누적) 파일:\n${(v.files || []).map((f) => `- ${typeof f === 'string' ? f : `${f.status || ''} ${f.path || f.file || JSON.stringify(f)}`}`).join('\n')}\n\n${v.diff || ''}`);
+    const q = rest[1] ? `?file=${encodeURIComponent(rest[1])}` : '';
+    const r = await api('GET', `/api/tasks/${encodeURIComponent(id)}/diff${q}`);
+    console.log(`바뀐 파일 ${r.files.length}개 (+${r.add} −${r.del})`);
+    if (r.files.length) console.log(table(['상태', '파일', '+', '−', '조건'], r.files.map((f) => [f.status, f.path, f.add, f.del, f.conditions.join(',') || '-'])));
+    if (r.patch) console.log(`\n${r.patch}${r.truncated ? '\n… (잘림)' : ''}`);
     break;
   }
-  case 'url': {
-    console.log(`${base}/#${need(rest[0], '작업 id')}`);
+  case 'call': {
+    const id = need(rest[0], '작업 id');
+    const n = need(rest[1], '호출 번호');
+    const r = await api('GET', `/api/tasks/${encodeURIComponent(id)}/calls/${encodeURIComponent(n)}`);
+    const c = r.call;
+    const tk = c.tokens ? `입력 ${c.tokens.input} / 출력 ${c.tokens.output}` : '토큰 미상';
+    console.log(`#${c.n} ${c.round}회차 ${ROLE[c.role] || c.role}${c.attempt > 1 ? ` (재시도 ${c.attempt})` : ''} · ${c.kind}${c.model ? `:${c.model}` : ''}${c.effort ? ` (${c.effort})` : ''} · ${c.status} · ${dur(c.ms)} · ${c.usd == null ? '비용 미상' : `$${c.usd.toFixed(4)}`} · ${tk}`);
+    if (c.error) console.log(`오류: ${c.error}`);
+    console.log(`\n구조화 반환:\n${r.result !== null ? JSON.stringify(r.result, null, 2) : r.raw ?? '(없음)'}`);
+    console.log(`\n출력 끝:\n${r.lines.slice(-40).map((l) => `  ${l.text}`).join('\n') || '  (없음)'}`);
     break;
   }
+  case 'url':
+    console.log(screen(rest[0]));
+    break;
   default:
-    die('사용법: node lp.mjs [--port N] status | config <repo> | create <spec.json|-> | show <id> | wait <id> [--timeout 초] | act <id> <동작> [json] | diff <id> [n] | url <id>');
+    die(`알 수 없는 명령: ${cmd ?? '(없음)'}\n명령: status [id] | create <파일|-> | wait <id> | abort <id> | retry <id> | import <id> patch|branch | diff <id> [파일] | call <id> <n> | url [id]`);
 }

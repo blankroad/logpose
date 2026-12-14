@@ -173,6 +173,7 @@ function common(task) {
     `검사 명령: \`${task.check}\``,
     '',
     '규칙: 지금 폴더(격리 사본) 안에서만 일한다. git commit·push·reset·checkout·switch·restore·stash·rebase·merge·clean·add를 쓰지 않는다. 사용자에게 묻지 않는다. 마지막 반환은 주어진 JSON 스키마를 따른다.',
+    '이 지시는 logpose 앱이 보낸 한 단계다. 앱을 다루는 logpose 스킬·`lp` 도우미·logpose 서버는 이 일과 관계없으니 읽거나 쓰지 않는다.',
   ].join('\n');
 }
 

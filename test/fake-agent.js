@@ -56,7 +56,7 @@ if (codex) {
     type: 'result',
     subtype: entry.isError ? 'error_during_execution' : 'success',
     is_error: !!entry.isError,
-    result: entry.raw !== undefined ? entry.raw : '',
+    result: text, // 실제 claude도 --json-schema일 때 result에 같은 JSON 글을 넣는다 (test/fixtures/claude-stream.jsonl)
     structured_output: entry.raw !== undefined ? undefined : entry.result,
     total_cost_usd: entry.usd ?? 0.01,
     session_id: session,
