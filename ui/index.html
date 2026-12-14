@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>logpose 작업 현황</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="/icon.svg" alt="">logpose</div>
+  <div class="sub" id="sum"></div>
+  <div class="push"></div>
+  <button type="button" class="primary" data-act="new">새 작업</button>
+  <div class="sub small" id="upd"></div>
+</header>
+<div class="layout">
+  <nav id="list" aria-label="작업 목록"></nav>
+  <main id="main"><p class="placeholder">불러오는 중…</p></main>
+  <aside id="aside" aria-label="작업 정보"></aside>
+</div>
+<div id="drawer" hidden>
+  <button type="button" class="scrim" data-act="close" aria-label="상세 닫기"></button>
+  <div class="panel" role="dialog" aria-modal="true" aria-label="상세">
+    <div class="pbar"><button type="button" data-act="close">닫기 ×</button></div>
+    <div id="panel-body"></div>
+  </div>
+</div>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

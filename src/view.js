@@ -1,0 +1,405 @@
+// API 응답을 만드는 순수 함수: 상태 객체(+ 서버가 계산한 변경 파일 목록) → 목록 한 줄, 상세(지금 남은 것 문장, 조건 행·과정, 회차 행, 지적 행).
+// 계산의 근거는 derive.js(채택된 호출의 구조화 반환과 검사 결과)뿐이다. 실시간 출력은 세지 않는다.
+import path from 'node:path';
+import * as D from './derive.js';
+import { brief } from './events.js';
+
+export const ROLE_KO = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재' };
+export const STATUS_KO = { RUNNING: '진행 중', READY: '통합 준비됨', LIMIT: '한도 도달', BLOCKED: '막힘', ABORTED: '중단됨', DONE: '가져옴' };
+export const NOW_KO = {
+  pending: '중재 전',
+  held: '보류',
+  recorded: '기록만',
+  open: '수정 대기',
+  applied: '수정 반영',
+  checking: '재확인 중',
+  resolved: '해결 확인',
+  unresolved: '해결 안 됨',
+};
+export const DECISION_KO = { fix: '수정', hold: '보류', record: '기록' };
+export const SEV_KO = { blocking: '차단', nonblocking: '비차단', outOfScope: '범위 밖' };
+export const CALL_KO = { running: '진행 중', ok: '완료', invalid: '형식 오류', failed: '실패', timeout: '시간 초과', aborted: '중단', interrupted: '끊김', blocked: '진행 불가' };
+const JUDGE_KO = { met: '충족', unmet: '미충족', unknown: '판정 없음' };
+
+const WORK = (role) => role === 'impl' || role === 'fix';
+const REV = (role) => role === 'rev1' || role === 'rev2';
+const subj = (role) => `${ROLE_KO[role]}${role === 'rev2' ? '가' : '이'}`; // 검증1이 / 검증2가 / 구현이 / 수정이 / 검사가(쓰지 않음)
+
+const callOf = (st, n) => (n == null ? null : st.calls.find((c) => c.n === n) || null);
+const resultOf = (st, n) => {
+  const c = callOf(st, n);
+  return c && c.status === 'ok' ? c.result : null;
+};
+const roundOf = (st, n) => st.rounds.find((r) => r.n === n) || null;
+const ms = (c) => (c.startedAt && c.endedAt ? Date.parse(c.endedAt) - Date.parse(c.startedAt) : null);
+
+/** 지금 회차의 조건 행(스냅숏 또는 진행 중 계산). 회차가 없으면 [] */
+function currentRows(st) {
+  const cur = st.rounds.at(-1);
+  return cur ? cur.snapshot || D.conditionRound(st, cur.n) : [];
+}
+
+function counts(st) {
+  const rows = currentRows(st);
+  const total = st.task.conditions.length;
+  const met = rows.filter((r) => r.status === 'met').length;
+  const unmet = rows.filter((r) => r.status === 'unmet').length;
+  return { total, met, unmet, checking: total - met - unmet };
+}
+
+export function statusText(st) {
+  if (st.status === 'BLOCKED' && st.blocked?.label) return `${STATUS_KO.BLOCKED} · ${st.blocked.label}`;
+  return STATUS_KO[st.status] || st.status;
+}
+
+function elapsedMs(st, now) {
+  const start = Date.parse(st.createdAt);
+  if (!Number.isFinite(start)) return null;
+  if (st.status === 'RUNNING') return Math.max(0, now - start);
+  const ends = st.calls.map((c) => Date.parse(c.endedAt)).filter(Number.isFinite);
+  const end = ends.length ? Math.max(...ends) : Date.parse(st.updatedAt);
+  return Number.isFinite(end) ? Math.max(0, end - start) : null;
+}
+
+/** 목록 한 줄 */
+export function listItem(st, now = Date.now()) {
+  const o = D.overview(st);
+  const c = counts(st);
+  return {
+    id: st.id,
+    title: o.title,
+    status: st.status,
+    statusText: statusText(st),
+    blocked: st.blocked ? { label: st.blocked.label, reason: st.blocked.reason } : null,
+    round: o.round,
+    maxRounds: st.task.limits.maxRounds,
+    met: c.met,
+    checking: c.checking,
+    unmet: c.unmet,
+    total: c.total,
+    elapsedMs: elapsedMs(st, now),
+    usd: o.usd,
+    usdUnknown: o.usdUnknown,
+    callCount: st.calls.length,
+    createdAt: st.createdAt,
+    updatedAt: st.updatedAt,
+  };
+}
+
+const runningCalls = (st) => st.calls.filter((c) => c.status === 'running').sort((a, b) => a.n - b.n);
+
+/** 지금 남은 것: { tone, summary, waiting, next, actions:[{op, mode?, label}] } */
+export function headline(st) {
+  const c = counts(st);
+  const summary = `완료 조건 ${c.total}개 중 충족 ${c.met} · 확인 중 ${c.checking} · 미충족 ${c.unmet}`;
+  const max = st.task.limits.maxRounds;
+  const cur = st.rounds.at(-1) || null;
+  const r = cur?.n ?? 1;
+  const IMPORT = [
+    { op: 'import', mode: 'patch', label: '가져오기 (patch)' },
+    { op: 'import', mode: 'branch', label: '가져오기 (branch)' },
+  ];
+  switch (st.status) {
+    case 'RUNNING': {
+      const rows = cur ? cur.snapshot || D.conditionRound(st, cur.n) : [];
+      const prevMed = cur && cur.n > 1 ? resultOf(st, roundOf(st, cur.n - 1)?.med) : null;
+      const waits = runningCalls(st).map((call) => {
+        const { role } = call;
+        if (REV(role)) {
+          const ids = rows.filter((x) => x.verify === 'review' && x.judges[role] == null).map((x) => x.id);
+          return ids.length ? `${subj(role)} ${ids.join('·')} 판정 반환 대기` : `${subj(role)} 반환 대기`;
+        }
+        if (role === 'impl') return `구현(${call.round}회차)이 반환 대기`;
+        if (role === 'fix') {
+          const fx = (prevMed?.fixes || []).map((f) => `${f.id}${f.condition ? `(${f.condition})` : ''}`);
+          return `수정(${call.round}회차)이 반환 대기${fx.length ? ` — ${fx.join(', ')}` : ''}`;
+        }
+        if (role === 'check') return `검사 명령(${st.task.check}) 결과 대기`;
+        if (role === 'med') {
+          const round = roundOf(st, call.round);
+          const n = ['rev1', 'rev2'].reduce((s, k) => s + (resultOf(st, round?.[k])?.findings.length || 0), 0);
+          return `중재가 판정 반환 대기 (지적 ${n}건)`;
+        }
+        return `${ROLE_KO[role] || role} 반환 대기`;
+      });
+      const tail = r < max ? `있으면 ${r + 1}회차${r + 1 === max ? '(마지막)' : ''}` : '있으면 한도 도달';
+      const end = `차단이 없으면 통합 준비됨, ${tail}`;
+      const base = { tone: 'run', summary, waiting: waits.join(' · ') || '다음 호출 준비 중', actions: [{ op: 'abort', label: '중단' }] };
+      if (cur && cur.med != null) return { ...base, next: `${r + 1}회차 수정` };
+      // 다음 단계 = 아직 채택되지 않았고 지금 돌고 있지도 않은 단계 (구현이 끝나고 검사 호출 전이면 검사부터)
+      const live = new Set(runningCalls(st).filter((c) => !cur || c.round === cur.n).map((c) => (WORK(c.role) ? 'work' : c.role)));
+      const todo = (k) => (!cur || cur[k] == null) && !live.has(k);
+      const steps = [];
+      if (todo('work')) steps.push(r === 1 ? '구현' : '수정');
+      if (todo('check')) steps.push('검사');
+      const revs = ['rev1', 'rev2'].filter(todo);
+      if (revs.length) steps.push(revs.map((k) => ROLE_KO[k]).join('·'));
+      if (todo('med')) steps.push('중재');
+      return { ...base, next: [...steps, end].join(' → ') };
+    }
+    case 'READY':
+      return { tone: 'ok', summary, waiting: '기다리는 것 없음 — 통합 준비됨', next: `변경을 원본에 가져온다: patch(원본 작업 트리에 적용) 또는 branch(logpose/${st.id} 브랜치)`, actions: IMPORT };
+    case 'LIMIT': {
+      const left = D.remaining(st).toReady.openFixes.length;
+      return { tone: 'bad', summary, waiting: `회차 한도(${max}회차)에 도달 — 차단 지적 ${left}건이 남음`, next: '남은 지적을 확인하고 가져오거나(patch·branch) 그대로 둔다', actions: IMPORT };
+    }
+    case 'BLOCKED': {
+      const b = st.blocked || {};
+      const at = b.round ? `(${b.round}회차 ${ROLE_KO[b.role] || b.role || ''})`.replace(' )', ')') : '';
+      return {
+        tone: 'bad',
+        summary,
+        waiting: `막힘: ${b.label || '사유 미상'}${b.reason ? ` — ${b.reason}` : ''}`,
+        next: `다시 시도하면 막힌 단계${at}부터 이어 간다. 그만두려면 중단`,
+        actions: [
+          { op: 'retry', label: '다시 시도' },
+          { op: 'abort', label: '중단' },
+        ],
+      };
+    }
+    case 'ABORTED':
+      return { tone: 'none', summary, waiting: '중단됨 — 더 기다리는 것 없음', next: '격리 사본은 남아 있다. 이어 하려면 새 작업으로 만든다', actions: [] };
+    case 'DONE': {
+      const im = st.imported || {};
+      const how = im.mode === 'branch' ? `브랜치 ${im.branch}` : `원본 작업 트리에 적용 (${(im.files || []).length}파일)`;
+      return { tone: 'ok', summary, waiting: `가져옴 — ${how}`, next: '끝', actions: [] };
+    }
+    default:
+      return { tone: 'none', summary, waiting: st.status, next: '', actions: [] };
+  }
+}
+
+const normPath = (p) => String(p || '').replace(/^\.\//, '');
+
+/** 파일 → 관련 조건 집합: 구현·수정 반환의 tests(file↔condition)와 검증 지적(file↔condition) */
+export function fileConditions(st) {
+  const m = new Map();
+  const add = (file, cond) => {
+    if (!file || !cond) return;
+    const p = normPath(file);
+    if (!m.has(p)) m.set(p, new Set());
+    m.get(p).add(cond);
+  };
+  for (const c of st.calls) {
+    if (c.status !== 'ok' || !c.result) continue;
+    if (WORK(c.role)) for (const t of c.result.tests || []) add(t.file, t.condition);
+    if (REV(c.role)) for (const f of c.result.findings || []) add(f.file, f.condition);
+  }
+  return m;
+}
+
+const testsText = (tests) => `시험: ${tests.map((t) => `${t.name} (${t.file})`).join(', ')}`;
+
+/**
+ * 조건 하나의 과정: [{ call, round, role, at, tone(ok|bad|run|none), text }]
+ * 표시 시각(at: 호출이 끝난 시각, 없으면 시작 시각) 순, 같으면 호출 번호 순. 진행 중 항목은 at=null(지금)로 맨 뒤.
+ * check 조건은 구현·수정·검사 호출만 본다(검증 판정이 없는 조건이라 검증 지적·중재는 지적 표와 상세에서 본다).
+ */
+export function conditionStory(st, cond) {
+  const out = [];
+  const review = cond.verify === 'review';
+  for (const c of st.calls) {
+    if (!review && !WORK(c.role) && c.role !== 'check') continue;
+    const at = c.status === 'running' ? null : c.endedAt || c.startedAt || null;
+    const push = (tone, text) => out.push({ call: c.n, round: c.round, role: c.role, at, tone, text });
+    const relevant = review || c.role === 'check';
+    if (c.status === 'running') {
+      if (relevant) push('run', `지금 · ${ROLE_KO[c.role]} ${REV(c.role) || c.role === 'med' ? '판정 대기' : c.role === 'check' ? '결과 대기' : '반환 대기'}`);
+      continue;
+    }
+    if (c.status !== 'ok') {
+      if (relevant) push('bad', `${ROLE_KO[c.role]} ${CALL_KO[c.status] || c.status}${c.error ? `: ${brief(c.error, 120)}` : ''}`);
+      continue;
+    }
+    const r = c.result || {};
+    if (WORK(c.role)) {
+      const tests = (r.tests || []).filter((t) => t.condition === cond.id);
+      if (c.role === 'impl') {
+        if (tests.length) push('ok', `구현 — ${testsText(tests)}`);
+        else if (review) push('none', '구현 — 이 조건에 연결한 시험 없음');
+      } else {
+        const fixes = (resultOf(st, roundOf(st, c.round - 1)?.med)?.fixes || []).filter((f) => f.condition === cond.id);
+        if (fixes.length) push('ok', `수정 ${fixes.map((f) => f.id).join(', ')} — ${tests.length ? testsText(tests) : '이 조건에 연결한 시험 없음'}`);
+        else if (tests.length) push('ok', `수정 — ${testsText(tests)}`);
+      }
+    } else if (c.role === 'check') {
+      push(r.pass ? 'ok' : 'bad', `검사 ${r.pass ? '통과' : '실패'} (exit ${r.exit})`);
+    } else if (REV(c.role)) {
+      if (review) {
+        const j = (r.conditions || []).find((x) => x.id === cond.id);
+        const s = j?.status || 'unknown';
+        push(s === 'met' ? 'ok' : s === 'unmet' ? 'bad' : 'none', `${ROLE_KO[c.role]}: ${JUDGE_KO[s]}${j?.evidence ? ` — ${brief(j.evidence, 160)}` : ''}`);
+      }
+      for (const f of (r.findings || []).filter((x) => x.condition === cond.id)) {
+        push(f.severity === 'blocking' ? 'bad' : 'none', `${ROLE_KO[c.role]} 지적 ${f.id} (${SEV_KO[f.severity] || f.severity}): ${f.text}`);
+      }
+    } else if (c.role === 'med') {
+      const round = roundOf(st, c.round);
+      const mine = ['rev1', 'rev2'].flatMap((k) => resultOf(st, round?.[k])?.findings || []).filter((f) => f.condition === cond.id);
+      const ids = new Set(mine.map((f) => f.id));
+      for (const d of (r.decisions || []).filter((x) => ids.has(x.finding))) {
+        push(d.decision === 'fix' ? 'bad' : 'none', `중재: ${d.finding} → ${DECISION_KO[d.decision] || d.decision}${d.criterion ? ` (${d.criterion})` : ''}${d.reason ? ` — ${d.reason}` : ''}`);
+      }
+      for (const fx of (r.fixes || []).filter((x) => x.condition === cond.id || x.findings.some((f) => ids.has(f)))) {
+        push('bad', `수정 지시 ${fx.id}: ${fx.instruction}`);
+      }
+    }
+  }
+  const key = (x) => {
+    const t = x.at === null ? NaN : Date.parse(x.at);
+    return Number.isFinite(t) ? t : Infinity;
+  };
+  // 같은 호출의 항목끼리는 넣은 순서(판정 → 지적, 판정 → 수정 지시)를 지킨다
+  return out.map((x, i) => [x, i]).sort(([a, i], [b, j]) => key(a) - key(b) || a.call - b.call || i - j).map(([x]) => x);
+}
+
+/** 조건 행: conditionTable + 직전 회차(prev)·지금 회차(cur)·과정·연결 파일(바뀐 파일 중) */
+export function conditionRows(st, changes) {
+  const fc = fileConditions(st);
+  const changed = changes ? new Set((changes.files || []).map((f) => f.path)) : null;
+  return D.conditionTable(st).map((row) => {
+    const cond = st.task.conditions.find((c) => c.id === row.id);
+    return {
+      id: row.id,
+      text: row.text,
+      verify: row.verify,
+      rounds: row.rounds,
+      prev: row.rounds.length >= 2 ? row.rounds.at(-2) : null,
+      cur: row.rounds.at(-1) ?? null,
+      now: row.now,
+      story: conditionStory(st, cond),
+      files: [...fc.entries()]
+        .filter(([p, cs]) => cs.has(row.id) && (!changed || changed.has(p)))
+        .map(([p]) => p)
+        .sort(),
+    };
+  });
+}
+
+/** 지적 행: findingLives + 검증 원문(agentId·repro)·관련 호출·라벨·재검증 근거 */
+export function findingRows(st) {
+  return D.findingLives(st).map((l) => {
+    const round = roundOf(st, l.round);
+    const next = roundOf(st, l.round + 1);
+    const reviewCall = round?.[l.source] ?? null;
+    const raw = (resultOf(st, reviewCall)?.findings || []).find((f) => f.id === l.id) || {};
+    const med = resultOf(st, round?.med);
+    let followUp = l.followUp;
+    if (followUp && l.condition) {
+      const ev = (k) => (resultOf(st, next?.[k])?.conditions || []).find((x) => x.id === l.condition)?.evidence ?? null;
+      followUp = { ...followUp, evidence: { rev1: ev('rev1'), rev2: ev('rev2') } };
+    }
+    return {
+      ...l,
+      followUp,
+      agentId: raw.agentId ?? null,
+      repro: raw.repro ?? null,
+      reviewCall,
+      medCall: med ? round.med : null,
+      fixCall: l.fix && next?.work != null ? next.work : null,
+      location: l.file ? `${l.file}${l.line ? `:${l.line}` : ''}` : '',
+      sourceLabel: `${l.round}회차 ${ROLE_KO[l.source]}`,
+      severityLabel: SEV_KO[l.severity] || l.severity,
+      decisionLabel: l.decision ? `${DECISION_KO[l.decision.decision] || l.decision.decision}${l.decision.criterion ? ` (${l.decision.criterion})` : ''}` : med ? '판정 없음' : '중재 전',
+      nowLabel: NOW_KO[l.now] || l.now,
+    };
+  });
+}
+
+/** 호출 한 줄 요약 */
+export function callBrief(c) {
+  if (!c) return '';
+  if (c.status === 'running') return '진행 중';
+  if (c.status !== 'ok') return CALL_KO[c.status] || c.status;
+  const r = c.result || {};
+  if (WORK(c.role)) return `파일 ${(r.changedFiles || []).length} · 시험 ${(r.tests || []).length}`;
+  if (c.role === 'check') return r.pass ? '통과' : `실패 (exit ${r.exit})`;
+  if (REV(c.role)) {
+    const fs = r.findings || [];
+    const b = fs.filter((f) => f.severity === 'blocking').length;
+    const nb = fs.length - b;
+    return `${b ? `차단 ${b}` : '차단 없음'}${nb ? ` · 그 밖 ${nb}` : ''}`;
+  }
+  if (c.role === 'med') {
+    const ds = r.decisions || [];
+    const hold = ds.filter((d) => d.decision === 'hold').length;
+    const rec = ds.filter((d) => d.decision === 'record').length;
+    return `수정 ${(r.fixes || []).length}건${hold ? ` · 보류 ${hold}` : ''}${rec ? ` · 기록 ${rec}` : ''}`;
+  }
+  return '';
+}
+
+/** 호출 요약 (프로세스 정보·반환 본문 제외) */
+export function callSummary(st, c) {
+  const role = st.task.roles[WORK(c.role) ? 'impl' : c.role];
+  return {
+    n: c.n,
+    round: c.round,
+    role: c.role,
+    kind: c.kind,
+    model: c.model,
+    effort: c.kind === 'shell' ? null : role?.effort ?? null,
+    attempt: c.attempt,
+    status: c.status,
+    startedAt: c.startedAt,
+    endedAt: c.endedAt,
+    ms: ms(c),
+    exit: c.exit,
+    tokens: c.tokens,
+    usd: c.usd,
+    sessionId: c.sessionId,
+    error: c.error,
+    originChanged: c.originChanged ?? null,
+    brief: callBrief(c),
+  };
+}
+
+/**
+ * 회차 행: roundSummaries + 단계 요약·진행 중 회차의 남은 단계·남은 회차 자리.
+ * state: done(결과 있음) | running(작업이 RUNNING인 마지막 미완 회차, current) | blocked | aborted | stopped(그 밖의 미완).
+ * 남은 회차 자리는 RUNNING과 BLOCKED(다시 시도 가능)만.
+ */
+export function roundRows(st) {
+  const active = st.status === 'RUNNING' || st.status === 'BLOCKED';
+  const last = st.rounds.at(-1);
+  const rows = D.roundSummaries(st).map((s) => {
+    const round = roundOf(st, s.round);
+    const current = st.status === 'RUNNING' && round === last && !round.outcome;
+    const state = round.outcome ? 'done' : current ? 'running' : st.status === 'BLOCKED' ? 'blocked' : st.status === 'ABORTED' ? 'aborted' : 'stopped';
+    const steps = s.steps.map((x) => ({ ...x, brief: callBrief(callOf(st, x.n)) }));
+    let pending = [];
+    if (current) {
+      const running = new Set(runningCalls(st).map((c) => (WORK(c.role) ? 'work' : c.role)));
+      pending = ['work', 'check', 'rev1', 'rev2', 'med'].filter((k) => round[k] == null && !running.has(k)).map((k) => (k === 'work' ? (round.n === 1 ? 'impl' : 'fix') : k));
+    }
+    return { ...s, steps, current, state, pending, planned: false };
+  });
+  if (active) {
+    const max = st.task.limits.maxRounds;
+    for (let n = (last?.n ?? 0) + 1; n <= max; n++) rows.push({ round: n, planned: true, last: n === max, current: false, state: 'planned', steps: [], pending: [] });
+  }
+  return rows;
+}
+
+/** 상세: 목록 한 줄 + 작업 파일·호출·조건·지적·회차·남은 것·지금 남은 것·변경 파일 */
+export function taskDetail(st, { changes = null, now = Date.now() } = {}) {
+  const fc = fileConditions(st);
+  const files = (changes?.files || []).map((f) => ({ ...f, conditions: [...(fc.get(f.path) || [])].sort() }));
+  return {
+    ...listItem(st, now),
+    imported: st.imported ?? null,
+    task: st.task,
+    origin: st.origin,
+    repoName: path.basename(st.origin || ''),
+    workspace: st.workspace,
+    base: { commit: st.base?.commit ?? null },
+    running: runningCalls(st).map((c) => c.role),
+    calls: st.calls.map((c) => callSummary(st, c)),
+    conditions: conditionRows(st, changes),
+    findings: findingRows(st),
+    rounds: roundRows(st),
+    remaining: D.remaining(st),
+    headline: headline(st),
+    changes: { files, add: changes?.add ?? 0, del: changes?.del ?? 0, tree: changes?.tree ?? null },
+  };
+}

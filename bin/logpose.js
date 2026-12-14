@@ -12,6 +12,7 @@ const USAGE = `사용법:
   logpose abort <id>                    중단 (실행 중이면 프로세스 정리 뒤 ABORTED)
   logpose retry <id>                    BLOCKED 작업을 막힌 단계부터 다시
   logpose import <id> --mode patch|branch
+  logpose serve [--port N]              현황판 서버 (127.0.0.1, 기본 포트 4777, 0이면 빈 포트)
 데이터 폴더: LOGPOSE_DATA (기본 ./data)`;
 
 class Usage extends Error {}
@@ -147,6 +148,24 @@ async function main(argv) {
       if (!mode) throw new Usage('--mode patch|branch 가 필요함');
       const st = await E.importTask(id, mode, { dataDir });
       console.log(`${id} DONE — ${st.imported.mode === 'branch' ? `브랜치 ${st.imported.branch} (${st.imported.commit.slice(0, 10)})` : `원본 작업 트리에 적용: ${st.imported.files.join(', ') || '변경 없음'}`}`);
+      return 0;
+    }
+    case 'serve': {
+      const i = rest.indexOf('--port');
+      const v = i >= 0 ? rest[i + 1] : rest.find((a) => a.startsWith('--port='))?.slice(7);
+      let port = 4777;
+      if (v !== undefined) {
+        if (!/^\d+$/.test(v) || Number(v) > 65535) throw new Usage(`--port는 0~65535 정수여야 함 (${v})`);
+        port = Number(v);
+      }
+      const { startServer } = await import('../src/server.js');
+      const srv = await startServer({ dataDir, port });
+      console.log(`logpose: ${srv.url}`);
+      await new Promise((resolve) => {
+        const stop = () => srv.close().then(resolve);
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+      });
       return 0;
     }
     default:
