@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>T-0142 · 로그인 실패 5회 시 계정 잠금 — logpose</title>
+<style>
+*{box-sizing:border-box}
+:root{--line:#dedfdf;--sub:#606368;--blue:#2156b0;--pale:#f2f6fd}
+body{margin:0;color:#202226;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;word-break:keep-all;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+header,.row,footer{display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap}
+header{padding:0 26px;height:58px;border-bottom:1px solid var(--line);font-size:13px;color:var(--sub)}
+strong{color:#17191c;font-size:21px;letter-spacing:-1px}
+.push{margin-left:auto}
+.layout{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:calc(100vh - 58px)}
+aside{background:#f7f7f7;border-right:1px solid var(--line);padding:30px 14px}
+small,.meta,aside span,td span{display:block;color:var(--sub);font-size:13px;font-weight:400}
+aside small{margin:0 12px 10px;font-weight:600}
+aside div{padding:13px 12px;font-size:13px;font-weight:600;margin-bottom:4px}
+aside span{margin-top:4px;font-size:12px}
+[aria-current]{background:#fff;box-shadow:inset 3px 0 var(--blue)}
+.row.meta{display:flex}
+.live,[aria-current] span,a{color:var(--blue)}
+main{padding:32px clamp(22px,4vw,68px) 64px;width:100%;max-width:1250px;min-height:0;margin:0 auto;min-width:0}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,2.2vw,31px);letter-spacing:-.045em;line-height:1.4;margin:5px 0}
+h2{font-size:18px;letter-spacing:-.035em}
+a{text-underline-offset:4px;font-size:13px}
+summary{cursor:pointer;font-weight:600}
+summary:hover,a:hover{color:#143e89;text-decoration:underline}
+.file{margin-top:14px;border-bottom:1px solid var(--line);padding-bottom:13px;font-size:13px}
+details p{margin:9px 0;color:#43464a}
+section{margin-top:30px}
+.tally{display:flex;gap:4px;width:102px}
+.tally i{flex:1;height:7px;background:#dfe1e4}
+.tally i:nth-child(-n+2){background:#32363b}
+table{border-collapse:collapse;width:100%;margin-top:14px;table-layout:fixed;text-align:left;font-size:14px}
+th,td{padding:15px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+thead th{font-size:12px;color:var(--sub);background:#f6f6f6;border-top:1px solid #a8aaad;padding-block:9px}
+thead th:first-child{width:26%}
+thead th:nth-child(2){width:28%}
+thead th:last-child{width:15%}
+tbody th{display:table-cell}
+.num,code,time{font:12px/1.6 ui-monospace,Menlo,monospace}
+.num{color:var(--sub);display:block;margin-bottom:2px}
+td span{margin-top:3px}
+.pending{background:var(--pale)}
+.state{white-space:nowrap;font-weight:700}
+.state:before{content:"✓";margin-right:6px}
+.pending .state:before{content:"○"}
+.check{padding:11px 14px;border-bottom:1px solid var(--line);font-size:13px}
+.now{margin-top:20px;border-left:3px solid var(--blue);padding:13px 18px;background:var(--pale)}
+.now p{margin:4px 0}
+.now summary{font-size:13px;color:var(--blue);margin-top:8px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.8}
+.log{margin-top:12px;border-top:1px solid #a8aaad}
+.log details{border-bottom:1px solid var(--line);padding:13px 10px;scroll-margin:20px}
+.log summary span{display:inline-block;min-width:98px;font-size:13px;color:var(--sub)}
+.log p{margin-left:116px;font-size:13px}
+.log details:target{background:var(--pale)}
+footer{margin-top:22px;font-size:13px;color:var(--sub)}
+@media(max-width:1000px){
+.layout{display:block}aside{display:none}main{padding-top:22px}}
+@media(max-width:720px){
+header{padding:0 16px}header .push{font-size:12px}header .meta,.tally{display:none}
+main{padding:20px 16px 40px}
+table,tbody,tr,td,tbody th{display:block}
+thead{display:none}tr{position:relative;border-top:1px solid #aaa;padding:12px 0}
+tbody th,td{padding:4px 0;border:0}tbody th{padding-right:86px}
+.num{display:inline;margin-right:8px}
+td:nth-child(2):before,td:nth-child(3):before{content:"1회차";color:var(--sub);font-size:12px;margin-right:10px}
+td:nth-child(3):before{content:"2회차"}
+.state{position:absolute;right:0;top:12px}
+.pending{background:white}.check{border-top:1px solid var(--line);padding-inline:0}
+.log p{margin-left:0}.log summary span{min-width:0;margin-right:8px}
+.row{gap:6px 12px}
+}
+</style>
+<header><strong>logpose</strong><span class="meta">작업 현황</span><span class="push">ubuntu-dev　·　2초 전 갱신</span></header>
+<div class="layout">
+<aside aria-label="작업 목록">
+<small>작업　3</small>
+<div aria-current="page">로그인 실패 5회 시 계정 잠금<span>2회차 검증 중 · api-server</span></div>
+<div>CSV 내보내기 인코딩 수정<span>통합 준비됨 · report-web</span></div>
+<div>설정 파일 스키마 검사<span>막힘 · api-server</span></div>
+</aside>
+<main>
+<div class="row meta"><code>api-server　/　T-0142</code><b class="push live">2회차 검증 중　·　최대 3회차</b></div>
+<h1>로그인 실패 5회 시 계정 잠금</h1>
+<p>로그인을 5회 연속 실패하면 계정을 15분간 잠급니다.</p>
+<details class="file"><summary>작업 파일</summary>
+<p>완료 조건은 아래 동작 3개와 기존 테스트 전체 통과입니다.</p>
+<p>변경 범위　<code>src/auth/** · test/lockout.test.ts</code><br>제외 대상　관리자 잠금 해제 화면, 알림 메일<br>검사 명령　<code>npm test</code>　·　기준 <code>main / 3f2a1c0</code></p>
+</details>
+<section>
+<div class="row"><h2>동작 조건</h2><span class="meta">1회차 1개 충족 → 현재 2개 충족</span><div class="push tally" aria-hidden="true"><i></i><i></i><i></i></div><b>2 / 3</b></div>
+<table aria-label="동작 조건별 검증 근거와 현재 판정">
+<thead><tr><th>완료 조건</th><th>1회차 · 최초 구현</th><th>2회차 · 수정 후 검증</th><th>현재 판정</th></tr></thead>
+<tbody>
+<tr><th scope="row"><span class="num">01</span>6번째 시도에 423 응답</th>
+<td>충족<span>5회 실패 뒤 접근 거부 확인</span></td>
+<td>잠금 동작 유지<span>6번째 시도 거부 테스트 재통과</span></td><td class="state">충족</td></tr>
+<tr class="pending"><th scope="row"><span class="num">02</span>로그인 성공 시 실패 횟수 초기화</th>
+<td>미충족 <a href="#reset">지적 #2</a><span>성공 후에도 실패 횟수가 남음</span></td>
+<td>0으로 초기화하는 코드 추가<span>테스트 통과 · Opus가 실행 위치 확인 중</span></td><td class="state live">미확인</td></tr>
+<tr><th scope="row"><span class="num">03</span>15분 뒤 자동 해제</th>
+<td>미충족 <a href="#clock">지적 #1</a><span>요청 시각에 따라 잠금 시간 변동</span></td>
+<td>서버 시각으로 기준 변경<span>해제 테스트 통과 · Opus가 코드 확인</span></td><td class="state">충족</td></tr>
+</tbody></table>
+<div class="row check"><b>기존 테스트 모두 통과</b><span class="meta">전체 검사 · 1회차 46/46 → 2회차 48/48</span><code class="push">npm test · exit 0</code></div>
+</section>
+<section class="now">
+<div class="row"><b class="live">남은 확인　02</b><b>로그인에 성공했을 때만 실패 횟수를 초기화하는가?</b></div>
+<p>검증1 Opus가 <code>login.ts:31</code>의 성공 분기를 확인 중입니다. 검증2 Sol은 차단 없이 마쳤습니다.</p>
+<small>두 검증이 끝나면 Sol이 중재합니다. 차단이 없으면 통합 준비됨으로 바뀌고, 남으면 3회차에 수정합니다.</small>
+<details><summary>Opus 검증 기록 · 4분 12초 경과</summary>
+<pre>14:30:02  이전 차단 지적 2건과 변경 내용 대조
+14:31:40  npm test -- test/lockout.test.ts
+14:31:52  잠금 응답 · 성공 후 초기화 · 15분 뒤 해제 통과
+14:33:10  lockout.ts:58 서버 시각 사용 확인
+14:34:14  login.ts:31 초기화 위치 확인 중</pre></details>
+</section>
+<section>
+<div class="row"><h2>수정 기록</h2><span class="meta">1회차 중재에서 2건 수정 결정 · 2회차 1건 확인, 1건 검증 중</span></div>
+<div class="log">
+<details id="clock"><summary><span>#1　동작 오류</span>잠금 해제 시각을 서버 기준으로 계산</summary>
+<p>1회차 검증1 Opus가 요청 시각에 의존하는 계산을 발견했습니다. Sol은 해제 시점이 달라질 수 있어 차단 (b)로 판정했습니다.</p>
+<p>2회차에 Opus가 <code>lockout.ts:58</code>에서 <code>Date.now()</code>를 기준으로 해제 시각을 계산하도록 수정했습니다. 검증1에서 반영을 확인했습니다.</p></details>
+<details id="reset"><summary><span>#2　요구 누락</span>성공 분기에 초기화 코드와 테스트 추가</summary>
+<p>1회차 검증2 Sol이 초기화 코드와 테스트 누락을 발견했습니다. 중재에서 조건 02 누락으로 차단 (a)를 결정했습니다.</p>
+<p>2회차에 Opus가 <code>login.ts:31</code>을 수정하고 테스트를 추가했습니다. 테스트는 통과했으며 검증1의 코드 확인이 남았습니다.</p></details>
+<details><summary><span>기타 지적</span>1회차 보류 1건 · 범위 밖 1건　/　2회차 비차단 1건</summary>
+<p>1회차의 변수명 변경은 보류했고 잠금 횟수 지표 제안은 작업 범위에서 제외했습니다. 2회차 검증2의 비차단 의견은 중재 대기 중입니다.</p></details>
+</div>
+</section>
+<footer>경과 18분　·　호출 7회　·　비용 $1.84 / $5<span class="push">격리 사본 · 통합 준비 후 사용자가 원본에 반영</span></footer>
+</main></div>
+<script>
+function reveal(){
+ const detail=document.getElementById(location.hash.slice(1));
+ if(detail instanceof HTMLDetailsElement) detail.open=true;
+}
+window.addEventListener('hashchange',reveal);
+document.querySelectorAll('a[href^="#"]').forEach(link=>link.addEventListener('click',()=>{
+ document.getElementById(link.hash.slice(1)).open=true;
+}));
+reveal();
+</script>
+</html>

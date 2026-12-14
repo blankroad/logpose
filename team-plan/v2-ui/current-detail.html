@@ -1,0 +1,574 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>logpose 작업 현황 (상세)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#1D4ED8}a:hover{color:#1E3A8A}
+.t{width:100%;border-collapse:separate;border-spacing:0;overflow:clip;border:1px solid #E2E2DC;border-radius:10px;background:#FFFFFF}
+.t th,.t td{border-bottom:1px solid #ECECE7;padding:10px 12px;text-align:left;vertical-align:top;font-size:13px}
+.t thead th{background:#FAFAF8;font-size:12px;font-weight:500;color:#5B5B63}
+.t tbody tr:last-child th,.t tbody tr:last-child td{border-bottom:0}
+.c{all:unset;box-sizing:border-box;display:block;width:100%;cursor:pointer;border-radius:6px;padding:4px 6px;margin:-4px -6px}.c:hover{background:#EEF2FF}.c:focus-visible{outline:2px solid #1D4ED8;outline-offset:1px}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="min-height: 100vh; background: #F5F5F2; color: #18181B; font-family: 'Noto Sans KR', system-ui, sans-serif; line-height: 1.5">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 12px 24px; background: #FFFFFF; border-bottom: 1px solid #E2E2DC">
+<div style="font-size: 18px; font-weight: 700">logpose</div>
+<div style="font-size: 13px; color: #5B5B63">작업 3 · 진행 중 1 · 오늘 비용 $4.12</div>
+<div style="flex-grow: 1"></div>
+<div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #5B5B63">
+<svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="#15803D"></circle></svg>
+<span>서버 ubuntu-dev · 127.0.0.1:4777 · 마지막 갱신 2초 전</span>
+</div>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; align-items: stretch">
+
+<nav aria-label="작업 목록" style="flex: 1 1 220px; max-width: 240px; box-sizing: border-box; padding: 16px 12px; border-right: 1px solid #E2E2DC; background: #FBFBF9; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 12px; font-weight: 500; color: #5B5B63; padding: 0 8px 6px">작업</div>
+<a href="#" style="display: flex; flex-direction: column; gap: 4px; padding: 10px; border-radius: 8px; background: #FFFFFF; border: 1px solid #C7D2FE; text-decoration: none; color: #18181B">
+<span style="font-size: 13px; font-weight: 500">로그인 실패 5회 시 계정 잠금</span>
+<span style="font-size: 12px; color: #1D4ED8; font-weight: 500">검증 중 · 2/3회차</span>
+<span style="font-size: 12px; color: #5B5B63">api-server · 18분 · $1.84</span>
+</a>
+<a href="#" style="display: flex; flex-direction: column; gap: 4px; padding: 10px; border-radius: 8px; border: 1px solid transparent; text-decoration: none; color: #18181B">
+<span style="font-size: 13px; font-weight: 500">CSV 내보내기 인코딩 수정</span>
+<span style="font-size: 12px; color: #166534; font-weight: 500">통합 준비됨 · 1회차</span>
+<span style="font-size: 12px; color: #5B5B63">report-web · 11분 · $0.96</span>
+</a>
+<a href="#" style="display: flex; flex-direction: column; gap: 4px; padding: 10px; border-radius: 8px; border: 1px solid transparent; text-decoration: none; color: #18181B">
+<span style="font-size: 13px; font-weight: 500">설정 파일 스키마 검사</span>
+<span style="font-size: 12px; color: #9A3412; font-weight: 500">막힘 · 검사 명령 실패</span>
+<span style="font-size: 12px; color: #5B5B63">api-server · 6분 · $1.32</span>
+</a>
+</nav>
+
+<main style="flex: 999 1 600px; min-width: 0; box-sizing: border-box; padding: 24px 28px 48px; display: flex; flex-direction: column; gap: 22px">
+
+<div style="display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px">
+<div style="flex: 1 1 360px; min-width: 0">
+<h1 style="margin: 0 0 4px; font-size: 24px; font-weight: 700">로그인 실패 5회 시 계정 잠금</h1>
+<div style="font-size: 13px; color: #5B5B63">작업 T-0142 · api-server · 시작 10:12 · 경과 18분 · 기준 <span class="m">3f2a1c0</span> (main)</div>
+</div>
+<div style="display: flex; gap: 8px">
+<button type="button" style="height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid #D4D4CE; background: #FFFFFF; font: inherit; font-size: 13px">작업 파일 열기</button>
+<button type="button" style="height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid #F5C9A8; background: #FFFFFF; font: inherit; font-size: 13px; color: #9A3412">중단</button>
+</div>
+</div>
+
+<section aria-label="지금 상태" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 14px 18px; border-radius: 12px; background: #EEF2FF; border: 1px solid #C7D2FE">
+<span style="font-size: 17px; font-weight: 700; color: #1E3A8A">2회차 검증 중</span>
+<span style="font-size: 13px; color: #1E3A8A">검증1 (Opus 5.5) 진행 4:12 · 검증2 (Sol) 끝남, 차단 없음</span>
+<div style="flex-grow: 1"></div>
+<span style="font-size: 13px; color: #3B4C8A">다음: 중재 → 차단 없으면 통합 준비됨, 있으면 3회차 수정</span>
+</section>
+
+<div style="display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px">
+<div style="padding: 10px 12px; border-radius: 10px; background: #FFFFFF; border: 1px solid #E2E2DC"><div style="font-size: 12px; color: #5B5B63">회차</div><div style="font-size: 18px; font-weight: 700">2 / 3</div></div>
+<button type="button" onClick="{{ go.calls }}" class="c" style="padding: 10px 12px; margin: 0; border-radius: 10px; background: #FFFFFF; border: 1px solid #E2E2DC"><span style="display: block; font-size: 12px; color: #5B5B63">비용 / 상한</span><span style="display: block; font-size: 18px; font-weight: 700">$1.84 <span style="font-size: 12px; font-weight: 400; color: #5B5B63">/ $5</span></span></button>
+<button type="button" onClick="{{ go.calls }}" class="c" style="padding: 10px 12px; margin: 0; border-radius: 10px; background: #FFFFFF; border: 1px solid #E2E2DC"><span style="display: block; font-size: 12px; color: #5B5B63">에이전트 호출</span><span style="display: block; font-size: 18px; font-weight: 700">7</span></button>
+<div style="padding: 10px 12px; border-radius: 10px; background: #FFFFFF; border: 1px solid #E2E2DC"><div style="font-size: 12px; color: #5B5B63">검사</div><div style="font-size: 18px; font-weight: 700">2 / 2 통과</div></div>
+<div style="padding: 10px 12px; border-radius: 10px; background: #FFFFFF; border: 1px solid #E2E2DC"><div style="font-size: 12px; color: #5B5B63">차단 지적</div><div style="font-size: 18px; font-weight: 700">2 → 0</div></div>
+<div style="padding: 10px 12px; border-radius: 10px; background: #FFFFFF; border: 1px solid #E2E2DC"><div style="font-size: 12px; color: #5B5B63">변경</div><div style="font-size: 18px; font-weight: 700">3 파일</div><div style="font-size: 12px; color: #5B5B63">+111 −5</div></div>
+</div>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px"><h2 style="margin: 0; font-size: 15px; font-weight: 700">진행</h2><span style="font-size: 12px; color: #5B5B63">칸·지적·기록을 누르면 그 호출의 지시, 원문, 출력, 변경이 열립니다</span></div>
+<div style="overflow-x: auto">
+<table class="t" style="min-width: 660px">
+<thead><tr>
+<th scope="col" style="width: 10%">회차</th>
+<th scope="col" style="width: 18%">구현 · 수정</th>
+<th scope="col" style="width: 18%">검사</th>
+<th scope="col" style="width: 18%">검증1 · Opus</th>
+<th scope="col" style="width: 18%">검증2 · Sol</th>
+<th scope="col" style="width: 18%">중재 · Sol</th>
+</tr></thead>
+<tbody>
+<tr>
+<th scope="row" style="font-weight: 500">1회차</th>
+<td><button type="button" class="c" onClick="{{ go.r1impl }}"><span style="display: block">✓ 끝남 6:40</span><span style="display: block; font-size: 12px; color: #5B5B63">3파일 · 테스트 3 추가 · $0.62</span></button></td>
+<td><button type="button" class="c" onClick="{{ go.r1check }}"><span style="display: block">✓ 통과 21초</span><span style="display: block; font-size: 12px; color: #5B5B63" class="m">46/46 · exit 0</span></button></td>
+<td><button type="button" class="c" onClick="{{ go.r1rev1 }}"><span style="display: block; color: #9A3412; font-weight: 500">차단 1 · 지적 3</span><span style="display: block; font-size: 12px; color: #5B5B63">3:05 · $0.31</span></button></td>
+<td><button type="button" class="c" onClick="{{ go.r1rev2 }}"><span style="display: block; color: #9A3412; font-weight: 500">차단 1 · 지적 2</span><span style="display: block; font-size: 12px; color: #5B5B63">2:48 · $0.22</span></button></td>
+<td><button type="button" class="c" onClick="{{ go.r1med }}"><span style="display: block; color: #9A3412; font-weight: 500">수정 2건</span><span style="display: block; font-size: 12px; color: #5B5B63">보류 1 · 범위 밖 1 · $0.09</span></button></td>
+</tr>
+<tr>
+<th scope="row" style="font-weight: 500">2회차</th>
+<td><div>✓ 끝남 2:15</div><div style="font-size: 12px; color: #5B5B63">2파일 · $0.28</div></td>
+<td><div>✓ 통과 23초</div><div style="font-size: 12px; color: #5B5B63" class="m">48/48 · exit 0</div></td>
+<td><button type="button" class="c" onClick="{{ go.live }}"><span style="display: block; display: inline-block; padding: 1px 8px; border-radius: 999px; background: #EEF2FF; color: #1D4ED8; font-weight: 500">진행 중 4:12</span><span style="display: block; font-size: 12px; color: #5B5B63">$0.18 까지</span></button></td>
+<td><div>✓ 차단 없음</div><div style="font-size: 12px; color: #5B5B63">지적 1 비차단 · 2:30 · $0.14</div></td>
+<td><div style="color: #5B5B63">대기</div></td>
+</tr>
+<tr>
+<th scope="row" style="font-weight: 500; color: #5B5B63">3회차</th>
+<td><div style="color: #5B5B63">필요할 때만</div></td>
+<td><br></td><td><br></td><td><br></td><td><br></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">지금 실행 중 · 검증1</h2>
+<button type="button" onClick="{{ go.live }}" style="height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 12px; cursor: pointer">전체 출력 · 지시 보기</button>
+<span style="font-size: 12px; color: #5B5B63" class="m">claude-opus-5-5 · effort high · pid 48213 · 4:12 · 입력 38.2k / 출력 2.1k 토큰</span>
+</div>
+<pre style="margin: 0; padding: 14px 16px; border-radius: 10px; background: #18181B; color: #E4E4E7; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12.5px; line-height: 1.65; overflow-x: auto; white-space: pre-wrap"><span style="color: #A1A1AA">14:30:02</span> 수정 1차 항목 2건과 이전 지적 대조 시작
+<span style="color: #A1A1AA">14:30:05</span> › git diff 3f2a1c0 -- src/auth test
+<span style="color: #A1A1AA">14:30:06</span>   src/auth/lockout.ts  +41 −3 · src/auth/login.ts +12 −2
+<span style="color: #A1A1AA">14:31:40</span> › npm test -- test/lockout.test.ts
+<span style="color: #A1A1AA">14:31:52</span>   ✓ 5회 실패 뒤 6번째 시도 거부 (12ms)
+<span style="color: #A1A1AA">14:31:52</span>   ✓ 성공 로그인 뒤 실패 횟수 초기화 (8ms)
+<span style="color: #A1A1AA">14:31:52</span>   ✓ 잠금 15분 뒤 자동 해제 (5ms)
+<span style="color: #A1A1AA">14:33:10</span> lockout.ts:58 서버 시각 사용 확인 — 수정 1 반영됨
+<span style="color: #A1A1AA">14:34:14</span> login.ts:31 초기화 위치 확인 중…</pre>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; border-radius: 12px; background: #FFFFFF; border: 1px solid #E2E2DC">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">1회차 상세</h2>
+<span style="font-size: 12px; color: #5B5B63">구현 반환 → 검사 → 검증 지적 → 중재 → 수정 지시</span>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+<div style="padding: 12px 14px; border-radius: 10px; background: #F7F7F4">
+<div style="font-size: 12px; color: #5B5B63; margin-bottom: 4px">구현 반환 · Opus 5.5</div>
+<div style="font-size: 13px; white-space: pre-line">lockout.ts 새로 추가, login.ts에서 실패 시 호출
+테스트 3개 추가 (test/lockout.test.ts), 먼저 실패 확인
+범위 밖 필요 변경: 없음</div>
+</div>
+<div style="padding: 12px 14px; border-radius: 10px; background: #F7F7F4">
+<div style="font-size: 12px; color: #5B5B63; margin-bottom: 4px">검사 · <span class="m">npm test</span></div>
+<div style="font-size: 13px; white-space: pre-line">exit 0 · 46 통과 · 0 실패 · 0 건너뜀 · 21초
+새 테스트 3개 포함
+로그 <span class="m">logs/r1-check.log</span></div>
+</div>
+</div>
+<div style="overflow-x: auto">
+<table class="t" style="min-width: 640px">
+<thead><tr>
+<th scope="col" style="width: 4%">#</th>
+<th scope="col" style="width: 38%">지적</th>
+<th scope="col" style="width: 18%">위치</th>
+<th scope="col" style="width: 10%">출처</th>
+<th scope="col" style="width: 16%">중재 판정</th>
+<th scope="col" style="width: 14%">처리</th>
+</tr></thead>
+<tbody>
+<tr><td style="color: #5B5B63">1</td><td><button type="button" class="c" onClick="{{ go.f1 }}">잠금 해제 시각을 요청 시각 기준으로 계산함. 서버 시각을 써야 함</button></td><td class="m" style="font-size: 12px">lockout.ts:58</td><td>검증1</td><td><span style="padding: 1px 8px; border-radius: 999px; background: #FFF1E6; color: #9A3412; font-size: 12px; font-weight: 500">차단 (b) 동작</span></td><td>수정 1 · 2회차 ✓</td></tr>
+<tr><td style="color: #5B5B63">2</td><td><button type="button" class="c" onClick="{{ go.f2 }}">성공 로그인 때 실패 횟수를 초기화하지 않음</button></td><td class="m" style="font-size: 12px">login.ts:31</td><td>검증2</td><td><span style="padding: 1px 8px; border-radius: 999px; background: #FFF1E6; color: #9A3412; font-size: 12px; font-weight: 500">차단 (a) 요구</span></td><td>수정 2 · 2회차 ✓</td></tr>
+<tr><td style="color: #5B5B63">3</td><td>변수 이름 lockCnt → lockCount</td><td class="m" style="font-size: 12px">lockout.ts:12</td><td>검증1</td><td><span style="padding: 1px 8px; border-radius: 999px; background: #F1F1EE; color: #3F3F46; font-size: 12px; font-weight: 500">비차단</span></td><td style="color: #5B5B63">보류</td></tr>
+<tr><td style="color: #5B5B63">4</td><td>잠금 횟수 지표 추가 제안</td><td style="color: #5B5B63">—</td><td>검증2</td><td><span style="padding: 1px 8px; border-radius: 999px; background: #F1F1EE; color: #3F3F46; font-size: 12px; font-weight: 500">범위 밖</span></td><td style="color: #5B5B63">기록만</td></tr>
+</tbody>
+</table>
+</div>
+<div style="padding: 12px 14px; border-radius: 10px; background: #F7F7F4">
+<div style="font-size: 12px; color: #5B5B63; margin-bottom: 4px">수정 지시 → 구현 (2회차)</div>
+<div style="font-size: 13px; white-space: pre-line">수정 1. lockout.ts:58 해제 시각을 서버 시각(Date.now)으로 계산
+수정 2. login.ts:31 성공 로그인 때 실패 횟수를 0으로 초기화하고 테스트 추가</div>
+</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">기록</h2>
+<div style="overflow-x: auto">
+<table class="t" style="min-width: 620px">
+<thead><tr>
+<th scope="col" style="width: 11%">시각</th>
+<th scope="col" style="width: 16%">역할</th>
+<th scope="col" style="width: 51%">일</th>
+<th scope="col" style="width: 11%">걸린 시간</th>
+<th scope="col" style="width: 11%">비용</th>
+</tr></thead>
+<tbody>
+<tr><td class="m">14:30</td><td>검증1</td><td><button type="button" class="c" onClick="{{ go.live }}">2회차 검증 시작</button></td><td>진행 중</td><td>—</td></tr>
+<tr><td class="m">14:27</td><td>검증2</td><td>2회차 검증 끝: 차단 없음, 비차단 1</td><td>2:30</td><td>$0.14</td></tr>
+<tr><td class="m">14:27</td><td>검사</td><td>npm test 통과 48/48</td><td>0:23</td><td>—</td></tr>
+<tr><td class="m">14:25</td><td>구현</td><td>수정 1·2 반영, 2파일 변경</td><td>2:15</td><td>$0.28</td></tr>
+<tr><td class="m">14:24</td><td>중재</td><td><button type="button" class="c" onClick="{{ go.r1med }}">1회차 중재: 수정 2건 · 보류 1 · 범위 밖 1</button></td><td>0:40</td><td>$0.09</td></tr>
+<tr><td class="m">14:21</td><td>검증1·2</td><td><button type="button" class="c" onClick="{{ go.r1rev1 }}">1회차 검증 끝: 차단 각 1</button></td><td>3:05</td><td>$0.53</td></tr>
+<tr><td class="m">14:18</td><td>검사</td><td><button type="button" class="c" onClick="{{ go.r1check }}">npm test 통과 46/46</button></td><td>0:21</td><td>—</td></tr>
+<tr><td class="m">14:12</td><td>구현</td><td><button type="button" class="c" onClick="{{ go.r1impl }}">구현 시작 (격리 사본 생성, 기준 3f2a1c0)</button></td><td>6:40</td><td>$0.62</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+</main>
+
+<aside aria-label="작업 정보" style="flex: 1 1 300px; max-width: 360px; box-sizing: border-box; padding: 24px 20px 48px; border-left: 1px solid #E2E2DC; background: #FFFFFF; display: flex; flex-direction: column; gap: 24px">
+
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">작업 파일</h2>
+<div><div style="font-size: 12px; color: #5B5B63">목적</div><div style="font-size: 13px">로그인을 5회 연속 실패하면 계정을 15분 잠근다</div></div>
+<div><div style="font-size: 12px; color: #5B5B63">완료 조건</div><div style="font-size: 13px; white-space: pre-line">· 6번째 시도는 잠금 응답(423)
+· 성공 로그인 때 실패 횟수 초기화
+· 15분 뒤 자동 해제
+· 기존 테스트 모두 통과</div></div>
+<div><div style="font-size: 12px; color: #5B5B63">비범위</div><div style="font-size: 13px">관리자 잠금 해제 화면, 알림 메일</div></div>
+<div><div style="font-size: 12px; color: #5B5B63">소유 경로</div><div style="font-size: 12px" class="m">src/auth/** · test/lockout.test.ts</div></div>
+<div><div style="font-size: 12px; color: #5B5B63">검사 명령</div><div style="font-size: 12px" class="m">npm test</div></div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">역할</h2>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; font-size: 13px">
+<div style="color: #5B5B63">구현</div><div>Opus 5.5 · high</div>
+<div style="color: #5B5B63">검증1</div><div>Opus 5.5 · high</div>
+<div style="color: #5B5B63">검증2</div><div>Sol (codex)</div>
+<div style="color: #5B5B63">중재</div><div>Sol (codex)</div>
+</div>
+<div style="font-size: 12px; color: #5B5B63">사용자 확인 10:11</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">한도</h2>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; font-size: 13px">
+<div style="color: #5B5B63">수정 회차</div><div>최대 3</div>
+<div style="color: #5B5B63">비용</div><div>$1.84 / $5</div>
+<div style="color: #5B5B63">호출 제한 시간</div><div>20분</div>
+</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">차단 기준</h2>
+<div style="font-size: 13px; white-space: pre-line">(a) 완료 조건·요구 누락
+(b) 잘못된 동작·회귀
+(c) 검사 실패 또는 테스트 없음
+(d) 범위 밖 변경</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">위치</h2>
+<div style="display: flex; flex-direction: column; gap: 4px; font-size: 12px" class="m">
+<div style="overflow-wrap: anywhere">원본 /home/dev/api-server</div>
+<div style="overflow-wrap: anywhere">격리 사본 ~/logpose/data/work/T-0142</div>
+<div>기준 3f2a1c0 (main)</div>
+</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">변경 파일 <span style="font-weight: 400; color: #5B5B63">3</span></h2>
+<div style="display: flex; flex-direction: column; gap: 6px; font-size: 12px" class="m">
+<div style="display: flex; gap: 8px"><button type="button" class="c" onClick="{{ go.d1 }}" style="flex-grow: 1; min-width: 0; width: auto; overflow-wrap: anywhere; color: #1D4ED8">src/auth/lockout.ts</button><span style="color: #166534">+41</span><span style="color: #9A3412">−3</span></div>
+<div style="display: flex; gap: 8px"><span style="flex-grow: 1; min-width: 0; overflow-wrap: anywhere">src/auth/login.ts</span><span style="color: #166534">+12</span><span style="color: #9A3412">−2</span></div>
+<div style="display: flex; gap: 8px"><span style="flex-grow: 1; min-width: 0; overflow-wrap: anywhere">test/lockout.test.ts</span><span style="color: #166534">+58</span><span style="color: #9A3412">−0</span></div>
+</div>
+<pre style="margin: 0; padding: 10px 12px; border-radius: 8px; background: #F7F7F4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11.5px; line-height: 1.6; overflow-x: auto; white-space: pre"><span style="color: #5B5B63">@@ login.ts:28 @@</span>
+   if (ok) {
+<span style="color: #166534">+    await resetFailures(user.id);</span>
+     return issueToken(user);
+<span style="color: #5B5B63">@@ lockout.ts:56 @@</span>
+<span style="color: #9A3412">-  const until = req.time + LOCK_MS;</span>
+<span style="color: #166534">+  const until = Date.now() + LOCK_MS;</span></pre>
+<a href="#" style="font-size: 13px">전체 diff 보기</a>
+</section>
+
+</aside>
+</div>
+<sc-if value="{{ is.any }}" hint-placeholder-val="{{ false }}">
+<div style="position: fixed; inset: 0; z-index: 50; display: flex; justify-content: flex-end">
+<button type="button" aria-label="상세 닫기" onClick="{{ close }}" style="flex: 1 1 auto; border: 0; background: rgba(24,24,27,0.28); cursor: pointer"></button>
+<div role="dialog" aria-label="상세" style="flex: 0 0 auto; width: min(620px, 100%); height: 100%; overflow-y: auto; background: #FFFFFF; border-left: 1px solid #E2E2DC; box-sizing: border-box; padding: 16px 24px 48px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; justify-content: flex-end"><button type="button" onClick="{{ close }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #D4D4CE; background: #FFFFFF; font: inherit; font-size: 13px; cursor: pointer">닫기 ×</button></div>
+
+<sc-if value="{{ is.r1impl }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div><div style="font-size: 12px; color: #5B5B63">1회차 › 구현</div><h2 style="margin: 2px 0 0; font-size: 20px">구현 호출 · Opus 5.5</h2></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; font-size: 13px">
+<div style="color: #5B5B63">모델</div><div class="m">claude-opus-5-5 · high</div>
+<div style="color: #5B5B63">세션</div><div class="m">7c1e…a90f</div>
+<div style="color: #5B5B63">시간</div><div>14:12:03 → 14:18:43 (6:40)</div>
+<div style="color: #5B5B63">토큰</div><div>입력 52.4k · 출력 6.8k</div>
+<div style="color: #5B5B63">비용</div><div>$0.62</div>
+<div style="color: #5B5B63">도구 사용</div><div>Read 14 · Edit 6 · Bash 5</div>
+<div style="color: #5B5B63">종료</div><div>정상 · 반환 READY_FOR_REVIEW</div>
+</div>
+<div><div style="font-size: 13px; font-weight: 700; margin-bottom: 6px">보낸 지시</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #F7F7F4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap">작업 T-0142 구현 담당이다. 작업 파일: tasks/T-0142.md
+목적: 로그인을 5회 연속 실패하면 계정을 15분 잠근다
+소유 경로: src/auth/**, test/lockout.test.ts (밖은 고치지 않는다)
+순서: 실패하는 테스트 먼저 → 구현 → npm test 통과 확인
+반환: 변경 파일, 추가 테스트, 확인 결과, 범위 밖 필요 변경</pre></div>
+<div><div style="font-size: 13px; font-weight: 700; margin-bottom: 6px">구현 반환 원문</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #F7F7F4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap">상태: READY_FOR_REVIEW
+변경: src/auth/lockout.ts (신규), src/auth/login.ts (실패 시 기록)
+테스트: test/lockout.test.ts 3개 — 구현 전 3개 모두 실패 확인
+확인: npm test 46/46 통과
+범위 밖 필요 변경: 없음
+메모: 잠금 시간 15분은 상수 LOCK_MS로 둠</pre></div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button type="button" onClick="{{ go.d1 }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">lockout.ts 변경 보기</button>
+<button type="button" onClick="{{ go.r1check }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">다음: 검사 결과</button>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ is.r1check }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div><div style="font-size: 12px; color: #5B5B63">1회차 › 검사</div><h2 style="margin: 2px 0 0; font-size: 20px">검사 · npm test</h2></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; font-size: 13px">
+<div style="color: #5B5B63">명령</div><div class="m">npm test</div>
+<div style="color: #5B5B63">실행 위치</div><div class="m" style="overflow-wrap: anywhere">data/work/T-0142</div>
+<div style="color: #5B5B63">결과</div><div>exit 0 · 통과</div>
+<div style="color: #5B5B63">케이스</div><div>46 통과 · 0 실패 · 0 건너뜀</div>
+<div style="color: #5B5B63">시간</div><div>14:18:45 → 14:19:06 (21초)</div>
+<div style="color: #5B5B63">로그</div><div class="m">logs/r1-check.log</div>
+</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #18181B; color: #E4E4E7; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap">&gt; api-server@2.4.0 test
+&gt; node --test test/
+
+▶ auth
+  ✔ 올바른 비밀번호로 로그인 (14ms)
+  ✔ 틀린 비밀번호는 401 (9ms)
+  … 38개 생략
+▶ lockout
+  ✔ 5회 실패 뒤 6번째 시도 거부 (12ms)
+  ✔ 잠금 응답은 423 (6ms)
+  ✔ 잠금 15분 뒤 자동 해제 (5ms)
+ℹ tests 46
+ℹ pass 46
+ℹ fail 0
+ℹ duration_ms 1873</pre>
+</div>
+</sc-if>
+
+<sc-if value="{{ is.r1rev1 }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div><div style="font-size: 12px; color: #5B5B63">1회차 › 검증1</div><h2 style="margin: 2px 0 0; font-size: 20px">검증1 · Opus 5.5 — 차단 1</h2></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; font-size: 13px">
+<div style="color: #5B5B63">시간</div><div>14:19:10 → 14:22:15 (3:05)</div>
+<div style="color: #5B5B63">토큰 · 비용</div><div>입력 41.0k · 출력 3.2k · $0.31</div>
+<div style="color: #5B5B63">본 것</div><div class="m" style="overflow-wrap: anywhere">git diff 3f2a1c0 · npm test</div>
+<div style="color: #5B5B63">리뷰 파일</div><div class="m" style="overflow-wrap: anywhere">T-0142-review-1.md</div>
+</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #F7F7F4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap">검증 1 — claude-opus-5-5
+판정: 수정 필요 (차단 1)
+
+1. [차단 b] src/auth/lockout.ts:58
+   해제 시각을 req.time(클라이언트 값) 기준으로 계산한다.
+   클라이언트가 과거 시각을 보내면 잠금이 바로 풀린다.
+   재현: req.time = now - 16분 으로 6번째 시도 → 200
+
+2. [비차단] src/auth/lockout.ts:12  lockCnt → lockCount
+
+3. [확인] 완료 조건 1·3 충족. npm test 46/46 직접 실행</pre>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button type="button" onClick="{{ go.f1 }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">지적 1 처리 과정</button>
+<button type="button" onClick="{{ go.r1rev2 }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">검증2 리뷰</button>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ is.r1rev2 }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div><div style="font-size: 12px; color: #5B5B63">1회차 › 검증2</div><h2 style="margin: 2px 0 0; font-size: 20px">검증2 · Sol — 차단 1</h2></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; font-size: 13px">
+<div style="color: #5B5B63">시간</div><div>14:19:10 → 14:21:58 (2:48)</div>
+<div style="color: #5B5B63">토큰 · 비용</div><div>입력 36.5k · 출력 2.4k · $0.22</div>
+<div style="color: #5B5B63">리뷰 파일</div><div class="m" style="overflow-wrap: anywhere">T-0142-review-2.md</div>
+</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #F7F7F4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap">검증 2 — Sol (codex)
+판정: 수정 필요 (차단 1)
+
+1. [차단 a] src/auth/login.ts:31
+   완료 조건 2 "성공 로그인 때 실패 횟수 초기화"가 구현되지 않았다.
+   테스트도 없다.
+
+2. [범위 밖] 잠금 횟수 지표(metrics) 추가를 제안</pre>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button type="button" onClick="{{ go.f2 }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">지적 2 처리 과정</button>
+<button type="button" onClick="{{ go.r1med }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">다음: 중재</button>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ is.r1med }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div><div style="font-size: 12px; color: #5B5B63">1회차 › 중재</div><h2 style="margin: 2px 0 0; font-size: 20px">중재 · Sol — 수정 2건</h2></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; font-size: 13px">
+<div style="color: #5B5B63">시간</div><div>14:23:20 → 14:24:00 (0:40)</div>
+<div style="color: #5B5B63">비용</div><div>$0.09</div>
+<div style="color: #5B5B63">입력</div><div>리뷰 2개 · 작업 파일 · 차단 기준</div>
+</div>
+<div><div style="font-size: 13px; font-weight: 700; margin-bottom: 6px">판단</div>
+<div style="font-size: 13px; white-space: pre-line">지적 1 → 차단 (b) 잘못된 동작: 재현 절차가 있고 보안 영향이 있음
+지적 2 → 차단 (a) 요구 누락: 완료 조건 2와 직접 대응
+지적 3 → 비차단: 이름 취향, 동작 영향 없음 → 보류
+지적 4 → 범위 밖: 작업 목적 밖 → 기록만</div></div>
+<div><div style="font-size: 13px; font-weight: 700; margin-bottom: 6px">구현에 보낸 수정 지시</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #F7F7F4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap">수정 1차 (2건, 이 밖은 고치지 않는다)
+1. lockout.ts:58 해제 시각을 서버 시각(Date.now)으로 계산.
+   req.time을 과거로 보내는 테스트를 추가.
+2. login.ts:31 성공 로그인 때 실패 횟수를 0으로 초기화.
+   초기화 테스트를 추가.</pre></div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button type="button" onClick="{{ go.f1 }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">수정 1 따라가기</button>
+<button type="button" onClick="{{ go.f2 }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">수정 2 따라가기</button>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ is.f1 }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div><div style="font-size: 12px; color: #5B5B63">지적 1 · 검증1 · 차단 (b)</div><h2 style="margin: 2px 0 0; font-size: 20px">잠금 해제 시각을 요청 시각 기준으로 계산</h2></div>
+<div style="display: flex; flex-direction: column; gap: 0; border-left: 2px solid #E2E2DC; margin-left: 6px">
+<div style="padding: 0 0 12px 16px"><div style="font-size: 12px; color: #5B5B63">14:21 · 1회차 검증1</div><div style="font-size: 13px">지적: 클라이언트 시각으로 해제 시각 계산, 재현 절차 포함</div></div>
+<div style="padding: 0 0 12px 16px"><div style="font-size: 12px; color: #5B5B63">14:24 · 1회차 중재</div><div style="font-size: 13px">차단 (b) 잘못된 동작 → 수정 1</div></div>
+<div style="padding: 0 0 12px 16px"><div style="font-size: 12px; color: #5B5B63">14:25 · 2회차 구현</div><div style="font-size: 13px">Date.now로 변경, 과거 시각 테스트 추가</div></div>
+<div style="padding: 0 0 12px 16px"><div style="font-size: 12px; color: #5B5B63">14:27 · 2회차 검사</div><div style="font-size: 13px">48/48 통과 (새 테스트 포함)</div></div>
+<div style="padding: 0 0 0 16px"><div style="font-size: 12px; color: #1D4ED8; font-weight: 500">지금 · 2회차 검증1</div><div style="font-size: 13px">반영 확인 중 — "lockout.ts:58 서버 시각 사용 확인"</div></div>
+</div>
+<div><div style="font-size: 13px; font-weight: 700; margin-bottom: 6px">lockout.ts:56–60 변경 전 → 후</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #F7F7F4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap">  export function lockUntil(req, count) {
+    if (count &lt; MAX_FAILS) return null;
+<span style="color: #9A3412">-   return req.time + LOCK_MS;</span>
+<span style="color: #166534">+   return Date.now() + LOCK_MS;</span>
+  }</pre></div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button type="button" onClick="{{ go.r1rev1 }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">검증1 리뷰 원문</button>
+<button type="button" onClick="{{ go.r1med }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">중재 판단</button>
+<button type="button" onClick="{{ go.d1 }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">파일 전체 변경</button>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ is.f2 }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div><div style="font-size: 12px; color: #5B5B63">지적 2 · 검증2 · 차단 (a)</div><h2 style="margin: 2px 0 0; font-size: 20px">성공 로그인 때 실패 횟수를 초기화하지 않음</h2></div>
+<div style="display: flex; flex-direction: column; border-left: 2px solid #E2E2DC; margin-left: 6px">
+<div style="padding: 0 0 12px 16px"><div style="font-size: 12px; color: #5B5B63">14:21 · 1회차 검증2</div><div style="font-size: 13px">완료 조건 2 미구현, 테스트 없음</div></div>
+<div style="padding: 0 0 12px 16px"><div style="font-size: 12px; color: #5B5B63">14:24 · 1회차 중재</div><div style="font-size: 13px">차단 (a) 요구 누락 → 수정 2</div></div>
+<div style="padding: 0 0 12px 16px"><div style="font-size: 12px; color: #5B5B63">14:25 · 2회차 구현</div><div style="font-size: 13px">login.ts:31 resetFailures 호출, 테스트 1개 추가</div></div>
+<div style="padding: 0 0 0 16px"><div style="font-size: 12px; color: #166534; font-weight: 500">14:27 · 2회차 검증2</div><div style="font-size: 13px">해결 확인 — 차단 없음</div></div>
+</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #F7F7F4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap">  if (ok) {
+<span style="color: #166534">+   await resetFailures(user.id);</span>
+    return issueToken(user);
+  }</pre>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button type="button" onClick="{{ go.r1rev2 }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">검증2 리뷰 원문</button>
+<button type="button" onClick="{{ go.r1med }}" style="height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; color: #1E3A8A; font: inherit; font-size: 13px; cursor: pointer">중재 판단</button>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ is.live }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div><div style="font-size: 12px; color: #1D4ED8; font-weight: 500">진행 중 · 2회차 › 검증1</div><h2 style="margin: 2px 0 0; font-size: 20px">검증1 · Opus 5.5 — 4:12 경과</h2></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; font-size: 13px">
+<div style="color: #5B5B63">모델</div><div class="m">claude-opus-5-5 · high</div>
+<div style="color: #5B5B63">프로세스</div><div class="m">pid 48213 · 세션 b41d…77c2</div>
+<div style="color: #5B5B63">토큰 (지금까지)</div><div>입력 38.2k · 출력 2.1k</div>
+<div style="color: #5B5B63">제한 시간</div><div>20분 중 4:12</div>
+</div>
+<div><div style="font-size: 13px; font-weight: 700; margin-bottom: 6px">보낸 지시</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #F7F7F4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap">작업 T-0142 2회차 검증1이다. git diff 3f2a1c0 와 추적 안 된 파일을 본다.
+이전 회차 수정 지시(수정 1차 2건)가 반영됐는지 먼저 확인한다.
+차단 기준 (a)~(d)로 판정하고 결과를 /tmp/T-0142-review-1-2.md 에 쓴다.</pre></div>
+<div><div style="font-size: 13px; font-weight: 700; margin-bottom: 6px">전체 출력</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #18181B; color: #E4E4E7; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap"><span style="color: #A1A1AA">14:30:02</span> 작업 파일 tasks/T-0142.md 읽음
+<span style="color: #A1A1AA">14:30:02</span> 수정 1차 항목 2건과 이전 지적 대조 시작
+<span style="color: #A1A1AA">14:30:05</span> › git diff 3f2a1c0 -- src/auth test
+<span style="color: #A1A1AA">14:30:06</span>   src/auth/lockout.ts  +41 −3
+<span style="color: #A1A1AA">14:30:06</span>   src/auth/login.ts    +12 −2
+<span style="color: #A1A1AA">14:30:06</span>   test/lockout.test.ts +58
+<span style="color: #A1A1AA">14:30:40</span> Read src/auth/lockout.ts (1–74)
+<span style="color: #A1A1AA">14:31:02</span> Read src/auth/login.ts (1–60)
+<span style="color: #A1A1AA">14:31:40</span> › npm test -- test/lockout.test.ts
+<span style="color: #A1A1AA">14:31:52</span>   ✓ 5회 실패 뒤 6번째 시도 거부 (12ms)
+<span style="color: #A1A1AA">14:31:52</span>   ✓ 과거 req.time으로도 잠금 유지 (7ms)
+<span style="color: #A1A1AA">14:31:52</span>   ✓ 성공 로그인 뒤 실패 횟수 초기화 (8ms)
+<span style="color: #A1A1AA">14:31:52</span>   ✓ 잠금 15분 뒤 자동 해제 (5ms)
+<span style="color: #A1A1AA">14:33:10</span> lockout.ts:58 서버 시각 사용 확인 — 수정 1 반영됨
+<span style="color: #A1A1AA">14:34:14</span> login.ts:31 초기화 위치 확인 중…</pre></div>
+</div>
+</sc-if>
+
+<sc-if value="{{ is.d1 }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div><div style="font-size: 12px; color: #5B5B63">변경 · 기준 3f2a1c0 대비</div><h2 style="margin: 2px 0 0; font-size: 20px" class="m">src/auth/lockout.ts <span style="font-size: 14px; color: #166534">+41</span> <span style="font-size: 14px; color: #9A3412">−3</span></h2></div>
+<div style="font-size: 13px; color: #5B5B63">바꾼 회차: 1회차 구현 (신규) · 2회차 수정 1</div>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; background: #F7F7F4; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.6; white-space: pre; overflow-x: auto"><span style="color: #5B5B63">@@ -1,8 +1,12 @@</span>
+  import { db } from '../db';
+<span style="color: #166534">+ const MAX_FAILS = 5;</span>
+<span style="color: #166534">+ const LOCK_MS = 15 * 60 * 1000;</span>
+<span style="color: #5B5B63">@@ -10,6 +14,22 @@</span>
+<span style="color: #166534">+ export async function recordFailure(userId) {</span>
+<span style="color: #166534">+   const lockCnt = await db.incr(`fail:${userId}`);</span>
+<span style="color: #166534">+   return lockCnt;</span>
+<span style="color: #166534">+ }</span>
+<span style="color: #166534">+ export async function resetFailures(userId) {</span>
+<span style="color: #166534">+   await db.del(`fail:${userId}`);</span>
+<span style="color: #166534">+ }</span>
+<span style="color: #5B5B63">@@ -52,9 +72,13 @@</span>
+  export function lockUntil(req, count) {
+    if (count &lt; MAX_FAILS) return null;
+<span style="color: #9A3412">-   return req.time + LOCK_MS;</span>
+<span style="color: #166534">+   return Date.now() + LOCK_MS;</span>
+  }</pre>
+</div>
+</sc-if>
+
+<sc-if value="{{ is.calls }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 16px">
+<div><div style="font-size: 12px; color: #5B5B63">작업 T-0142</div><h2 style="margin: 2px 0 0; font-size: 20px">에이전트 호출 7 · $1.84</h2></div>
+<div style="overflow-x: auto">
+<table class="t" style="min-width: 520px">
+<thead><tr>
+<th scope="col" style="width: 16%">회차 · 역할</th>
+<th scope="col" style="width: 18%">모델</th>
+<th scope="col" style="width: 12%">시간</th>
+<th scope="col" style="width: 24%">토큰 (입력 · 출력)</th>
+<th scope="col" style="width: 12%">비용</th>
+<th scope="col" style="width: 18%">결과</th>
+</tr></thead>
+<tbody>
+<tr><td>1 · 구현</td><td>Opus 5.5</td><td>6:40</td><td>52.4k · 6.8k</td><td>$0.62</td><td>반환</td></tr>
+<tr><td>1 · 검증1</td><td>Opus 5.5</td><td>3:05</td><td>41.0k · 3.2k</td><td>$0.31</td><td>차단 1</td></tr>
+<tr><td>1 · 검증2</td><td>Sol</td><td>2:48</td><td>36.5k · 2.4k</td><td>$0.22</td><td>차단 1</td></tr>
+<tr><td>1 · 중재</td><td>Sol</td><td>0:40</td><td>12.1k · 1.0k</td><td>$0.09</td><td>수정 2</td></tr>
+<tr><td>2 · 수정</td><td>Opus 5.5</td><td>2:15</td><td>30.8k · 2.6k</td><td>$0.28</td><td>반환</td></tr>
+<tr><td>2 · 검증2</td><td>Sol</td><td>2:30</td><td>28.9k · 1.6k</td><td>$0.14</td><td>차단 없음</td></tr>
+<tr><td>2 · 검증1</td><td>Opus 5.5</td><td>4:12…</td><td>38.2k · 2.1k</td><td>$0.18…</td><td style="color: #1D4ED8">진행 중</td></tr>
+</tbody>
+<tfoot><tr><td style="font-weight: 700">합계</td><td><br></td><td>22:10</td><td>239.9k · 19.7k</td><td style="font-weight: 700">$1.84</td><td><br></td></tr></tfoot>
+</table>
+</div>
+<div style="font-size: 12px; color: #5B5B63">검사(npm test) 실행은 비용 없음 · 2회 · 44초</div>
+</div>
+</sc-if>
+
+</div>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":2000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const open = (this.state && this.state.open) || null;
+    const keys = ["r1impl", "r1check", "r1rev1", "r1rev2", "r1med", "f1", "f2", "live", "d1", "calls"];
+    const is = { any: open !== null };
+    const go = {};
+    keys.forEach((k) => { is[k] = open === k; go[k] = () => this.setState({ open: k }); });
+    return { is, go, close: () => this.setState({ open: null }) };
+  }
+}
+</script>
+</body>
+</html>

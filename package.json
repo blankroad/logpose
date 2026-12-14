@@ -1,12 +1,12 @@
 {
   "name": "logpose",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "에이전트 개발 하네스: 의도 확인 → 계획 → 구현 → 검증 → 린트 → 재검증 → 문서화를 앱이 직접 진행·판정한다",
+  "description": "에이전트 개발 하네스: 구현 → 검사 → 독립 검증 2명 → 중재 → 수정을 앱이 회차로 돌리고, 완료 조건별 진척을 현황판으로 보여 준다",
   "type": "module",
-  "bin": { "logpose": "bin/todo.js", "todo": "bin/todo.js" },
+  "bin": { "logpose": "bin/logpose.js" },
   "scripts": {
-    "start": "node bin/todo.js serve",
+    "start": "node bin/logpose.js serve",
     "test": "node --test test/*.test.js"
   },
   "engines": { "node": ">=20" }

@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>logpose 작업 현황 — 완료 조건 중심 안 (fable)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#F5F5F2; --panel:#FFFFFF; --soft:#FAFAF8; --line:#E2E2DC; --line2:#ECECE7;
+  --ink:#18181B; --sub:#5B5B63; --faint:#8A8A92;
+  --ok:#166534; --bad:#9A3412; --run:#1D4ED8;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:'Noto Sans KR',system-ui,sans-serif;font-size:13px;line-height:1.55}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px}
+.sub{color:var(--sub)} .small{font-size:12px}
+h1{margin:0 0 4px;font-size:22px;font-weight:700}
+h2{margin:0;font-size:15px;font-weight:700}
+a{color:var(--run)}
+button{font:inherit;font-size:13px;height:36px;padding:0 12px;border-radius:6px;border:1px solid #D4D4CE;background:var(--panel);cursor:pointer}
+
+header.top{display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:12px 24px;background:var(--panel);border-bottom:1px solid var(--line)}
+.layout{display:flex;align-items:stretch;flex-wrap:wrap}
+nav{flex:0 0 228px;padding:16px 12px;border-right:1px solid var(--line);background:#FBFBF9}
+nav a{display:block;padding:10px;border-radius:6px;border:1px solid transparent;text-decoration:none;color:var(--ink);margin-bottom:4px}
+nav a.on{background:var(--panel);border-color:#C9C9C2}
+nav a span{display:block}
+main{flex:999 1 640px;min-width:0;padding:24px 28px 56px;display:flex;flex-direction:column;gap:26px}
+aside{flex:0 0 300px;padding:24px 20px 56px;border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;gap:22px}
+aside dl{margin:0;display:grid;grid-template-columns:84px 1fr;gap:5px 10px}
+aside dt{color:var(--sub)} aside dd{margin:0;overflow-wrap:anywhere}
+
+/* 상태 표시: 글자 + 색 한 가지씩 */
+.s{font-weight:500;white-space:nowrap}
+.s.ok{color:var(--ok)} .s.bad{color:var(--bad)} .s.run{color:var(--run)} .s.none{color:var(--faint);font-weight:400}
+
+/* 지금 한 줄 */
+.now{border:1px solid var(--line);border-left:3px solid var(--run);background:var(--panel);padding:14px 18px;display:flex;flex-direction:column;gap:6px}
+.now .big{font-size:16px;font-weight:700}
+.gate{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--line);background:var(--panel)}
+.gate>div{padding:10px 14px;border-right:1px solid var(--line2)}
+.gate>div:last-child{border-right:0}
+.gate .k{font-size:12px;color:var(--sub)}
+.gate .v{font-size:15px;font-weight:700}
+
+/* 완료 조건 표 */
+.ct{border:1px solid var(--line);background:var(--panel);min-width:780px}
+.row{display:grid;grid-template-columns:34px minmax(200px,1fr) 150px 96px 96px 96px 108px;align-items:start}
+.row>div{padding:10px 10px}
+.hd{background:var(--soft);border-bottom:1px solid var(--line);font-size:12px;color:var(--sub);font-weight:500}
+.hd .grp{grid-column:4 / span 3;text-align:center;border-left:1px solid var(--line2);border-right:1px solid var(--line2);border-bottom:1px solid var(--line2);padding:5px 10px;color:var(--run)}
+.hd2 .r2{border-left:1px solid var(--line2)} .hd2 .r2e{border-right:1px solid var(--line2)}
+details.cond{border-bottom:1px solid var(--line2)}
+details.cond>summary{list-style:none;cursor:pointer}
+details.cond>summary::-webkit-details-marker{display:none}
+details.cond>summary:hover{background:#F4F4F0}
+details.cond[open]>summary{background:var(--soft)}
+.row .id{color:var(--sub);font-family:'JetBrains Mono',monospace;font-size:12px;padding-top:12px}
+.row .title{font-weight:500}
+.row .r2{border-left:1px solid var(--line2)} .row .r2e{border-right:1px solid var(--line2)}
+.row .why{display:block;font-size:12px;color:var(--sub);font-weight:400}
+.story{padding:6px 16px 16px 44px;background:var(--soft);display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:18px}
+.tl{margin:0;padding:0;list-style:none;border-left:2px solid var(--line)}
+.tl li{padding:0 0 9px 14px;position:relative}
+.tl li::before{content:"";position:absolute;left:-5px;top:7px;width:8px;height:8px;border-radius:50%;background:#C9C9C2}
+.tl li.ok::before{background:var(--ok)} .tl li.bad::before{background:var(--bad)} .tl li.run::before{background:var(--run)}
+.tl .w{font-size:12px;color:var(--sub)}
+pre{margin:0;padding:10px 12px;background:#F1F1EE;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:11.5px;line-height:1.6;overflow-x:auto;white-space:pre-wrap}
+pre.dark{background:#18181B;color:#E4E4E7}
+.add{color:var(--ok)} .del{color:var(--bad)}
+.foot{background:var(--soft);font-size:12px;border-top:1px solid var(--line)}
+
+/* 일반 표 */
+table.t{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line)}
+.t th,.t td{border-bottom:1px solid var(--line2);padding:9px 12px;text-align:left;vertical-align:top}
+.t thead th{background:var(--soft);font-size:12px;font-weight:500;color:var(--sub)}
+.t tr:last-child td,.t tr:last-child th{border-bottom:0}
+.t tr.cur td,.t tr.cur th{background:#F7F8FD}
+.t tr.dim td,.t tr.dim th{color:var(--faint)}
+.steps{display:flex;flex-wrap:wrap;gap:2px 0;font-size:12px}
+.steps span+span::before{content:"→";color:var(--faint);margin:0 6px}
+
+details.fold>summary{cursor:pointer;font-size:15px;font-weight:700;padding:2px 0}
+details.fold>summary span{font-size:12px;font-weight:400;color:var(--sub);margin-left:8px}
+details.fold>*:not(summary){margin-top:8px}
+.scroll{overflow-x:auto}
+ul.plain{margin:0;padding-left:18px}
+ul.plain li{margin-bottom:3px}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div style="font-size:18px;font-weight:700">logpose</div>
+  <div class="sub">작업 3 · 진행 중 1 · 오늘 비용 $4.12</div>
+  <div style="flex-grow:1"></div>
+  <div class="sub">서버 ubuntu-dev · 127.0.0.1:4777 · 마지막 갱신 2초 전</div>
+</header>
+
+<div class="layout">
+
+<nav aria-label="작업 목록">
+  <div class="small sub" style="padding:0 8px 6px;font-weight:500">작업</div>
+  <a href="#" class="on">
+    <span style="font-weight:500">로그인 실패 5회 시 계정 잠금</span>
+    <span class="small s run">2회차 검증 중</span>
+    <span class="small sub">조건 충족 1 · 확인 중 3 / 4</span>
+  </a>
+  <a href="#">
+    <span style="font-weight:500">CSV 내보내기 인코딩 수정</span>
+    <span class="small s ok">통합 준비됨 · 1회차</span>
+    <span class="small sub">조건 충족 3 / 3</span>
+  </a>
+  <a href="#">
+    <span style="font-weight:500">설정 파일 스키마 검사</span>
+    <span class="small s bad">막힘 · 검사 명령 실패</span>
+    <span class="small sub">조건 충족 0 · 미충족 2 / 2</span>
+  </a>
+</nav>
+
+<main>
+
+<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start">
+  <div style="flex:1 1 360px;min-width:0">
+    <h1>로그인 실패 5회 시 계정 잠금</h1>
+    <div class="sub">목적: 로그인을 5회 연속 실패하면 계정을 15분 잠근다</div>
+    <div class="sub small">T-0142 · api-server · 기준 <span class="m">3f2a1c0</span> (main) · 시작 14:12 · 경과 22분 · $1.84 / $5 · 호출 7</div>
+  </div>
+  <div style="display:flex;gap:8px">
+    <button type="button">작업 파일 열기</button>
+    <button type="button" style="color:var(--bad)">중단</button>
+  </div>
+</div>
+
+<!-- 1. 지금: 목표까지 얼마나 왔는가 -->
+<section aria-label="지금 상태" style="display:flex;flex-direction:column;gap:8px">
+  <div class="now">
+    <div class="big">완료 조건 4개 중 충족 1 · 확인 중 3 · 미충족 0 <span class="sub" style="font-size:13px;font-weight:400">— 2회차 검증 중 (회차 2 / 3)</span></div>
+    <div>1회차에 미충족이던 조건 2개(C2, C3)를 2회차에서 고쳤고, 검사와 검증2는 통과했다. <b>검증1의 판정만 남았다</b> (진행 4:12, 지금 C2의 <span class="m">login.ts:31</span> 확인 중).</div>
+    <div class="sub">다음: 검증1 반환 → 중재. 차단이 없으면 통합 준비됨, 있으면 3회차(마지막) 수정.</div>
+  </div>
+  <div class="gate" aria-label="통합 준비됨이 되는 조건">
+    <div><div class="k">(a) 완료 조건 충족</div><div class="v">1 / 4 <span class="s run small">확인 중 3</span></div><div class="small sub">1회차 끝: 2 / 4</div></div>
+    <div><div class="k">(b) 열린 차단 지적</div><div class="v">0 <span class="small sub" style="font-weight:400">· 1회차 2건</span></div><div class="small sub">2건 모두 수정됨, 검증1 재확인 대기</div></div>
+    <div><div class="k">(c) 검사 명령</div><div class="v s ok">통과</div><div class="small sub m">npm test · 48/48 · exit 0</div></div>
+    <div><div class="k">(d) 범위 밖 변경</div><div class="v s ok">없음</div><div class="small sub">3파일 모두 소유 경로 안</div></div>
+  </div>
+</section>
+
+<!-- 2. 목표: 완료 조건별 진척 -->
+<section style="display:flex;flex-direction:column;gap:8px">
+  <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px">
+    <h2>완료 조건</h2>
+    <span class="small sub">조건 하나가 충족되려면: 연결된 테스트 통과 + 검증 2명 모두 충족 판정. 줄을 누르면 그 조건이 거쳐 온 과정이 열린다.</span>
+  </div>
+  <div class="scroll">
+  <div class="ct">
+    <div class="row hd">
+      <div></div><div></div><div></div>
+      <div class="grp">2회차 · 지금</div>
+      <div></div>
+    </div>
+    <div class="row hd hd2">
+      <div>#</div><div>조건</div><div>1회차 끝</div>
+      <div class="r2">검사</div><div>검증1 · Opus</div><div class="r2e">검증2 · Sol</div>
+      <div>지금 상태</div>
+    </div>
+
+    <details class="cond">
+      <summary class="row">
+        <div class="id">C1</div>
+        <div class="title">6번째 시도는 잠금 응답(423)<span class="why">테스트 2개 · 1회차부터 충족, 코드가 바뀌어 다시 확인</span></div>
+        <div><span class="s ok">충족</span></div>
+        <div class="r2"><span class="s ok">통과</span><span class="why">2 / 2</span></div>
+        <div><span class="s run">확인 중</span></div>
+        <div class="r2e"><span class="s ok">충족</span></div>
+        <div><span class="s run">재확인 중</span><span class="why">증거 2 / 3</span></div>
+      </summary>
+      <div class="story">
+        <ol class="tl">
+          <li class="ok"><div class="w">14:18 · 1회차 구현·검사</div>테스트 "5회 실패 뒤 6번째 시도 거부", "잠금 응답은 423" 추가, 통과</li>
+          <li class="ok"><div class="w">14:21 · 1회차 검증1·2</div>둘 다 충족 판정 → 중재에서 충족 확정</li>
+          <li class="ok"><div class="w">14:27 · 2회차 검사·검증2</div>수정 뒤에도 테스트 2개 통과, 검증2 충족</li>
+          <li class="run"><div class="w">지금 · 2회차 검증1</div>판정 대기</li>
+        </ol>
+        <div class="small sub">이 조건에 걸린 지적 없음.<br>연결 테스트: <span class="m">test/lockout.test.ts</span> 2개</div>
+      </div>
+    </details>
+
+    <details class="cond" open>
+      <summary class="row">
+        <div class="id">C2</div>
+        <div class="title">성공 로그인 때 실패 횟수 초기화<span class="why">1회차 누락 → 지적 2 → 수정 2 · 테스트 1개 추가</span></div>
+        <div><span class="s bad">미충족</span><span class="why">구현·테스트 없음</span></div>
+        <div class="r2"><span class="s ok">통과</span><span class="why">1 / 1 (새 테스트)</span></div>
+        <div><span class="s run">확인 중</span><span class="why">지금 보는 중</span></div>
+        <div class="r2e"><span class="s ok">충족</span><span class="why">해결 확인</span></div>
+        <div><span class="s run">확인 중</span><span class="why">증거 2 / 3</span></div>
+      </summary>
+      <div class="story">
+        <ol class="tl">
+          <li><div class="w">14:18 · 1회차 구현</div>구현 반환에 이 조건 언급 없음. 연결 테스트 0개</li>
+          <li class="bad"><div class="w">14:21 · 1회차 검증</div>검증2: 미충족 — <a href="#f2">지적 2</a> "성공 로그인 때 실패 횟수를 초기화하지 않음" · 검증1: 판정 없음(놓침)</li>
+          <li class="bad"><div class="w">14:24 · 1회차 중재</div>차단 (a) 요구 누락 → <b>수정 2</b>: login.ts:31에서 0으로 초기화하고 테스트 추가</li>
+          <li><div class="w">14:25 · 2회차 수정</div><span class="m">resetFailures(user.id)</span> 호출, 테스트 "성공 로그인 뒤 실패 횟수 초기화" 추가</li>
+          <li class="ok"><div class="w">14:27 · 2회차 검사·검증2</div>새 테스트 통과(48/48) · 검증2: 해결 확인, 충족</li>
+          <li class="run"><div class="w">지금 · 2회차 검증1</div>"login.ts:31 초기화 위치 확인 중…"</li>
+        </ol>
+        <div>
+          <pre><span class="sub">@@ src/auth/login.ts:28 @@</span>
+   if (ok) {
+<span class="add">+    await resetFailures(user.id);</span>
+     return issueToken(user);</pre>
+          <div class="small" style="margin-top:8px"><a href="#">검증2 리뷰 원문</a> · <a href="#">중재 판단</a> · <a href="#">수정 지시</a> · <a href="#">검증1 실시간 출력</a></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="cond">
+      <summary class="row">
+        <div class="id">C3</div>
+        <div class="title">15분 뒤 자동 해제<span class="why">1회차 반례 발견 → 지적 1 → 수정 1 · 테스트 1개 추가</span></div>
+        <div><span class="s bad">미충족</span><span class="why">테스트는 통과, 반례 있음</span></div>
+        <div class="r2"><span class="s ok">통과</span><span class="why">2 / 2 (새 테스트 1)</span></div>
+        <div><span class="s run">확인 중</span><span class="why">반영 확인, 판정 전</span></div>
+        <div class="r2e"><span class="s ok">충족</span><span class="why">해결 확인</span></div>
+        <div><span class="s run">확인 중</span><span class="why">증거 2 / 3</span></div>
+      </summary>
+      <div class="story">
+        <ol class="tl">
+          <li class="ok"><div class="w">14:18 · 1회차 구현·검사</div>테스트 "잠금 15분 뒤 자동 해제" 추가, 통과</li>
+          <li class="bad"><div class="w">14:21 · 1회차 검증</div>검증1: 미충족 — <a href="#f1">지적 1</a> 해제 시각을 클라이언트 값(req.time)으로 계산, 과거 시각을 보내면 15분 전에 풀림 · 검증2: 충족(놓침)</li>
+          <li class="bad"><div class="w">14:24 · 1회차 중재</div>판정이 갈림 → 재현 절차가 있어 차단 (b) 잘못된 동작 → <b>수정 1</b></li>
+          <li><div class="w">14:25 · 2회차 수정</div><span class="m">Date.now()</span> 기준으로 변경, 테스트 "과거 req.time으로도 잠금 유지" 추가</li>
+          <li class="ok"><div class="w">14:27 · 2회차 검사·검증2</div>테스트 2개 통과 · 검증2 충족</li>
+          <li class="run"><div class="w">14:33 · 2회차 검증1</div>출력에 "lockout.ts:58 서버 시각 사용 확인 — 수정 1 반영됨". 반환 전이라 판정으로 세지 않음</li>
+        </ol>
+        <div>
+          <pre><span class="sub">@@ src/auth/lockout.ts:56 @@</span>
+<span class="del">-  const until = req.time + LOCK_MS;</span>
+<span class="add">+  const until = Date.now() + LOCK_MS;</span></pre>
+          <div class="small" style="margin-top:8px"><a href="#">검증1 리뷰 원문</a> · <a href="#">중재 판단</a> · <a href="#">수정 지시</a></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="cond">
+      <summary class="row">
+        <div class="id">C4</div>
+        <div class="title">기존 테스트 모두 통과<span class="why">검사 명령만으로 판정 (검증 판정 불필요)</span></div>
+        <div><span class="s ok">충족</span><span class="why">기존 43 / 43</span></div>
+        <div class="r2"><span class="s ok">통과</span><span class="why">기존 43 / 43</span></div>
+        <div><span class="s none">해당 없음</span></div>
+        <div class="r2e"><span class="s none">해당 없음</span></div>
+        <div><span class="s ok">충족</span><span class="why">증거 1 / 1</span></div>
+      </summary>
+      <div class="story">
+        <ol class="tl">
+          <li class="ok"><div class="w">14:18 · 1회차 검사</div><span class="m">npm test</span> exit 0 · 46/46 (기존 43 + 새 3)</li>
+          <li class="ok"><div class="w">14:27 · 2회차 검사</div><span class="m">npm test</span> exit 0 · 48/48 (기존 43 + 새 5) · 건너뜀 0</li>
+        </ol>
+        <div class="small sub">로그 <span class="m">logs/r1-check.log</span>, <span class="m">logs/r2-check.log</span></div>
+      </div>
+    </details>
+
+    <div class="row foot">
+      <div></div>
+      <div class="sub">합계</div>
+      <div>충족 2 · 미충족 2</div>
+      <div style="grid-column:4 / span 3" class="r2 r2e">증거 7 / 10 확보 (남은 3은 모두 검증1)</div>
+      <div>충족 1 · 확인 중 3</div>
+    </div>
+  </div>
+  </div>
+</section>
+
+<!-- 3. 과정: 회차마다 무엇을 노렸고 무엇이 해결됐나 -->
+<section style="display:flex;flex-direction:column;gap:8px">
+  <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px">
+    <h2>회차별 과정</h2>
+    <span class="small sub">각 회차가 풀려던 것과 실제로 풀린 것. 단계를 누르면 그 호출의 지시·원문·출력이 열린다.</span>
+  </div>
+  <div class="scroll">
+  <table class="t" style="min-width:760px">
+    <thead><tr>
+      <th style="width:9%">회차</th>
+      <th style="width:25%">풀려던 것</th>
+      <th style="width:36%">거친 단계</th>
+      <th style="width:30%">결과 · 남긴 것</th>
+    </tr></thead>
+    <tbody>
+      <tr>
+        <th scope="row" style="font-weight:500">1회차<div class="small sub" style="font-weight:400">14:12–14:24</div></th>
+        <td>완료 조건 4개 전부 (첫 구현)</td>
+        <td>
+          <div class="steps">
+            <span><a href="#">구현</a> 6:40</span><span><a href="#">검사</a> 46/46</span><span><a href="#">검증1</a> 차단 1</span><span><a href="#">검증2</a> 차단 1</span><span><a href="#">중재</a> 수정 2건</span>
+          </div>
+          <div class="small sub">3파일 · 테스트 3개 추가 · $1.24</div>
+        </td>
+        <td>
+          <div>충족 2 (C1, C4) · <span class="s bad">미충족 2 (C2, C3)</span></div>
+          <div class="small sub">→ 수정 1 (C3 해제 시각), 수정 2 (C2 초기화)<br>보류 1 · 범위 밖 1은 수정 목록에서 제외</div>
+        </td>
+      </tr>
+      <tr class="cur">
+        <th scope="row" style="font-weight:500">2회차<div class="small s run">진행 중</div></th>
+        <td>수정 1 → C3<br>수정 2 → C2<br><span class="small sub">이 2건 밖은 고치지 않음</span></td>
+        <td>
+          <div class="steps">
+            <span><a href="#">수정</a> 2:15</span><span><a href="#">검사</a> 48/48</span><span><a href="#">검증2</a> 차단 없음</span><span><a href="#" class="s run">검증1 진행 4:12</a></span><span class="sub">중재 대기</span>
+          </div>
+          <div class="small sub">2파일 · 테스트 2개 추가 · $0.60 까지</div>
+        </td>
+        <td>
+          <div>수정 2건 반영됨 — 검사 통과, 검증2 해결 확인</div>
+          <div class="small sub">남은 것: 검증1 판정(C1·C2·C3) → 중재<br>새 지적: 비차단 1 (검증2)</div>
+        </td>
+      </tr>
+      <tr class="dim">
+        <th scope="row" style="font-weight:400">3회차<div class="small">마지막</div></th>
+        <td>2회차 중재가 차단을 남길 때만</td>
+        <td>—</td>
+        <td>여기서도 차단이 남으면 "한도 도달"로 끝남</td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- 4. 남은 것 -->
+<section style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px">
+  <div>
+    <h2 style="margin-bottom:6px">통합 준비됨까지 남은 것</h2>
+    <ul class="plain">
+      <li>검증1이 C1·C2·C3에 충족 판정을 반환 <span class="sub">(진행 중, 제한 20분 중 4:12)</span></li>
+      <li>중재가 2회차 지적에서 차단 0건을 확정</li>
+    </ul>
+  </div>
+  <div>
+    <h2 style="margin-bottom:6px">완료 조건과 무관하게 남는 것 <span class="sub small" style="font-weight:400">가져올 때 참고</span></h2>
+    <ul class="plain">
+      <li>보류: 변수 이름 lockCnt → lockCount <span class="sub">(지적 3, 비차단)</span></li>
+      <li>보류: LOCK_MS 상수에 단위 주석 없음 <span class="sub">(지적 5, 비차단, 중재 전)</span></li>
+      <li>범위 밖: 잠금 횟수 지표 추가 제안 <span class="sub">(지적 4, 기록만)</span></li>
+    </ul>
+  </div>
+</section>
+
+<!-- 5. 지적표 -->
+<section style="display:flex;flex-direction:column;gap:8px">
+  <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px">
+    <h2>지적</h2>
+    <span class="small sub">차단 2 (모두 수정됨) · 비차단 2 · 범위 밖 1</span>
+  </div>
+  <div class="scroll">
+  <table class="t" style="min-width:760px">
+    <thead><tr>
+      <th style="width:4%">#</th><th style="width:34%">지적</th><th style="width:8%">조건</th><th style="width:14%">위치</th><th style="width:12%">출처</th><th style="width:13%">중재 판정</th><th style="width:15%">지금</th>
+    </tr></thead>
+    <tbody>
+      <tr id="f1"><td class="sub">1</td><td><a href="#">잠금 해제 시각을 요청 시각 기준으로 계산함. 서버 시각을 써야 함</a></td><td class="m">C3</td><td class="m">lockout.ts:58</td><td>1회차 검증1</td><td><span class="s bad">차단 (b)</span></td><td>수정 1 반영 · <span class="s run">검증1 재확인 중</span></td></tr>
+      <tr id="f2"><td class="sub">2</td><td><a href="#">성공 로그인 때 실패 횟수를 초기화하지 않음</a></td><td class="m">C2</td><td class="m">login.ts:31</td><td>1회차 검증2</td><td><span class="s bad">차단 (a)</span></td><td>수정 2 반영 · <span class="s run">검증1 재확인 중</span></td></tr>
+      <tr><td class="sub">3</td><td>변수 이름 lockCnt → lockCount</td><td class="sub">—</td><td class="m">lockout.ts:12</td><td>1회차 검증1</td><td>비차단</td><td class="sub">보류</td></tr>
+      <tr><td class="sub">4</td><td>잠금 횟수 지표 추가 제안</td><td class="sub">—</td><td class="sub">—</td><td>1회차 검증2</td><td>범위 밖</td><td class="sub">기록만</td></tr>
+      <tr><td class="sub">5</td><td>LOCK_MS 상수에 단위 주석 없음</td><td class="sub">—</td><td class="m">lockout.ts:4</td><td>2회차 검증2</td><td class="sub">중재 전 (검증2: 비차단)</td><td class="sub">대기</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- 6. 접어 둔 것: 실시간 출력, 기록 -->
+<details class="fold">
+  <summary>지금 실행 중 · 검증1 <span class="m">claude-opus-5-5 · high · pid 48213 · 4:12 · 입력 38.2k / 출력 2.1k</span></summary>
+  <pre class="dark"><span style="color:#A1A1AA">14:30:02</span> 수정 1차 항목 2건과 이전 지적 대조 시작
+<span style="color:#A1A1AA">14:30:05</span> › git diff 3f2a1c0 -- src/auth test
+<span style="color:#A1A1AA">14:31:40</span> › npm test -- test/lockout.test.ts
+<span style="color:#A1A1AA">14:31:52</span>   ✓ 5회 실패 뒤 6번째 시도 거부 · ✓ 과거 req.time으로도 잠금 유지
+<span style="color:#A1A1AA">14:31:52</span>   ✓ 성공 로그인 뒤 실패 횟수 초기화 · ✓ 잠금 15분 뒤 자동 해제
+<span style="color:#A1A1AA">14:33:10</span> lockout.ts:58 서버 시각 사용 확인 — 수정 1 반영됨
+<span style="color:#A1A1AA">14:34:14</span> login.ts:31 초기화 위치 확인 중…</pre>
+</details>
+
+<details class="fold">
+  <summary>기록 <span>호출 7 · 검사 2 · 시각순 전체</span></summary>
+  <div class="scroll">
+  <table class="t" style="min-width:620px">
+    <thead><tr><th style="width:10%">시각</th><th style="width:14%">역할</th><th>일</th><th style="width:11%">걸린 시간</th><th style="width:9%">비용</th></tr></thead>
+    <tbody>
+      <tr><td class="m">14:30</td><td>검증1</td><td>2회차 검증 시작</td><td class="s run">진행 중</td><td>—</td></tr>
+      <tr><td class="m">14:27</td><td>검증2</td><td>2회차 검증 끝: C1·C2·C3 충족, 비차단 1</td><td>2:30</td><td>$0.14</td></tr>
+      <tr><td class="m">14:27</td><td>검사</td><td>npm test 통과 48/48</td><td>0:23</td><td>—</td></tr>
+      <tr><td class="m">14:25</td><td>구현</td><td>수정 1·2 반영, 2파일 변경</td><td>2:15</td><td>$0.28</td></tr>
+      <tr><td class="m">14:24</td><td>중재</td><td>1회차 중재: 수정 2건 · 보류 1 · 범위 밖 1</td><td>0:40</td><td>$0.09</td></tr>
+      <tr><td class="m">14:21</td><td>검증1·2</td><td>1회차 검증 끝: 차단 각 1 (C3, C2)</td><td>3:05</td><td>$0.53</td></tr>
+      <tr><td class="m">14:18</td><td>검사</td><td>npm test 통과 46/46</td><td>0:21</td><td>—</td></tr>
+      <tr><td class="m">14:12</td><td>구현</td><td>구현 시작 (격리 사본 생성, 기준 3f2a1c0)</td><td>6:40</td><td>$0.62</td></tr>
+    </tbody>
+  </table>
+  </div>
+</details>
+
+</main>
+
+<aside aria-label="작업 정보">
+  <section>
+    <h2 style="margin-bottom:8px">작업 파일</h2>
+    <dl>
+      <dt>목적</dt><dd>로그인을 5회 연속 실패하면 계정을 15분 잠근다</dd>
+      <dt>완료 조건</dt><dd>C1–C4 <span class="sub">(가운데 표)</span></dd>
+      <dt>비범위</dt><dd>관리자 잠금 해제 화면, 알림 메일</dd>
+      <dt>소유 경로</dt><dd class="m">src/auth/** · test/lockout.test.ts</dd>
+      <dt>검사 명령</dt><dd class="m">npm test</dd>
+    </dl>
+  </section>
+  <section>
+    <h2 style="margin-bottom:8px">역할 · 한도</h2>
+    <dl>
+      <dt>구현</dt><dd>Opus 5.5 · high</dd>
+      <dt>검증1</dt><dd>Opus 5.5 · high</dd>
+      <dt>검증2</dt><dd>Sol (codex)</dd>
+      <dt>중재</dt><dd>Sol (codex)</dd>
+      <dt>회차</dt><dd>2 / 최대 3</dd>
+      <dt>비용</dt><dd>$1.84 / $5</dd>
+      <dt>호출 제한</dt><dd>20분</dd>
+    </dl>
+  </section>
+  <section>
+    <h2 style="margin-bottom:8px">변경 파일 <span class="sub" style="font-weight:400">3 · +111 −5</span></h2>
+    <div class="m" style="display:grid;grid-template-columns:1fr auto auto auto;gap:4px 8px">
+      <a href="#">src/auth/lockout.ts</a><span class="sub">C1 C3</span><span class="add">+41</span><span class="del">−3</span>
+      <a href="#">src/auth/login.ts</a><span class="sub">C2</span><span class="add">+12</span><span class="del">−2</span>
+      <a href="#">test/lockout.test.ts</a><span class="sub">C1–C3</span><span class="add">+58</span><span class="del">−0</span>
+    </div>
+    <div style="margin-top:8px"><a href="#">전체 diff 보기</a></div>
+  </section>
+  <section>
+    <h2 style="margin-bottom:8px">위치</h2>
+    <div class="m" style="overflow-wrap:anywhere">원본 /home/dev/api-server<br>격리 사본 ~/logpose/data/work/T-0142</div>
+  </section>
+</aside>
+
+</div>
+</body>
+</html>
