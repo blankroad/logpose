@@ -1,0 +1,107 @@
+// 작업 파일 검증 (DESIGN.md 2). 파일 시스템에 쓰지 않는다.
+import fs from 'node:fs';
+import path from 'node:path';
+import { toplevel } from './git.js';
+
+export const ROLES = ['impl', 'rev1', 'rev2', 'med'];
+export const DEFAULT_LIMITS = { maxRounds: 3, maxUsd: 5, callTimeoutMin: 20 };
+
+const isStr = (v) => typeof v === 'string' && v.trim() !== '';
+const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * raw → { ok, task, errors: [{ field, message }] }. task는 기본값을 채운 정규화본.
+ * cwd: 상대 repo 경로의 기준 (기본 process.cwd()).
+ */
+export function validateTask(raw, { cwd = process.cwd() } = {}) {
+  const errors = [];
+  const err = (field, message) => errors.push({ field, message });
+  if (!isObj(raw)) return { ok: false, errors: [{ field: '(전체)', message: 'JSON 객체가 아님' }] };
+
+  const need = (f, check, what) => {
+    if (raw[f] === undefined || raw[f] === null) err(f, '필수 필드가 없음');
+    else if (!check(raw[f])) err(f, what);
+  };
+  need('title', isStr, '비어 있지 않은 문자열이어야 함');
+  need('purpose', isStr, '비어 있지 않은 문자열이어야 함');
+  need('check', isStr, '비어 있지 않은 문자열(검사 명령)이어야 함');
+  need('owned', (v) => Array.isArray(v) && v.every(isStr), '문자열 배열이어야 함');
+  need('repo', isStr, '비어 있지 않은 문자열(경로)이어야 함');
+  need('conditions', (v) => Array.isArray(v) && v.length > 0, '항목이 하나 이상인 배열이어야 함');
+  need('roles', isObj, '객체여야 함');
+
+  let repo = null;
+  if (isStr(raw.repo)) {
+    const abs = path.resolve(cwd, raw.repo);
+    let real = null;
+    try {
+      real = fs.realpathSync(abs);
+    } catch {
+      err('repo', `경로가 없음 (${abs})`);
+    }
+    if (real) {
+      const top = toplevel(real);
+      if (!top) err('repo', `git 저장소가 아님 (${real})`);
+      else if (fs.realpathSync(top) !== real) err('repo', `git 저장소의 최상위가 아님 (최상위: ${top})`);
+      else repo = real;
+    }
+  }
+
+  const conditions = [];
+  if (Array.isArray(raw.conditions)) {
+    const seen = new Set();
+    raw.conditions.forEach((c, i) => {
+      const f = `conditions[${i}]`;
+      if (!isObj(c)) return err(f, '객체여야 함');
+      if (!isStr(c.id)) err(`${f}.id`, '필수 필드가 없음 (비어 있지 않은 문자열)');
+      else if (seen.has(c.id)) err(`${f}.id`, `조건 id 중복 (${c.id})`);
+      else seen.add(c.id);
+      if (!isStr(c.text)) err(`${f}.text`, '필수 필드가 없음 (비어 있지 않은 문자열)');
+      if (c.verify !== 'check' && c.verify !== 'review') err(`${f}.verify`, `check | review 중 하나여야 함 (${JSON.stringify(c.verify)})`);
+      conditions.push({ id: c.id, text: c.text, verify: c.verify });
+    });
+  }
+
+  const roles = {};
+  if (isObj(raw.roles)) {
+    for (const r of ROLES) {
+      const v = raw.roles[r];
+      const f = `roles.${r}`;
+      if (!isObj(v)) {
+        err(f, v === undefined ? '필수 필드가 없음' : '객체여야 함');
+        continue;
+      }
+      if (v.kind !== 'claude' && v.kind !== 'codex') err(`${f}.kind`, `claude | codex 중 하나여야 함 (${JSON.stringify(v.kind)})`);
+      if (!isStr(v.model)) err(`${f}.model`, '필수 필드가 없음 (모델 이름)');
+      if (v.effort !== undefined && v.effort !== null && !isStr(v.effort)) err(`${f}.effort`, '문자열이어야 함');
+      roles[r] = { kind: v.kind, model: v.model, ...(isStr(v.effort) ? { effort: v.effort } : {}) };
+    }
+  }
+
+  const limits = { ...DEFAULT_LIMITS };
+  if (raw.limits !== undefined) {
+    if (!isObj(raw.limits)) err('limits', '객체여야 함');
+    else {
+      for (const k of Object.keys(DEFAULT_LIMITS)) {
+        const v = raw.limits[k];
+        if (v === undefined) continue;
+        const okv = typeof v === 'number' && Number.isFinite(v) && v > 0 && (k !== 'maxRounds' || Number.isInteger(v));
+        if (!okv) err(`limits.${k}`, `양수${k === 'maxRounds' ? ' 정수' : ''}여야 함 (${JSON.stringify(v)})`);
+        else limits[k] = v;
+      }
+    }
+  }
+
+  let nonScope = [];
+  if (raw.nonScope !== undefined) {
+    if (!Array.isArray(raw.nonScope) || !raw.nonScope.every((s) => typeof s === 'string')) err('nonScope', '문자열 배열이어야 함');
+    else nonScope = raw.nonScope;
+  }
+
+  if (errors.length) return { ok: false, errors };
+  return {
+    ok: true,
+    errors: [],
+    task: { title: raw.title, repo, purpose: raw.purpose, conditions, nonScope, owned: raw.owned, check: raw.check, roles, limits },
+  };
+}

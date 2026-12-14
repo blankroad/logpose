@@ -1,0 +1,66 @@
+#!/usr/bin/env node
+// 가짜 claude·codex. 첫 인수가 exec면 codex, 아니면 claude 흉내.
+// 지시문 첫 줄 [logpose role=… round=… attempt=…]으로 역할을 알고, FAKE_SCENARIO(JSON)에서
+// `역할:회차:attempt` → `역할:회차` → `역할` 순으로 응답을 찾는다.
+// 응답: { result, raw, write:{상대경로:내용}, writeAbs:{절대경로:내용}, child:pid기록경로, sleepMs, delayStartMs, usd, exit, isError }
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const argv = process.argv.slice(2);
+const codex = argv[0] === 'exec';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
+
+let prompt = '';
+for await (const chunk of process.stdin) prompt += chunk;
+const m = /^\[logpose role=(\w+) round=(\d+) attempt=(\d+)\]/.exec(prompt) || [];
+const [role, round, attempt] = [m[1], m[2], m[3]];
+const sc = JSON.parse(fs.readFileSync(process.env.FAKE_SCENARIO, 'utf8'));
+const entry = sc[`${role}:${round}:${attempt}`] ?? sc[`${role}:${round}`] ?? sc[role];
+if (entry?.delayStartMs) await sleep(entry.delayStartMs); // 시작(호출 기록)이 늦는 가짜
+
+if (process.env.FAKE_ARGS) {
+  fs.appendFileSync(process.env.FAKE_ARGS, `${JSON.stringify({ kind: codex ? 'codex' : 'claude', argv, role, round: Number(round), attempt: Number(attempt), cwd: process.cwd(), prompt })}\n`);
+}
+if (!entry) {
+  process.stderr.write(`시나리오에 ${role}:${round}:${attempt} 응답이 없음\n`);
+  process.exit(3);
+}
+
+const session = `fake-${role}-${round}-${attempt}`;
+if (codex) out({ type: 'thread.started', thread_id: session });
+else out({ type: 'system', subtype: 'init', session_id: session });
+
+for (const [p, c] of Object.entries(entry.write || {})) {
+  fs.mkdirSync(path.dirname(p) || '.', { recursive: true });
+  fs.writeFileSync(p, c);
+}
+for (const [p, c] of Object.entries(entry.writeAbs || {})) fs.writeFileSync(p, c);
+if (entry.child) {
+  const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  fs.writeFileSync(entry.child, JSON.stringify({ leader: process.pid, child: c.pid }));
+}
+if (codex) out({ type: 'item.completed', item: { type: 'agent_message', text: '작업 중' } });
+else out({ type: 'assistant', message: { content: [{ type: 'text', text: '작업 중' }] } });
+if (entry.sleepMs) await sleep(entry.sleepMs);
+
+const text = entry.raw !== undefined ? entry.raw : JSON.stringify(entry.result);
+if (codex) {
+  const o = argv[argv.indexOf('-o') + 1];
+  if (entry.exit) process.exit(entry.exit);
+  fs.writeFileSync(o, text);
+  out({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20 } });
+} else {
+  out({
+    type: 'result',
+    subtype: entry.isError ? 'error_during_execution' : 'success',
+    is_error: !!entry.isError,
+    result: entry.raw !== undefined ? entry.raw : '',
+    structured_output: entry.raw !== undefined ? undefined : entry.result,
+    total_cost_usd: entry.usd ?? 0.01,
+    session_id: session,
+    usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 5, output_tokens: 7 },
+  });
+}
+process.exit(entry.exit || 0);

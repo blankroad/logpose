@@ -1,0 +1,202 @@
+// 앱이 계산하는 상태 (DESIGN.md 5). 모두 상태 객체 하나를 입력으로 받는 순수 함수다.
+// 세는 것은 채택된 호출(round의 역할 칸이 가리키는 status 'ok' 호출)의 구조화 반환과 검사 결과뿐이다.
+
+const resultOf = (st, n) => {
+  if (n == null) return null;
+  const c = st.calls.find((x) => x.n === n);
+  return c && c.status === 'ok' ? c.result : null;
+};
+
+/** 그 회차 중재에서 fix로 남은 차단 지적의 조건 id 집합 */
+function fixedBlocking(st, round) {
+  const med = resultOf(st, round.med);
+  if (!med) return new Set();
+  const findings = [...(resultOf(st, round.rev1)?.findings || []), ...(resultOf(st, round.rev2)?.findings || [])];
+  const byId = new Map(findings.map((f) => [f.id, f]));
+  const out = new Set();
+  for (const d of med.decisions) {
+    const f = byId.get(d.finding);
+    if (d.decision === 'fix' && f?.severity === 'blocking' && f.condition) out.add(f.condition);
+  }
+  return out;
+}
+
+/**
+ * 회차 r의 조건별 상태: [{ id, verify, status: met|unmet|checking, have, need, judges:{check, rev1, rev2} }]
+ * judges 값: met | unmet | unknown | null(아직). check 조건은 검사만(need 1), review 조건은 검사·검증1·검증2(need 3).
+ */
+export function conditionRound(st, r) {
+  const round = st.rounds.find((x) => x.n === r);
+  if (!round) return st.task.conditions.map((c) => ({ id: c.id, verify: c.verify, status: 'n/a', have: 0, need: c.verify === 'check' ? 1 : 3, judges: { check: null, rev1: null, rev2: null } }));
+  const chk = resultOf(st, round.check);
+  const check = chk ? (chk.pass ? 'met' : 'unmet') : null;
+  const revs = ['rev1', 'rev2'].map((k) => resultOf(st, round[k]));
+  const fixed = fixedBlocking(st, round);
+  return st.task.conditions.map((c) => {
+    if (c.verify === 'check') {
+      return { id: c.id, verify: c.verify, status: check || 'checking', have: check ? 1 : 0, need: 1, judges: { check, rev1: null, rev2: null } };
+    }
+    const [rev1, rev2] = revs.map((v) => (v ? v.conditions.find((x) => x.id === c.id)?.status || 'unknown' : null));
+    const js = [check, rev1, rev2];
+    const status = js.includes('unmet') || fixed.has(c.id) ? 'unmet' : js.every((j) => j === 'met') ? 'met' : 'checking';
+    return { id: c.id, verify: c.verify, status, have: js.filter((j) => j !== null).length, need: 3, judges: { check, rev1, rev2 } };
+  });
+}
+
+/** 조건 표: [{ id, text, verify, rounds:[{round, status, have, need, judges}], now:{status, have, need} }] */
+export function conditionTable(st) {
+  const per = st.rounds.map((round) => ({ round: round.n, rows: round.snapshot || conditionRound(st, round.n) }));
+  return st.task.conditions.map((c) => {
+    const rounds = per.map((p) => ({ round: p.round, ...strip(p.rows.find((x) => x.id === c.id)) }));
+    const last = rounds.at(-1);
+    return {
+      id: c.id,
+      text: c.text,
+      verify: c.verify,
+      rounds,
+      now: last ? { status: last.status, have: last.have, need: last.need } : { status: 'n/a', have: 0, need: c.verify === 'check' ? 1 : 3 },
+    };
+  });
+}
+const allFindings = (st, round) =>
+  ['rev1', 'rev2'].flatMap((k) => (resultOf(st, round[k])?.findings || []).map((f) => ({ ...f, source: k })));
+
+/**
+ * 지적의 일생: [{ id, round, source, condition, severity, criterion, file, line, text, reason,
+ *   decision:{decision, criterion, reason}|null, fix:{id, instruction, round}|null, followUp:{round, status, judges}|null, now }]
+ * now: pending(중재 전) | held | recorded | open(수정 대기) | applied(조건 없는 수정이 반영됨) | checking | resolved | unresolved
+ */
+export function findingLives(st) {
+  const out = [];
+  for (const round of st.rounds) {
+    const med = resultOf(st, round.med);
+    const next = st.rounds.find((x) => x.n === round.n + 1);
+    const nextRows = next ? next.snapshot || conditionRound(st, next.n) : null;
+    for (const f of allFindings(st, round)) {
+      const d = med?.decisions.find((x) => x.finding === f.id) || null;
+      const fx = med?.fixes.find((x) => x.findings.includes(f.id)) || null;
+      const row = nextRows && f.condition ? nextRows.find((x) => x.id === f.condition) : null;
+      let now;
+      if (!med) now = 'pending';
+      else if (!d) now = 'recorded';
+      else if (d.decision === 'hold') now = 'held';
+      else if (d.decision === 'record') now = 'recorded';
+      else if (!next) now = 'open';
+      else if (!f.condition) now = resultOf(st, next.work) ? 'applied' : 'open';
+      else now = { met: 'resolved', unmet: 'unresolved' }[row?.status] || 'checking';
+      out.push({
+        id: f.id,
+        round: round.n,
+        source: f.source,
+        condition: f.condition,
+        severity: f.severity,
+        criterion: f.criterion,
+        file: f.file,
+        line: f.line,
+        text: f.text,
+        reason: f.reason,
+        decision: d ? { decision: d.decision, criterion: d.criterion, reason: d.reason } : null,
+        fix: d?.decision === 'fix' && fx ? { id: fx.id, instruction: fx.instruction, round: round.n + 1 } : null,
+        followUp: d?.decision === 'fix' && next ? { round: next.n, status: row?.status ?? null, judges: row?.judges ?? null } : null,
+        now,
+      });
+    }
+  }
+  return out;
+}
+
+const ms = (c) => (c.startedAt && c.endedAt ? Date.parse(c.endedAt) - Date.parse(c.startedAt) : null);
+const sumUsd = (calls) => calls.reduce((s, c) => s + (typeof c.usd === 'number' ? c.usd : 0), 0);
+const statusMap = (rows) => Object.fromEntries(rows.map((x) => [x.id, x.status]));
+
+/**
+ * 회차 요약: [{ round, aimed:{kind, fixes, conditions}, steps:[{n, role, attempt, status, ms, usd}], ms, usd, usdUnknown,
+ *   result:{ conditions:{id:status}, changes:[{id, from, to}], newFindings, blocking, fixes, outcome } }]
+ */
+export function roundSummaries(st) {
+  let prev = null;
+  return st.rounds.map((round) => {
+    const calls = st.calls.filter((c) => c.round === round.n);
+    const prevMed = round.n > 1 ? resultOf(st, st.rounds.find((x) => x.n === round.n - 1)?.med) : null;
+    const fixes = prevMed?.fixes || [];
+    const aimed =
+      round.n === 1
+        ? { kind: 'impl', fixes: [], conditions: st.task.conditions.map((c) => c.id) }
+        : { kind: 'fix', fixes, conditions: [...new Set(fixes.map((f) => f.condition).filter(Boolean))] };
+    const rows = round.snapshot || conditionRound(st, round.n);
+    const cur = statusMap(rows);
+    const changes = Object.entries(cur)
+      .filter(([id, s]) => (prev ? prev[id] : null) !== s)
+      .map(([id, to]) => ({ id, from: prev ? prev[id] : null, to }));
+    prev = cur;
+    const fs = allFindings(st, round);
+    const starts = calls.map((c) => Date.parse(c.startedAt)).filter(Number.isFinite);
+    const ends = calls.map((c) => Date.parse(c.endedAt)).filter(Number.isFinite);
+    const med = resultOf(st, round.med);
+    return {
+      round: round.n,
+      aimed,
+      steps: calls.map((c) => ({ n: c.n, role: c.role, attempt: c.attempt, status: c.status, ms: ms(c), usd: c.usd ?? null })),
+      ms: starts.length && ends.length ? Math.max(...ends) - Math.min(...starts) : null,
+      usd: sumUsd(calls),
+      usdUnknown: calls.filter((c) => c.kind === 'codex' && c.usd == null).length,
+      result: {
+        conditions: cur,
+        changes,
+        newFindings: fs.length,
+        blocking: fs.filter((f) => f.severity === 'blocking').length,
+        fixes: med ? med.fixes.length : null,
+        outcome: round.outcome ?? null,
+      },
+    };
+  });
+}
+
+/**
+ * 남은 것: { now:{status, round, running, blocked}, toReady:{ waiting:[{id, missing}], openFixes:[지적] }, outside:[지적 + why] }
+ * toReady는 READY까지 남은 것(지금 회차의 대기 판정, 마지막 중재에서 fix로 남은 지적), outside는 조건 밖으로 남는 것.
+ */
+export function remaining(st) {
+  const lives = findingLives(st);
+  const done = st.status === 'READY' || st.status === 'DONE';
+  const cur = st.rounds.at(-1);
+  const waiting = [];
+  if (!done && cur) {
+    // 상태와 무관하게(이미 unmet이어도) 아직 오지 않은 판정이 있는 조건
+    for (const row of cur.snapshot || conditionRound(st, cur.n)) {
+      const missing = Object.entries(row.judges)
+        .filter(([k, v]) => v === null && (row.verify === 'review' || k === 'check'))
+        .map(([k]) => k);
+      if (missing.length) waiting.push({ id: row.id, missing });
+    }
+  }
+  const mediated = [...st.rounds].reverse().find((r) => resultOf(st, r.med));
+  const openFixes = !done && mediated && mediated.outcome !== 'READY' ? lives.filter((l) => l.round === mediated.n && l.decision?.decision === 'fix') : [];
+  const outside = lives
+    .filter((l) => l.decision?.decision !== 'fix' && (l.decision || l.severity !== 'blocking'))
+    .map((l) => ({ ...l, why: l.decision ? l.decision.decision : l.severity }));
+  return {
+    now: { status: st.status, round: cur?.n ?? 0, running: st.calls.filter((c) => c.status === 'running').map((c) => c.role), blocked: st.blocked ?? null },
+    toReady: { waiting, openFixes },
+    outside,
+  };
+}
+
+/** 목록용 한 줄: { id, title, status, round, met, total, usd, usdUnknown, blocked } (met은 지금 회차 기준) */
+export function overview(st) {
+  const cur = st.rounds.at(-1);
+  const rows = cur ? cur.snapshot || conditionRound(st, cur.n) : [];
+  return {
+    id: st.id,
+    title: st.title ?? st.task.title,
+    status: st.status,
+    round: cur?.n ?? 0,
+    met: rows.filter((r) => r.status === 'met').length,
+    total: st.task.conditions.length,
+    usd: sumUsd(st.calls),
+    usdUnknown: st.calls.filter((c) => c.kind === 'codex' && c.usd == null).length,
+    blocked: st.blocked ?? null,
+  };
+}
+
+const strip = (x) => (x ? { status: x.status, have: x.have, need: x.need, judges: x.judges } : { status: 'n/a', have: 0, need: 0, judges: {} });
