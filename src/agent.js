@@ -4,7 +4,7 @@
 // maxBudgetUsd: 이 호출에 쓸 수 있는 남은 비용 상한 (없으면 상한 없음). claude -p --max-budget-usd 로 넘긴다.
 // protect: 에이전트가 쓰면 안 되는 경로 [{ path, dir }] (원본 저장소·앱 상태·승인 기록). 실행 단계에서 거부 규칙으로 넘긴다.
 // signal: 중단 신호. 오면 프로세스 그룹을 종료하고, 그룹이 모두 사라진 뒤에 돌려준다. onSpawn(pgid, match)/onExit(pgid, reaped): 자식 기록용.
-// sandbox: { profile, bin } 실행 경계 (src/sandbox.js). 주면 claude를 그 안에서 띄운다 (쓰기 거부를 OS가 강제).
+// sandbox: { bin, profile | args } 실행 경계 (src/sandbox.js). 주면 claude를 그 안에서 띄운다 (쓰기 거부를 OS가 강제).
 // 결과의 reaped=false: 자식 그룹이 끝났는지 확인하지 못함 (호출부가 기록·잠금을 유지한다).
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -67,7 +67,9 @@ export class ClaudeCliAgent {
       const [bin, argv] = wrap(sandbox, this.bin, args);
       const child = spawn(bin, argv, { cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
       life = guard(child, { signal, onSpawn: onSpawn && ((g) => onSpawn(g, path.basename(this.bin))) });
-      child.on('exit', () => child.pid && signalGroup(child.pid, 'SIGKILL'));
+      // 리더가 끝나면 남은 그룹을 정리한다. 단 중단 중(SIGTERM 유예)에는 유예 끝의 SIGKILL에 맡긴다: Linux bwrap은 경계 프로세스가
+      // 리더라 SIGTERM에 먼저 끝나므로, 여기서 바로 죽이면 claude가 유예를 받지 못한다.
+      child.on('exit', () => child.pid && !life.aborted && signalGroup(child.pid, 'SIGKILL'));
       const timer = setTimeout(() => {
         timedOut = true;
         signalGroup(child.pid, 'SIGKILL');

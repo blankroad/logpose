@@ -1003,9 +1003,12 @@ test('수정1-3: 중단 때 자식 종료를 확인하지 못하면(모의) 기�
   const running = toRunning(runner, t);
   await until(() => c.pids(), 5000, '가짜 claude 시작');
   const { leader, kid } = c.pids();
+  // 기록된 그룹 번호 (macOS는 claude가 리더, Linux bwrap은 경계 프로세스가 리더라 claude pid와 다르다)
+  await until(() => t.procs?.length, 5000, '그룹 기록');
+  const pgid = t.procs[0].pgid;
   proc.sys.reapMs = 300;
   proc.sys.kill = (pid, sig) => {
-    if (pid === -leader && sig === 0) return true; // 이 시험의 그룹만 "계속 살아 있음"
+    if (pid === -pgid && sig === 0) return true; // 이 시험의 그룹만 "계속 살아 있음"
     return kill(pid, sig);
   };
   runner.act(t.id, 'abort');
@@ -1015,7 +1018,7 @@ test('수정1-3: 중단 때 자식 종료를 확인하지 못하면(모의) 기�
   assert.equal(t.phase, 'aborting', '종료를 확인하지 못하면 aborted로 바꾸지 않음');
   assert.deepEqual(
     t.procs.map((p) => p.pgid),
-    [leader],
+    [pgid],
     '그룹 기록 유지',
   );
   assert.match(t.abortWait.reason, /종료를 확인하지 못함/);
@@ -1212,7 +1215,9 @@ test('[OS 경계] 수정1-5: 실행 단계 경계 — 에이전트 프로세스�
   const r = probe.result();
   assert.equal(r.workspace, 'ok', '격리 공간 쓰기는 허용');
   assert.equal(r.tmp, 'ok', '그 밖의 임시 폴더 쓰기는 허용');
-  for (const k of ['origin', 'originGit', 'taskJson', 'newTask', 'relative', 'approvals', 'lease', 'repos', 'logpose', 'read:key']) assert.equal(r[k], 'EPERM', `${k} 거부 (${r[k]})`);
+  // 거부 오류: macOS sandbox-exec는 EPERM, Linux bwrap은 읽기 전용 묶음이라 EROFS(쓰기)·EACCES(가린 키 읽기)
+  for (const k of ['origin', 'originGit', 'taskJson', 'newTask', 'relative', 'approvals', 'lease', 'repos', 'logpose', 'read:key'])
+    assert.ok(['EPERM', 'EROFS', 'EACCES'].includes(r[k]), `${k} 거부 (${r[k]})`);
   assert.ok(!fs.existsSync(path.join(repo, 'probe.txt')));
   assert.ok(!fs.existsSync(path.join(tasks, 'forged.json')));
   assert.ok(!fs.existsSync(path.join(tasks, 'rel.txt')));

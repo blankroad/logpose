@@ -304,7 +304,7 @@ export function progress(t) {
 
 export class Runner {
   /**
-   * sandbox: { bin } 실행 경계 도구 (기본 /usr/bin/sandbox-exec). 쓸 수 없으면 에이전트·관문을 띄우지 않고 막는다 (fail-closed).
+   * sandbox: { bin } 실행 경계 도구 (기본 macOS /usr/bin/sandbox-exec, Linux PATH의 bwrap). 쓸 수 없으면 에이전트·관문을 띄우지 않고 막는다 (fail-closed).
    * { testOnlyNoBoundary: true }: 시험 전용 — 경계 없이 띄운다. 경계 도구를 쓸 수 없는 검증 환경에서 가짜 백엔드의
    * 실행기·회귀 시험을 돌리려고만 쓴다. CLI·서버는 이 값을 넘기지 않는다 (운영은 항상 경계 필수).
    * reviewer: M5 교차 검토 백엔드 (src/review.js의 run() 모양, 예: CodexReviewer). 없으면 검토를 켠 작업은 검토 불가로 분류된다.
@@ -3087,11 +3087,11 @@ export class Runner {
     const wsReal = realOr(ws);
     return {
       bin: this.sandboxBin,
-      profile: SB.profile({
-        deny: [realOr(t.repo), common, this.store.dir].filter(Boolean),
+      ...SB.rules({
+        deny: [realOr(t.repo), common, realOr(this.store.dir)].filter(Boolean),
         allow: [wsReal, ...allow.map(realOr)],
         denyInAllow: [path.join(wsReal, '.git', 'refs', 'logpose')],
-        denyRead: [this.store.keyFile],
+        denyRead: [realOr(this.store.keyFile)],
       }),
     };
   }

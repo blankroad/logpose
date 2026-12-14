@@ -10,7 +10,7 @@ const TAIL = 8000;
  * signal: 중단 신호 (오면 프로세스 그룹에 SIGTERM → 1.5초 뒤 SIGKILL). onSpawn(pgid, match)/onExit(pgid, reaped): 자식 기록용.
  * 명령(리더)이 끝나면 그룹에 남은 백그라운드 프로세스도 종료하고, 그룹이 모두 사라진 뒤에 돌려준다.
  * 사라졌는지 확인하지 못하면 결과의 reaped=false (호출부가 기록·잠금을 유지한다).
- * sandbox: { profile, bin } 실행 경계 (src/sandbox.js). 주면 그 안에서 실행한다.
+ * sandbox: { bin, profile | args } 실행 경계 (src/sandbox.js). 주면 그 안에서 실행한다.
  */
 export function runCommand(cmd, cwd, { timeoutMs = 600_000, logFile, signal, onSpawn, onExit, sandbox } = {}) {
   return new Promise((resolve) => {
@@ -40,8 +40,9 @@ export function runCommand(cmd, cwd, { timeoutMs = 600_000, logFile, signal, onS
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     life = guard(child, { signal, onSpawn: onSpawn && ((g) => onSpawn(g, '/bin/sh')) });
-    // 리더가 끝나면 남은 백그라운드 프로세스를 정리한다 (출력 파이프를 쥔 손자가 있으면 close가 오지 않는다)
-    child.on('exit', () => child.pid && signalGroup(child.pid, 'SIGKILL'));
+    // 리더가 끝나면 남은 백그라운드 프로세스를 정리한다 (출력 파이프를 쥔 손자가 있으면 close가 오지 않는다).
+    // 중단 중(SIGTERM 유예)에는 유예 끝의 SIGKILL에 맡긴다 (Linux bwrap은 경계 프로세스가 리더라 SIGTERM에 먼저 끝난다)
+    child.on('exit', () => child.pid && !life.aborted && signalGroup(child.pid, 'SIGKILL'));
     const onData = (d) => {
       log?.write(d);
       tail = (tail + d.toString()).slice(-TAIL);

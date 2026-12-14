@@ -1,6 +1,6 @@
 ---
 name: logpose
-description: logpose(앱이 claude -p를 단계별로 부리고 테스트·린트를 직접 판정하는 에이전트 개발 하네스)로 저장소 변경 작업을 돌린다. 서버 띄우기, 작업 만들기, 의도·계획 승인과 수락을 사용자에게 받아 중계, 진행 대기, 막힘 처리, 원본으로 가져오기까지 다룬다. 사용자가 "logpose로", "하네스로 구현해", "앱으로 돌려"처럼 요청하거나, task-team 코딩 작업의 구현 엔진으로 logpose를 고른 경우 사용한다.
+description: logpose(앱이 claude -p를 단계별로 부리고 테스트·린트를 직접 판정하는 에이전트 개발 하네스)로 저장소 변경 작업을 돌린다. 서버 띄우기, 작업 만들기, 의도·계획 승인과 수락을 사용자에게 받아 중계, 진행 대기, 막힘 처리, 원본으로 가져오기까지 다룬다. 저장소·빌드가 SSH 원격 리눅스에 있고 메인·Herdr가 윈도우 등 다른 기기에 있는 경우(터널로 원격 서버를 부림)도 다룬다. 사용자가 "logpose로", "하네스로 구현해", "앱으로 돌려"처럼 요청하거나, task-team 코딩 작업의 구현 엔진으로 logpose를 고른 경우 사용한다.
 ---
 
 # logpose 운전
@@ -31,6 +31,22 @@ logpose는 강제를 앱 코드에 둔 개발 하네스다. 이 스킬은 그 �
 | `lp diff <id> [n]` | 검증본 n(기본 마지막)의 시작 대비 변경 파일과 diff |
 | `lp url <id>` | 화면 주소 |
 
+## 0. 실행 위치 (먼저 정한다)
+
+logpose 서버·`claude -p`·실행 경계·git·관문 명령(테스트·빌드·린트)은 모두 **저장소가 있는 기기**에서 돈다. 너(메인)와 Herdr가 그 기기에 없으면(예: 윈도우 메인 + SSH 리눅스) 원격 방식을 쓴다. 처음 한 번 사용자에게 확인하고 기억한다: 저장소가 있는 기기, SSH 호스트(`~/.ssh/config` 별칭 권장), 그 기기의 logpose 경로(`<원격 logpose>`).
+
+| | 로컬 (같은 기기) | 원격 (윈도우 메인 + SSH 리눅스) |
+| --- | --- | --- |
+| 서버 | Herdr 패인에서 `node bin/todo.js serve` | Herdr 패인에서 `ssh -L` 터널을 열고 원격에서 serve (아래 1-2) |
+| `lp` | `node <logpose>/skills/logpose/scripts/lp.mjs` | 메인 기기에 Node 20+가 있으면 같은 명령(터널로 `127.0.0.1`에 닿는다). 없으면 `ssh <host> node <원격 logpose>/skills/logpose/scripts/lp.mjs` |
+| `repo`·경로 | 로컬 절대 경로 | **리눅스 절대 경로**(`/home/...`). 윈도우 경로(`C:\...`)를 넣지 않는다 |
+| 저장소 확인 | `git -C <repo> ...` | `ssh <host> git -C <repo> ...` |
+| 화면 | `http://127.0.0.1:4777` | 같은 주소 (터널) |
+
+원격 기기 준비는 한 번 확인한다: `ssh <host> 'node --version; bwrap --version; claude --version; git --version'`.
+- Node는 20 이상. `claude`는 그 기기에서 로그인돼 있어야 한다(교차 검토를 켜면 `codex`도).
+- 리눅스의 실행 경계는 bubblewrap(`bwrap`)이다. 없거나 쓸 수 없으면 앱이 에이전트·관문을 띄우지 않고 `blocked`(종류 `sandbox`)로 막는다. 설치(`sudo apt install bubblewrap` 등)와 커널 설정은 사용자가 한다. 너는 사유를 그대로 보이고, 경계를 끄거나 우회하는 방법을 찾지 않는다.
+
 ## 1. 서버
 
 1. `lp status`로 확인한다. 응답하면 그 서버를 쓴다. 다른 세션이 띄운 것일 수 있으니 끄지 않는다.
@@ -40,13 +56,24 @@ logpose는 강제를 앱 코드에 둔 개발 하네스다. 이 스킬은 그 �
    herdr pane run <패인> "node bin/todo.js serve --port 4777"
    herdr pane wait-output <패인> --match "http://127.0.0.1" --timeout 15000
    ```
-   Herdr를 쓸 수 없으면(`HERDR_ENV`가 1이 아님) 사용자에게 터미널에서 `node bin/todo.js serve`를 실행해 달라고 하고 기다린다.
-3. 데이터는 기본 `<logpose>/data`다. `--data`를 바꾸면 이전 작업이 보이지 않는다.
+   원격이면 패인에서 SSH로 원격 서버를 띄우고 같은 연결로 포트를 넘긴다.
+   ```sh
+   herdr pane split --current --direction down --no-focus
+   herdr pane run <패인> "ssh -t -L 4777:127.0.0.1:4777 <host> 'cd <원격 logpose> && node bin/todo.js serve --port 4777'"
+   herdr pane wait-output <패인> --match "http://127.0.0.1" --timeout 30000
+   ```
+   - 메인 기기의 4777이 이미 쓰이면 앞 번호만 바꾼다(`-L 4778:127.0.0.1:4777`, 이후 `lp --port 4778`).
+   - 원격 서버가 이미 떠 있으면(`ssh <host> node <원격 logpose>/skills/logpose/scripts/lp.mjs status`가 응답) 터널만 연다: `ssh -N -L 4777:127.0.0.1:4777 <host>`.
+   - SSH가 비밀번호·호스트 키 확인을 물으면 사용자에게 패인에서 답해 달라고 하고 기다린다.
+   - 이 패인(SSH 연결)을 닫으면 원격 서버도 끝난다. 작업이 도는 동안 닫지 않는다. 끊겼으면 같은 명령으로 다시 띄우고 `lp show <id>`로 상태부터 확인한다.
+
+   Herdr를 쓸 수 없으면(`HERDR_ENV`가 1이 아님) 사용자에게 터미널에서 위 명령(`node bin/todo.js serve` 또는 `ssh -t -L ...`)을 실행해 달라고 하고 기다린다.
+3. 데이터는 기본 `<logpose>/data`(원격이면 원격 기기의 것)다. `--data`를 바꾸면 이전 작업이 보이지 않는다.
 4. 사용자에게 화면 주소(`http://127.0.0.1:4777`)를 알린다. 사용자가 화면에서 직접 결정해도 된다. 그때는 `lp wait`가 바뀐 단계를 잡는다.
 
 ## 2. 작업 만들기
 
-1. **저장소 확인.** git 최상위 경로여야 한다. `git -C <repo> status --short`로 미커밋 변경을 본다. 미커밋 변경도 격리 공간에 그대로 복사된다는 점을 사용자에게 알린다.
+1. **저장소 확인.** 서버 기기의 git 최상위 경로여야 한다. `git -C <repo> status --short`(원격이면 `ssh <host>`를 앞에 붙인다)로 미커밋 변경을 본다. 미커밋 변경도 격리 공간에 그대로 복사된다는 점을 사용자에게 알린다.
 2. **설정 초안.** `lp config <repo>`로 기억된 설정을 읽고 spec을 만든다(아래 형식).
 3. **사용자 확인 (필수).** 다음을 한 표로 보여 주고 확인받는다. task-team의 "작업마다 에이전트 확인" 규칙도 이 확인으로 채운다.
    - 구현 에이전트: `config.model`(빈 값 = claude 기본 모델)과 `effort`
@@ -55,7 +82,7 @@ logpose는 강제를 앱 코드에 둔 개발 하네스다. 이 스킬은 그 �
    - 상한·방식: `maxItemUsd`, `maxTaskUsd`, `maxFailures`, `acceptMode`(`all` / `exceptions`), 문서 양식 `docTemplate`·`docOutput`
    - 린트·타입 검사가 없으면 사유를 적은 `waivers`가 필요하다. 사유는 사용자에게 받는다.
 4. **요청 글.** `request`는 사용자의 말 그대로 쓴다(사용자가 확인한 보충은 덧붙여도 된다). 요구를 미리 쪼개거나 해석해 넣지 않는다. 그것은 의도 확인 단계의 일이다.
-5. spec을 임시 파일로 쓰고 `lp create <파일>`을 실행한다. 출력의 작업 id를 기록한다.
+5. spec을 임시 파일로 쓰고 `lp create <파일>`을 실행한다(SSH로 `lp`를 부를 때는 `ssh <host> node .../lp.mjs create - < <파일>`). 출력의 작업 id를 기록한다.
 
 ```json
 {
@@ -91,7 +118,7 @@ logpose는 강제를 앱 코드에 둔 개발 하네스다. 이 스킬은 그 �
    - `patch`: 원본 작업 트리에만 적용한다. index·HEAD는 그대로다.
    - `branch`: 원본에 `logpose/<작업>` 브랜치를 만들고 항목별 커밋을 둔다. 현재 브랜치는 그대로다.
 2. `lp act <id> import '{"checkpoint":"last","mode":"patch"}'`. 원본이 시작 때와 다르면 앱이 적용 전에 멈춘다. 그 메시지를 그대로 보인다.
-3. `git -C <repo> status`·`git -C <repo> diff --stat`으로 반영을 확인하고 보고한다. 원본에서 테스트를 다시 돌릴지, 커밋할지는 사용자(또는 task-team 통합 절차)가 정한다.
+3. `git -C <repo> status`·`git -C <repo> diff --stat`(원격이면 `ssh <host>`로)으로 반영을 확인하고 보고한다. 원본에서 테스트를 다시 돌릴지, 커밋할지는 사용자(또는 task-team 통합 절차)가 정한다.
 4. 사용자가 원하면 `cleanup`으로 격리 공간을 지운다. 패치 파일은 남는다.
 5. 보고: 작업 id, 항목·검증본 수, 비용, 교차 검토 판정, 가져오기 방식과 원본 변경 파일, 남은 후속 제안.
 

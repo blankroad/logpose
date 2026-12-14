@@ -140,7 +140,7 @@ const BLOCK_HINT = {
   agent: '에이전트가 진행 불가라고 함 → 사유를 사용자에게 보이고 feedback {"text"} 뒤 resume, block-replan, 요구 변경(req-change), 또는 abort',
   procs: '자식 프로세스 종료를 확인하지 못함 → 프로세스를 확인한 뒤 resume',
   tamper: '원본·앱 상태가 바뀐 것을 감지함 → 무엇이 바꿨는지 확인한 뒤 resume (임의로 되돌리지 않는다)',
-  sandbox: '실행 경계(sandbox-exec)를 쓸 수 없음 → 환경 문제. 사용자에게 알린다',
+  sandbox: '실행 경계(macOS sandbox-exec / Linux bwrap)를 쓸 수 없음 → 서버 기기의 환경 문제. 사유를 그대로 보이고 사용자가 고친 뒤 resume (경계를 끄지 않는다)',
   error: '하네스 오류 → 사유를 사용자에게 보이고 resume 또는 abort',
 };
 
