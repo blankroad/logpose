@@ -191,6 +191,13 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 - 접힌 칸: **지금 실행 중**(실시간 출력), **기록**(호출 전체, 최근 먼저).
 - **오른쪽**: 변경 파일(관련 조건·+/−, 누르면 diff). 목적·비범위·소유 경로·검사 명령·역할·한도·위치(원본·기준 커밋·격리 사본)는 "작업 정보" 접힌 칸.
 - 상세 패널: 호출(위에 상태·모델·시간·비용·토큰과 반환 요약, 접힌 칸에 보낸 지시·구조화 반환 원문·출력·실행 정보. 진행 중이면 출력을 펼친 채 1초마다 이어 받음), 지적의 과정(내용·이유·재현 원문은 펼치기), 파일 diff. 출력은 claude stream-json·codex JSONL 이벤트를 사람이 읽는 줄(시작·메시지·도구 호출·도구 결과·권한 거부·끝)로 바꿔 보인다.
+- **우클릭 메뉴**: 누른 자리에 맞는 메뉴가 뜬다. 키보드는 메뉴 키나 Shift+F10으로 열고 화살표·Enter·Esc로 쓴다. 글자를 선택해 두었으면 맨 위에 "선택한 글자 복사". Shift+우클릭과 입력칸 안에서는 브라우저 기본 메뉴.
+  - 저장소 묶음: 접기·펼치기(모두 포함), 경로 복사, 이 저장소로 새 작업.
+  - 작업 줄: 열기, ID 복사, 그 작업의 상태별 동작(중단 / 다시 시도 / 가져오기, 확인창을 거침). 본문 제목 줄도 같다(열기 빼고).
+  - 본문 항목(조건·기다리는 것·남은 것·지적·회차): 펼치기·접기, 상세 열기, 연결 파일 diff, 요약·원문 복사. 기록 행은 호출 상세.
+  - 변경 파일: diff 보기, 경로 복사, 전체 diff. 작업 정보의 줄은 그 값 복사(목록은 한 줄에 하나, 기준 커밋은 전체).
+  - 상세 패널: 지시문·결과·지적 원문·패치 복사, 닫기.
+  - 빈 곳: 새 작업, 새로고침.
 
 ## API
 
@@ -198,7 +205,7 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 
 | 요청 | 응답 |
 | --- | --- |
-| `GET /api/tasks` | `{tasks: [{id, title, repo, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, usdUnknown, callCount, createdAt, updatedAt}]}` |
+| `GET /api/tasks` | `{tasks: [{id, title, repo, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, usdUnknown, callCount, createdAt, updatedAt, actions}]}` (`actions`: 그 상태에서 할 수 있는 동작 `[{op, mode?, label}]`, `headline.actions`와 같음) |
 | `POST /api/tasks` (작업 파일) | 201 `{id, status: "RUNNING"}`. 작업 파일 오류는 400 `{error, errors: [{field, message}]}` |
 | `GET /api/tasks/:id` | 목록 한 줄 + `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작), `changes`, `imported` |
 | `GET /api/tasks/:id/calls/:n` | `{call, prompt, result, raw, lines, logSize, logNext}` |

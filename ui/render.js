@@ -215,6 +215,35 @@ function stepLine(r) {
     .join(' → ');
 }
 
+const stepName = (s) => `${ROLE_KO[s.role] || s.role}${s.attempt > 1 ? `(재${s.attempt})` : ''}`;
+const fixName = (f) => `${f.id}${f.condition ? ` → ${f.condition}` : ''}`;
+const changeText = (r) => (r.result.changes || []).filter((c) => c.from).map((c) => `${c.id} ${COND[c.from]?.[0] || c.from}→${COND[c.to]?.[0] || c.to}`).join(', ');
+const newFindingText = (r) => `새 지적 ${r.result.newFindings} (차단 ${r.result.blocking})${r.result.fixes != null ? ` · 수정 ${r.result.fixes}건` : ''}`;
+/** 회차의 끝 [글자, 색] */
+function outcomeOf(d, r) {
+  if (r.result.outcome) return OUTCOME[r.result.outcome] || [r.result.outcome, 'none'];
+  return { running: ['진행 중', 'run'], blocked: [`막힘 · ${d.blocked?.label || '사유 미상'}`, 'bad'], aborted: ['중단됨', 'none'] }[r.state] || [d.statusText, 'none'];
+}
+
+/** 회차 칸을 펼치면 보이는 내용을 글로 (요약은 원문으로 바꿔): 메뉴의 "원문 복사" */
+export function roundText(d, r) {
+  const full = (say) => say.full.trim() || say.brief;
+  const steps = r.steps
+    .map((s) => [stepName(s), s.status === 'running' ? '진행 중' : s.brief, s.ms != null && dur(s.ms)].filter(Boolean).join(' '))
+    .concat(r.pending.map((p) => `${ROLE_KO[p] || p} 대기`));
+  const changes = changeText(r);
+  return [
+    ['풀려던 것', r.aimed.kind === 'impl' ? '완료 조건 전체 (첫 구현)' : r.aimed.fixes.map((f) => `${fixName(f)} ${full(f.say)}`).join('\n')],
+    ['한 일', r.work && full(r.work)],
+    ['중재', r.med && full(r.med)],
+    ['단계', steps.join(' → ')],
+    ['결과', [countText(r.result.conditions), outcomeOf(d, r)[0], changes && `변화: ${changes}`, newFindingText(r)].filter(Boolean).join(' · ')],
+  ]
+    .filter(([, v]) => v)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join('\n');
+}
+
 /** 회차마다 한 줄. 펼치면 풀려던 것·한 일·중재·단계·결과 */
 export function roundList(d, { open } = {}) {
   const rows = d.rounds
@@ -224,20 +253,15 @@ export function roundList(d, { open } = {}) {
       const aimed =
         r.aimed.kind === 'impl'
           ? '완료 조건 전체 (첫 구현)'
-          : `<ul class="plain">${r.aimed.fixes.map((f) => bullet(f.say, `${key}:${f.id}`, open, { pre: esc(`${f.id}${f.condition ? ` → ${f.condition}` : ''}`) })).join('')}</ul>`;
+          : `<ul class="plain">${r.aimed.fixes.map((f) => bullet(f.say, `${key}:${f.id}`, open, { pre: esc(fixName(f)) })).join('')}</ul>`;
       const steps = r.steps
-        .map((s) => `<span>${callLink(s.n, `${ROLE_KO[s.role] || s.role}${s.attempt > 1 ? `(재${s.attempt})` : ''}`)} ${s.status === 'running' ? tag('진행 중', 'run') : esc(s.brief)}${s.ms != null ? ` <span class="sub">${esc(dur(s.ms))}</span>` : ''}</span>`)
+        .map((s) => `<span>${callLink(s.n, stepName(s))} ${s.status === 'running' ? tag('진행 중', 'run') : esc(s.brief)}${s.ms != null ? ` <span class="sub">${esc(dur(s.ms))}</span>` : ''}</span>`)
         .concat(r.pending.map((p) => `<span class="sub">${esc(ROLE_KO[p] || p)} 대기</span>`))
         .join('');
-      const changes = (r.result.changes || []).filter((c) => c.from).map((c) => `${c.id} ${COND[c.from]?.[0] || c.from}→${COND[c.to]?.[0] || c.to}`);
-      const unfinished = {
-        running: ['진행 중', 'run'],
-        blocked: [`막힘 · ${d.blocked?.label || '사유 미상'}`, 'bad'],
-        aborted: ['중단됨', 'none'],
-      }[r.state] || [d.statusText, 'none'];
-      const outcome = r.result.outcome ? tag(...(OUTCOME[r.result.outcome] || [r.result.outcome, 'none'])) : tag(...unfinished);
+      const changes = changeText(r);
+      const outcome = tag(...outcomeOf(d, r));
       const result = `${esc(countText(r.result.conditions))} · ${outcome}
-<div class="small sub">${changes.length ? `변화: ${esc(changes.join(', '))}<br>` : ''}새 지적 ${r.result.newFindings} (차단 ${r.result.blocking})${r.result.fixes != null ? ` · 수정 ${r.result.fixes}건` : ''}</div>`;
+<div class="small sub">${changes ? `변화: ${esc(changes)}<br>` : ''}${esc(newFindingText(r))}</div>`;
       // 한 줄: 회차 · 시간 · 단계 · 비용 (다음 회차로 이어진 것 말고는 끝도)
       const line = [`${r.round}회차`, r.current ? tag('진행 중', 'run') : esc(dur(r.ms)), esc(stepLine(r)), esc(money(r.usd, r.usdUnknown)), r.current || r.result.outcome === 'next' ? '' : outcome].filter(Boolean).join(' · ');
       const dl = [
@@ -345,19 +369,26 @@ export function aside(d, { open } = {}) {
       (f) => `<div class="frow"><a href="#" data-act="file" data-path="${esc(f.path)}">${esc(f.path)}</a><div class="fmeta small"><span class="sub fconds">${esc(f.conditions.join(' ') || '—')}</span>${f.add == null ? '<span class="sub">바이너리</span>' : `<span class="add">+${f.add}</span><span class="del">−${f.del}</span>`}</div></div>`,
     )
     .join('');
+  // 한 줄: 이름, 보이는 값, 메뉴가 복사할 값(data-value: 목록은 한 줄에 하나, 커밋은 전체)
+  const row = (name, shown, { value = shown, cls = '' } = {}) => `<dt>${esc(name)}</dt><dd${cls && ` class="${cls}"`} data-value="${esc(value)}">${esc(shown)}</dd>`;
   const info = `<section><h2>작업 파일</h2><dl>
-<dt>목적</dt><dd>${esc(t.purpose)}</dd>
-<dt>비범위</dt><dd>${esc(t.nonScope.join(', ') || '없음')}</dd>
-<dt>소유 경로</dt><dd class="m">${esc(t.owned.join(' · '))}</dd>
-<dt>검사 명령</dt><dd class="m">${esc(t.check)}</dd>
+${row('목적', t.purpose)}
+${row('비범위', t.nonScope.join(', ') || '없음', { value: t.nonScope.join('\n') })}
+${row('소유 경로', t.owned.join(' · '), { value: t.owned.join('\n'), cls: 'm' })}
+${row('검사 명령', t.check, { cls: 'm' })}
 </dl></section>
 <section><h2>역할 · 한도</h2><dl>
-${['impl', 'rev1', 'rev2', 'med'].map((r) => `<dt>${ROLE_KO[r]}</dt><dd>${esc(role(r))}</dd>`).join('\n')}
-<dt>회차</dt><dd>${d.round} / 최대 ${t.limits.maxRounds}</dd>
-<dt>비용</dt><dd>${esc(money(d.usd, d.usdUnknown))} / $${esc(t.limits.maxUsd)}</dd>
-<dt>호출 제한</dt><dd>${esc(t.limits.callTimeoutMin)}분</dd>
+${['impl', 'rev1', 'rev2', 'med'].map((r) => row(ROLE_KO[r], role(r))).join('\n')}
+${row('회차', `${d.round} / 최대 ${t.limits.maxRounds}`)}
+${row('비용', `${money(d.usd, d.usdUnknown)} / $${t.limits.maxUsd}`)}
+${row('호출 제한', `${t.limits.callTimeoutMin}분`)}
 </dl></section>
-<section><h2>위치</h2><div class="m small wrap">원본 ${esc(d.origin)}<br>기준 ${esc(short(d.base?.commit))}<br>격리 사본 ${esc(d.workspace)}</div>${d.imported ? `<div class="small">가져옴: ${esc(d.imported.mode)}${d.imported.branch ? ` → ${esc(d.imported.branch)}` : ''}</div>` : ''}</section>`;
+<section><h2>위치</h2><dl>
+${row('원본', d.origin, { cls: 'm' })}
+${row('기준', short(d.base?.commit), { value: d.base?.commit ?? '', cls: 'm' })}
+${row('격리 사본', d.workspace, { cls: 'm' })}
+${d.imported ? row('가져옴', [d.imported.mode, d.imported.branch].filter(Boolean).join(' → '), { value: d.imported.branch || d.imported.mode }) : ''}
+</dl></section>`;
   return `<section><h2>변경 파일 <span class="small sub">${ch.files.length} · +${ch.add} −${ch.del}</span></h2>${ch.files.length ? `<div class="files m">${files}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div>` : '<div class="small sub">아직 없음</div>'}</section>
 ${fold('info', open, '작업 정보', `<div class="info">${info}</div>`)}`;
 }
@@ -392,6 +423,9 @@ function digestBullets(g, k, open) {
   return out.join('');
 }
 
+/** 호출의 반환 원문(구조화 반환은 JSON, 해석 실패면 받은 글). 없으면 null */
+export const resultText = (cd) => (cd.result != null ? JSON.stringify(cd.result, null, 2) : cd.raw ?? null);
+
 /** 호출: 위에 요약 불릿, 지시·반환 원문·출력·실행 정보는 접힌 칸. 진행 중이면 출력은 펼친 채 */
 export function callPanel(cd, { open } = {}) {
   const c = cd.call;
@@ -406,7 +440,7 @@ export function callPanel(cd, { open } = {}) {
     !shell && !live && esc(c.usd != null ? `$${c.usd.toFixed(2)}` : '비용 미상'),
     c.tokens && `입력 ${esc(c.tokens.input)} / 출력 ${esc(c.tokens.output)}`,
   ].filter(Boolean);
-  const result = cd.result != null ? JSON.stringify(cd.result, null, 2) : cd.raw != null ? cd.raw : '(아직 없음)';
+  const result = resultText(cd) ?? '(아직 없음)';
   const bullets = [
     `<li>${line.join(' · ')}</li>`,
     c.errorSay ? bullet(c.errorSay, k('error'), open) : '',
@@ -422,6 +456,13 @@ ${fold(k('info'), open, '실행 정보', `<dl class="kv"><dt>종류</dt><dd clas
 }
 
 const FJ = { check: { met: '통과', unmet: '실패' }, rev: { met: '충족', unmet: '미충족', unknown: '판정 없음' } };
+/** 지적의 내용·이유·재현 원문을 글로. 없는 지적이면 null */
+export function findingText(d, id) {
+  const f = d?.findings.find((x) => x.id === id);
+  if (!f) return null;
+  return [f.text, f.reason && `이유: ${f.reason}`, f.repro && `재현: ${f.repro}`].filter(Boolean).join('\n\n');
+}
+
 /** 지적의 과정: 제목은 요약, 내용·이유·재현 원문은 펼치기 */
 export function findingPanel(d, id, { open } = {}) {
   const f = d.findings.find((x) => x.id === id);

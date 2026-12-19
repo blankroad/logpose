@@ -87,6 +87,25 @@ function elapsedMs(st, now) {
   return Number.isFinite(end) ? Math.max(0, end - start) : null;
 }
 
+/** 상태별로 할 수 있는 동작 [{op, mode?, label}]. 지금 상자(headline)와 목록 한 줄이 같은 것을 쓴다 */
+function actionsFor(status) {
+  const abort = { op: 'abort', label: '중단' };
+  switch (status) {
+    case 'RUNNING':
+      return [abort];
+    case 'BLOCKED':
+      return [{ op: 'retry', label: '다시 시도' }, abort];
+    case 'READY':
+    case 'LIMIT':
+      return [
+        { op: 'import', mode: 'patch', label: '가져오기 (patch)' },
+        { op: 'import', mode: 'branch', label: '가져오기 (branch)' },
+      ];
+    default:
+      return [];
+  }
+}
+
 /** 목록 한 줄 */
 export function listItem(st, now = Date.now()) {
   const o = D.overview(st);
@@ -108,6 +127,7 @@ export function listItem(st, now = Date.now()) {
     usd: o.usd,
     usdUnknown: o.usdUnknown,
     callCount: st.calls.length,
+    actions: actionsFor(st.status),
     createdAt: st.createdAt,
     updatedAt: st.updatedAt,
   };
@@ -117,7 +137,7 @@ const runningCalls = (st) => st.calls.filter((c) => c.status === 'running').sort
 
 /** 지금 남은 것: { tone, summary, waiting(한 문장), waits(화면 불릿: [{brief, full}]), next, actions:[{op, mode?, label}] } */
 export function headline(st) {
-  const h = headlineText(st);
+  const h = { ...headlineText(st), actions: actionsFor(st.status) };
   if (st.status === 'BLOCKED') {
     const b = st.blocked || {};
     return { ...h, waits: [labeled(`막힘: ${b.label || '사유 미상'}`, ' — ', null, b.reason)] };
@@ -131,10 +151,6 @@ function headlineText(st) {
   const max = st.task.limits.maxRounds;
   const cur = st.rounds.at(-1) || null;
   const r = cur?.n ?? 1;
-  const IMPORT = [
-    { op: 'import', mode: 'patch', label: '가져오기 (patch)' },
-    { op: 'import', mode: 'branch', label: '가져오기 (branch)' },
-  ];
   switch (st.status) {
     case 'RUNNING': {
       const rows = cur ? cur.snapshot || D.conditionRound(st, cur.n) : [];
@@ -161,7 +177,7 @@ function headlineText(st) {
       const tail = r < max ? `있으면 ${r + 1}회차${r + 1 === max ? '(마지막)' : ''}` : '있으면 한도 도달';
       const end = `차단이 없으면 통합 준비됨, ${tail}`;
       if (!waits.length) waits.push('다음 호출 준비 중');
-      const base = { tone: 'run', summary, waiting: waits.join(' · '), waits: waits.map(same), actions: [{ op: 'abort', label: '중단' }] };
+      const base = { tone: 'run', summary, waiting: waits.join(' · '), waits: waits.map(same) };
       if (cur && cur.med != null) return { ...base, next: `${r + 1}회차 수정` };
       // 다음 단계 = 아직 채택되지 않았고 지금 돌고 있지도 않은 단계 (구현이 끝나고 검사 호출 전이면 검사부터)
       const live = new Set(runningCalls(st).filter((c) => !cur || c.round === cur.n).map((c) => (WORK(c.role) ? 'work' : c.role)));
@@ -175,10 +191,10 @@ function headlineText(st) {
       return { ...base, next: [...steps, end].join(' → ') };
     }
     case 'READY':
-      return { tone: 'ok', summary, waiting: '기다리는 것 없음 — 통합 준비됨', next: `변경을 원본에 가져온다: patch(원본 작업 트리에 적용) 또는 branch(logpose/${st.id} 브랜치)`, actions: IMPORT };
+      return { tone: 'ok', summary, waiting: '기다리는 것 없음 — 통합 준비됨', next: `변경을 원본에 가져온다: patch(원본 작업 트리에 적용) 또는 branch(logpose/${st.id} 브랜치)` };
     case 'LIMIT': {
       const left = D.remaining(st).toReady.openFixes.length;
-      return { tone: 'bad', summary, waiting: `회차 한도(${max}회차)에 도달 — 차단 지적 ${left}건이 남음`, next: '남은 지적을 확인하고 가져오거나(patch·branch) 그대로 둔다', actions: IMPORT };
+      return { tone: 'bad', summary, waiting: `회차 한도(${max}회차)에 도달 — 차단 지적 ${left}건이 남음`, next: '남은 지적을 확인하고 가져오거나(patch·branch) 그대로 둔다' };
     }
     case 'BLOCKED': {
       const b = st.blocked || {};
@@ -188,21 +204,17 @@ function headlineText(st) {
         summary,
         waiting: `막힘: ${b.label || '사유 미상'}${b.reason ? ` — ${b.reason}` : ''}`,
         next: `다시 시도하면 막힌 단계${at}부터 이어 간다. 그만두려면 중단`,
-        actions: [
-          { op: 'retry', label: '다시 시도' },
-          { op: 'abort', label: '중단' },
-        ],
       };
     }
     case 'ABORTED':
-      return { tone: 'none', summary, waiting: '중단됨 — 더 기다리는 것 없음', next: '격리 사본은 남아 있다. 이어 하려면 새 작업으로 만든다', actions: [] };
+      return { tone: 'none', summary, waiting: '중단됨 — 더 기다리는 것 없음', next: '격리 사본은 남아 있다. 이어 하려면 새 작업으로 만든다' };
     case 'DONE': {
       const im = st.imported || {};
       const how = im.mode === 'branch' ? `브랜치 ${im.branch}` : `원본 작업 트리에 적용 (${(im.files || []).length}파일)`;
-      return { tone: 'ok', summary, waiting: `가져옴 — ${how}`, next: '끝', actions: [] };
+      return { tone: 'ok', summary, waiting: `가져옴 — ${how}`, next: '끝' };
     }
     default:
-      return { tone: 'none', summary, waiting: st.status, next: '', actions: [] };
+      return { tone: 'none', summary, waiting: st.status, next: '' };
   }
 }
 
