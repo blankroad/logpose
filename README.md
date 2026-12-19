@@ -88,7 +88,7 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 | `DONE` | 가져옴 |
 
 - **호출**: 단계마다 호출 하나. 번호·회차·역할·종류·모델·시도·시각·종료 코드·토큰·비용·세션 id·상태(`ok`·`invalid`·`failed`·`timeout`·`aborted`·`interrupted`·`blocked`)·구조화 반환을 남긴다.
-- **구조화 반환**: 구현·수정 `{summary, changedFiles, tests[{condition, file, name}], outOfScope, blocked, blockedReason}`, 검증 `{verdict, conditions[{id, status: met|unmet|unknown, evidence}], findings[{id, condition, severity: blocking|nonblocking|outOfScope, criterion, file, line, text, reason, repro}]}`, 중재 `{decisions[{finding, decision: fix|hold|record, criterion, reason}], fixes[{id, findings, condition, instruction}], summary}`. 스키마(`src/prompts.js`)는 claude `--json-schema`와 codex `--output-schema`에 그대로 넘긴다.
+- **구조화 반환**: 구현·수정 `{brief, summary, changedFiles, tests[{condition, file, name}], outOfScope, blocked, blockedReason}`, 검증 `{verdict, conditions[{id, status: met|unmet|unknown, brief, evidence}], findings[{id, condition, severity: blocking|nonblocking|outOfScope, criterion, file, line, brief, text, reason, repro}]}`, 중재 `{brief, decisions[{finding, decision: fix|hold|record, criterion, brief, reason}], fixes[{id, findings, condition, brief, instruction}], summary}`. `brief`는 현황판이 원문 대신 보이는 한 줄 요약(60자 안팎, 길이는 검사하지 않음)이다. 스키마(`src/prompts.js`)는 claude `--json-schema`와 codex `--output-schema`에 그대로 넘긴다.
 - **형식 검사**: 스키마(필수·타입·추가 필드)와 참조(작업 파일에 있는 조건 id, review 조건마다 판정, 그 회차의 지적 id, fix 판정 지적은 모두 수정 항목에)를 본다. 틀리면 오류 목록을 붙여 같은 호출을 한 번 더 부르고, 또 틀리면 BLOCKED(`format`). 검증 지적 id는 앱이 `R<검증자>-<회차>-<순번>`으로 다시 매긴다.
 - **검사**: 종료 코드 0이면 통과. 실패해도 검증·중재로 넘긴다(검증은 실패 원인을 차단 지적 (c)로 낸다). 명령을 띄울 수 없거나 exit 126·127이면 BLOCKED(`check`), 시간 초과면 BLOCKED(`timeout`).
 - **비용 한도**: 에이전트 호출을 띄우기 전에 알려진 비용(claude `total_cost_usd`) 합이 `maxUsd`를 넘으면 BLOCKED(`budget`). codex 호출은 비용을 알 수 없어 합에 들어가지 않는다.
@@ -112,13 +112,15 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 `http://127.0.0.1:4777/#/<작업 id>`. 진행 중인 작업이 있으면 2초마다, 없으면 10초마다 다시 읽는다.
 
 - **왼쪽**: 작업 목록(상태·회차·조건 충족 수)과 **새 작업**(폼 또는 JSON, 오류는 필드 옆).
-- **맨 위**: 제목·목적·메타(작업 id·저장소·기준 커밋·경과·비용·호출 수), **지금 남은 것** 칸 — 조건 수 요약, 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch).
-- **완료 조건 표**: 조건 × 직전 회차 · 지금 회차(검사·검증1·검증2) · 지금 상태와 증거 n/m. 줄을 펼치면 그 조건의 과정(시각순: 구현의 시험, 검사, 검증 판정·지적, 중재, 수정 지시)과 연결된 파일의 diff.
-- **회차별 과정**: 풀려던 것 / 거친 단계(누르면 그 호출의 지시·반환·출력) / 결과·남긴 것. 남은 회차 자리도 보인다.
-- **남은 것** 두 칸, **지적** 표(조건·위치·출처·심각도·중재 판정·지금).
+- **요약과 원문**: 판정 근거·지적·중재 이유·수정 지시는 에이전트가 쓴 한 줄 요약(`brief`)으로 보인다. 글 끝에 ▸가 있으면 원문이 따로 있다: 마우스를 올리면 툴팁으로, 누르거나 키보드(Tab → Enter·Space)로 펼치면 그 아래에 전체가 보인다. `brief`가 없는 예전 작업은 원문 첫 줄을 60자에서 잘라 보인다. 펼친 칸은 다시 읽어도 열려 있다.
+- **맨 위**: 제목과 메타 한 줄(작업 id·상태·회차 n/최대·경과·비용), **지금** 칸 — 조건 충족 수, 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch).
+- **완료 조건**: 조건마다 한 줄 — 지금 상태, 증거 n/m, 지금 회차의 검사·검증1·검증2. 줄을 펼치면 조건 원문, 그 조건의 과정(시각순: 구현의 시험, 검사, 검증 판정·지적, 중재, 수정 지시)과 연결된 파일의 diff.
+- **통합 준비됨까지 남은 것**: 기다리는 판정과 아직 풀리지 않은 수정 항목. "조건 밖으로 남는 것 n건"(보류·기록·비차단·범위 밖)은 접힌 칸.
+- **지적**: 지금 손이 가는 것(중재 전·수정 대기·재확인 중·해결 안 됨)만. 전체 표(조건·위치·출처·중재 판정·지금)는 "지적 전체 n건" 접힌 칸. 요약을 누르면 원문이 펼쳐지고, 번호를 누르면 상세 패널이 열린다.
+- **회차**: 회차마다 한 줄(시간·거친 단계·비용). 펼치면 풀려던 것, 한 일, 중재, 단계(누르면 그 호출), 결과.
 - 접힌 칸: **지금 실행 중**(실시간 출력), **기록**(호출 전체, 최근 먼저).
-- **오른쪽**: 작업 파일, 역할·한도, 변경 파일(관련 조건·+/−, 누르면 diff), 위치(원본·격리 사본).
-- 상세 패널: 호출(보낸 지시, 구조화 반환 원문, 출력 — 진행 중이면 1초마다 이어 받음, 토큰·비용·시간), 지적의 과정, 파일 diff. 출력은 claude stream-json·codex JSONL 이벤트를 사람이 읽는 줄(시작·메시지·도구 호출·도구 결과·권한 거부·끝)로 바꿔 보인다.
+- **오른쪽**: 변경 파일(관련 조건·+/−, 누르면 diff). 목적·비범위·소유 경로·검사 명령·역할·한도·위치(원본·기준 커밋·격리 사본)는 "작업 정보" 접힌 칸.
+- 상세 패널: 호출(위에 상태·모델·시간·비용·토큰과 반환 요약, 접힌 칸에 보낸 지시·구조화 반환 원문·출력·실행 정보. 진행 중이면 출력을 펼친 채 1초마다 이어 받음), 지적의 과정(내용·이유·재현 원문은 펼치기), 파일 diff. 출력은 claude stream-json·codex JSONL 이벤트를 사람이 읽는 줄(시작·메시지·도구 호출·도구 결과·권한 거부·끝)로 바꿔 보인다.
 
 ## API
 

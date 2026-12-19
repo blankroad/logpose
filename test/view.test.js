@@ -84,7 +84,7 @@ test('4: 조건 행 — 직전 회차 끝, 지금 회차 판정, 증거 n/m, 과
   assert.deepEqual(c2.now, { status: 'checking', have: 2, need: 3 });
   assert.deepEqual(c2.files, ['c2.txt']);
   assert.deepEqual(
-    c2.story.map((x) => `${x.round} ${x.role} ${x.tone} ${x.text}`),
+    c2.story.map((x) => `${x.round} ${x.role} ${x.tone} ${x.full}`),
     [
       '1 impl none 구현 — 이 조건에 연결한 시험 없음',
       '1 check ok 검사 통과 (exit 0)',
@@ -117,7 +117,7 @@ test('수정 1차 #1: 조건 과정은 표시 시각 순 — 검증2가 먼저 �
   // 1회차: 1 impl, 2 check, 3 rev1(04초에 끝), 4 rev2(03초에 끝), 5 med
   const s = retime(ready.st, { 3: 4, 4: 3, 5: 5 });
   const c2 = V.conditionRows(s, CHANGES).find((r) => r.id === 'C2');
-  const r1 = c2.story.filter((x) => x.round === 1).map((x) => `${x.role} ${x.text}`);
+  const r1 = c2.story.filter((x) => x.round === 1).map((x) => `${x.role} ${x.full}`);
   assert.deepEqual(r1, [
     'impl 구현 — 이 조건에 연결한 시험 없음',
     'check 검사 통과 (exit 0)',
@@ -139,7 +139,7 @@ test('수정 1차 #2: check 조건의 과정에는 구현·검사만 — 그 조
   s.calls.find((c) => c.n === r1.med).result.decisions.push({ finding: 'R1-1-2', decision: 'record', criterion: null, reason: '기록' });
   const c4 = V.conditionRows(s, CHANGES).find((r) => r.id === 'C4');
   assert.deepEqual(c4.story.map((x) => x.role), ['check', 'check']);
-  assert.ok(!c4.story.some((x) => /R1-1-2/.test(x.text)));
+  assert.ok(!c4.story.some((x) => /R1-1-2/.test(x.full)));
   const f = V.findingRows(s).find((x) => x.id === 'R1-1-2');
   assert.equal(f.condition, 'C4');
   assert.equal(f.decisionLabel, '기록');

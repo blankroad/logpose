@@ -32,7 +32,7 @@ test('수정2 #1: 상속 속성 이름(toString·constructor·__proto__)도 스�
     assert.match(r.errors.join('\n'), new RegExp(`${k}: 스키마에 없는 필드`));
     r = validateResult('rev1', { ...allMet(), findings: [parse(finding('a', 'C1'), extra)] }, ctx);
     assert.equal(r.ok, false, `finding ${k}`);
-    r = validateResult('med', parse({ decisions: [{ finding: 'R1-1-1', decision: 'record', criterion: null, reason: '' }], fixes: [], summary: '' }, extra), ctx);
+    r = validateResult('med', parse({ brief: '', decisions: [{ finding: 'R1-1-1', decision: 'record', criterion: null, brief: '', reason: '' }], fixes: [], summary: '' }, extra), ctx);
     assert.equal(r.ok, false, `med ${k}`);
   }
   assert.equal(validateResult('impl', implOk(), ctx).ok, true);

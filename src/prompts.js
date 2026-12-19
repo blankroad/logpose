@@ -5,8 +5,10 @@ const str = { type: 'string' };
 const strArr = { type: 'array', items: str };
 const obj = (properties) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
 
+// brief: 화면이 원문 대신 보이는 한 줄 요약. 길이는 검사하지 않는다(화면이 자른다)
 export const SCHEMAS = {
   work: obj({
+    brief: str,
     summary: str,
     changedFiles: strArr,
     tests: { type: 'array', items: obj({ condition: str, file: str, name: str }) },
@@ -16,7 +18,7 @@ export const SCHEMAS = {
   }),
   review: obj({
     verdict: { type: 'string', enum: ['pass', 'changes'] },
-    conditions: { type: 'array', items: obj({ id: str, status: { type: 'string', enum: ['met', 'unmet', 'unknown'] }, evidence: str }) },
+    conditions: { type: 'array', items: obj({ id: str, status: { type: 'string', enum: ['met', 'unmet', 'unknown'] }, brief: str, evidence: str }) },
     findings: {
       type: 'array',
       items: obj({
@@ -26,6 +28,7 @@ export const SCHEMAS = {
         criterion: { type: ['string', 'null'], enum: ['a', 'b', 'c', 'd', null] },
         file: str,
         line: { type: ['integer', 'null'] },
+        brief: str,
         text: str,
         reason: str,
         repro: str,
@@ -33,8 +36,9 @@ export const SCHEMAS = {
     },
   }),
   med: obj({
-    decisions: { type: 'array', items: obj({ finding: str, decision: { type: 'string', enum: ['fix', 'hold', 'record'] }, criterion: { type: ['string', 'null'], enum: ['a', 'b', 'c', 'd', null] }, reason: str }) },
-    fixes: { type: 'array', items: obj({ id: str, findings: strArr, condition: { type: ['string', 'null'] }, instruction: str }) },
+    brief: str,
+    decisions: { type: 'array', items: obj({ finding: str, decision: { type: 'string', enum: ['fix', 'hold', 'record'] }, criterion: { type: ['string', 'null'], enum: ['a', 'b', 'c', 'd', null] }, brief: str, reason: str }) },
+    fixes: { type: 'array', items: obj({ id: str, findings: strArr, condition: { type: ['string', 'null'] }, brief: str, instruction: str }) },
     summary: str,
   }),
 };
@@ -83,8 +87,8 @@ export function validateResult(role, out, ctx) {
       if (!ids.has(t.condition)) e(`tests[${i}].condition: 작업 파일에 없는 조건 id (${JSON.stringify(t.condition)})`);
     });
     if (out.blocked && blank(out.blockedReason)) e('blockedReason: blocked=true인데 사유가 없음');
-    const { summary, changedFiles, tests, outOfScope, blocked, blockedReason } = out;
-    value = { summary, changedFiles, tests, outOfScope, blocked, blockedReason };
+    const { brief, summary, changedFiles, tests, outOfScope, blocked, blockedReason } = out;
+    value = { brief, summary, changedFiles, tests, outOfScope, blocked, blockedReason };
   } else if (role === 'rev1' || role === 'rev2') {
     const seen = new Set();
     out.conditions.forEach((c, i) => {
@@ -106,7 +110,7 @@ export function validateResult(role, out, ctx) {
     });
     value = {
       verdict: out.verdict,
-      conditions: out.conditions.map(({ id, status, evidence }) => ({ id, status, evidence })),
+      conditions: out.conditions.map(({ id, status, brief, evidence }) => ({ id, status, brief, evidence })),
       findings: out.findings.map((f, i) => ({
         id: `R${ctx.reviewer}-${ctx.round}-${i + 1}`,
         agentId: f.id,
@@ -115,6 +119,7 @@ export function validateResult(role, out, ctx) {
         criterion: f.criterion,
         file: f.file,
         line: f.line,
+        brief: f.brief,
         text: f.text,
         reason: f.reason,
         repro: f.repro,
@@ -147,8 +152,9 @@ export function validateResult(role, out, ctx) {
     });
     for (const [f, d] of decided) if (d === 'fix' && !covered.has(f)) e(`fixes: fix 판정 지적 ${f}가 어느 수정 항목에도 없음`);
     value = {
-      decisions: out.decisions.map(({ finding, decision, criterion, reason }) => ({ finding, decision, criterion, reason })),
-      fixes: out.fixes.map(({ id, findings, condition, instruction }) => ({ id, findings, condition, instruction })),
+      brief: out.brief,
+      decisions: out.decisions.map(({ finding, decision, criterion, brief, reason }) => ({ finding, decision, criterion, brief, reason })),
+      fixes: out.fixes.map(({ id, findings, condition, brief, instruction }) => ({ id, findings, condition, brief, instruction })),
       summary: out.summary,
     };
   }
@@ -179,6 +185,8 @@ function common(task) {
 
 const CRITERIA = '차단 기준: (a) 완료 조건 미충족 (b) 정상 흐름 회귀·데이터 손실·실패를 성공으로 표시 (c) 검사 실패 또는 이전 회차 차단이 풀리지 않음 (d) 이번 회차 수정이 만든 회귀. 그 밖(스타일·더 나은 설계·요구 밖 방어)은 nonblocking 또는 outOfScope.';
 
+const BRIEF = (what) => `brief는 현황판에 원문 대신 보이는 요약이다: 한국어 한 줄, 60자 안팎, 파일 경로·코드 없이 ${what}. 자세한 내용은 다른 필드에 그대로 쓴다.`;
+
 /**
  * ctx: { task, round, attempt, fixes, changed:[문장], check:{exit, pass, tail}, work, reviews:{rev1, rev2}, formatErrors }
  */
@@ -186,13 +194,14 @@ export function buildPrompt(role, ctx) {
   const { task, round, attempt = 1 } = ctx;
   const parts = [`[logpose role=${role} round=${round} attempt=${attempt}]`, common(task), ''];
   if (role === 'impl') {
-    parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: summary, changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason.');
+    parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: brief, summary, changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason.', BRIEF('이번에 무엇을 했는지'));
   } else if (role === 'fix') {
     parts.push(
       `## 할 일 (수정 ${round - 1}차)`,
       '아래 수정 항목만 반영한다. 항목에 없는 것은 고치지 않는다. 항목마다 재현 시험을 먼저 쓰고 고친다.',
       json(ctx.fixes || []),
       '반환 형식은 구현과 같다.',
+      BRIEF('이번에 무엇을 했는지'),
     );
   } else if (role === 'rev1' || role === 'rev2') {
     parts.push(
@@ -203,7 +212,8 @@ export function buildPrompt(role, ctx) {
       `검사 결과: exit ${ctx.check?.exit} (${ctx.check?.pass ? '통과' : '실패'})\n출력 끝:\n${(ctx.check?.tail || '').slice(-3000)}`,
       `구현 반환 요약: ${ctx.work?.summary || ''}`,
       '',
-      '반환: verdict(pass | changes), conditions(모든 review 조건의 met | unmet | unknown과 근거 위치), findings(id는 이 반환 안에서 유일, condition은 조건 id(범위 밖만 null), severity, criterion, file, line, text, reason, repro).',
+      '반환: verdict(pass | changes), conditions(모든 review 조건의 met | unmet | unknown, brief, 근거 위치 evidence), findings(id는 이 반환 안에서 유일, condition은 조건 id(범위 밖만 null), severity, criterion, file, line, brief, text, reason, repro).',
+      BRIEF('판정 근거가 무엇인지(conditions), 무엇이 문제인지(findings)'),
       CRITERIA,
       '검사가 실패했으면 그 원인을 차단 지적(c)으로 낸다.',
     );
@@ -215,7 +225,8 @@ export function buildPrompt(role, ctx) {
       `검사 결과: exit ${ctx.check?.exit} (${ctx.check?.pass ? '통과' : '실패'})`,
       `검증 1:\n${json(ctx.reviews?.rev1)}`,
       `검증 2:\n${json(ctx.reviews?.rev2)}`,
-      '반환: decisions(finding은 위 지적 id), fixes(id, findings, condition, instruction), summary.',
+      '반환: brief, decisions(finding은 위 지적 id, decision, criterion, brief, reason), fixes(id, findings, condition, brief, instruction), summary.',
+      BRIEF('이번 중재 결과가 무엇인지(맨 위 brief), 왜 그렇게 판정했는지(decisions), 무엇을 고칠지(fixes)'),
     );
   }
   if (ctx.formatErrors?.length) {

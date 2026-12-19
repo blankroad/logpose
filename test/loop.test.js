@@ -245,12 +245,13 @@ test('5: validateResult 단위', () => {
   assert.match(r.errors.join(), /조건 id가 없음/);
   assert.equal(v('rev1', { ...allMet(), findings: [finding('o', null, 'outOfScope')] }).ok, true);
   // 중재: 판정 누락, fix인데 수정 항목 없음
-  r = v('med', { decisions: [{ finding: 'R2-1-1', decision: 'fix', criterion: 'a', reason: '' }], fixes: [], summary: '' });
+  r = v('med', { brief: '', decisions: [{ finding: 'R2-1-1', decision: 'fix', criterion: 'a', brief: '', reason: '' }], fixes: [], summary: '' });
   assert.match(r.errors.join(), /R1-1-1의 판정이 없음/);
   assert.match(r.errors.join(), /어느 수정 항목에도 없음/);
   r = v('med', {
-    decisions: [{ finding: 'R2-1-1', decision: 'hold', criterion: null, reason: '' }, { finding: 'R1-1-1', decision: 'record', criterion: null, reason: '' }],
-    fixes: [{ id: 'F1', findings: ['R2-1-1'], condition: 'C1', instruction: 'x' }],
+    brief: '',
+    decisions: [{ finding: 'R2-1-1', decision: 'hold', criterion: null, brief: '', reason: '' }, { finding: 'R1-1-1', decision: 'record', criterion: null, brief: '', reason: '' }],
+    fixes: [{ id: 'F1', findings: ['R2-1-1'], condition: 'C1', brief: '', instruction: 'x' }],
     summary: '',
   });
   assert.match(r.errors.join(), /fix 판정이 아님/);

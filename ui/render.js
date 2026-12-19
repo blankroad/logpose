@@ -32,8 +32,30 @@ const tag = (label, tone) => `<span class="s ${tone}">${esc(label)}</span>`;
 const condTag = (status) => tag(...(COND[status] || [status, 'none']));
 const judgeLabel = (role, v) => (v == null ? null : role === 'check' ? { met: ['통과', 'ok'], unmet: ['실패', 'bad'] }[v] : { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], unknown: ['판정 없음', 'none'] }[v]) || [v, 'none'];
 const callLink = (n, label) => `<a href="#" data-act="call" data-n="${n}">${esc(label)}</a>`;
+const findingLink = (id, label = id) => `<a href="#" data-act="finding" data-id="${esc(id)}">${esc(label)}</a>`;
 const openAttr = (open, key) => (open && open.has(key) ? ' open' : '');
 const scroll = (inner) => `<div class="scroll">${inner}</div>`;
+
+// ───────────── 요약과 원문 ─────────────
+const CUT = 100;
+export function cut(s, max = CUT) {
+  const cs = [...String(s ?? '')];
+  return cs.length > max ? `${cs.slice(0, max - 1).join('')}…` : cs.join('');
+}
+
+/** 짝 {brief, full} 하나: 요약을 보이고, 원문은 호버(title)와 펼친 칸에. 더 볼 것이 없으면 글자만 */
+export function more(p, key, open) {
+  const shown = cut(p.brief);
+  const full = String(p.full ?? '').trim();
+  // 화면에서 잘린 요약은 원문 앞에 전체를 붙인다(원문에 들어 있지 않을 때)
+  const whole = shown !== p.brief && !full.includes(p.brief) ? [p.brief, full].filter(Boolean).join('\n\n') : full;
+  if (!whole || whole === shown) return `<span>${esc(shown)}</span>`;
+  return `<details class="more" data-key="${esc(key)}"${openAttr(open, key)}><summary title="${esc(whole)}">${esc(shown)}</summary><div class="full">${esc(whole)}</div></details>`;
+}
+/** 불릿 하나: [앞 표시] 요약(원문) [뒤 정보] */
+const bullet = (say, key, open, { pre = '', meta = '' } = {}) => `<li><div class="bi">${pre ? `<span class="pre">${pre}</span>` : ''}${more(say, key, open)}${meta ? `<span class="meta small sub">${meta}</span>` : ''}</div></li>`;
+const fold = (key, open, summary, body) => `<details class="fold" data-key="${esc(key)}"${openAttr(open, key)}><summary>${summary}</summary>${body}</details>`;
+const uniq = (xs) => [...new Set(xs)];
 
 // ───────────── 목록 ─────────────
 export function taskList(list, selected) {
@@ -46,28 +68,19 @@ export function taskList(list, selected) {
 
 // ───────────── 맨 위 ─────────────
 export function header(d) {
-  const meta = [
-    esc(d.id),
-    esc(d.repoName),
-    `기준 <span class="m">${esc(short(d.base?.commit))}</span>`,
-    `경과 ${esc(dur(d.elapsedMs))}`,
-    `${esc(money(d.usd, d.usdUnknown))} / $${esc(d.task.limits.maxUsd)}`,
-    `호출 ${d.callCount}`,
-  ].join(' · ');
-  return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub">목적: ${esc(d.task.purpose)}</div><div class="sub small">${meta}</div></div>`;
+  const meta = [esc(d.id), tag(d.statusText, STATUS_TONE[d.status] || 'none'), `${d.round}/${d.maxRounds}회차`, `경과 ${esc(dur(d.elapsedMs))}`, esc(money(d.usd, d.usdUnknown))].join(' · ');
+  return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div></div>`;
 }
 
-export function nowBox(d) {
+export function nowBox(d, { open } = {}) {
   const h = d.headline;
   const buttons = h.actions
     .map((a) => `<button type="button" class="${a.op === 'abort' ? 'danger' : a.op === 'import' ? 'primary' : ''}" data-act="action" data-op="${esc(a.op)}"${a.mode ? ` data-mode="${esc(a.mode)}"` : ''}>${esc(a.label)}</button>`)
     .join('');
-  const where = d.round ? `${d.round} / ${d.maxRounds}회차` : `최대 ${d.maxRounds}회차`;
-  return `<section class="now ${esc(h.tone)}" aria-label="지금 남은 것">
-<div class="big">${esc(h.summary)} <span class="sub">— ${tag(d.statusText, STATUS_TONE[d.status] || 'none')} · ${esc(where)}</span></div>
-<div class="kv2"><span class="k">지금 기다리는 것</span><span>${esc(h.waiting)}</span></div>
+  return `<section class="now ${esc(h.tone)}" aria-label="지금">
+<div class="nowh"><div class="big">조건 충족 ${d.met} / ${d.total} <span class="sub">확인 중 ${d.checking} · 미충족 ${d.unmet}</span></div>${buttons ? `<div class="actions">${buttons}</div>` : ''}</div>
+<div class="kv2"><span class="k">지금 기다리는 것</span><ul class="plain">${h.waits.map((w, i) => `<li>${more(w, `wait:${i}`, open)}</li>`).join('')}</ul></div>
 <div class="kv2"><span class="k">다음 단계</span><span>${esc(h.next)}</span></div>
-${buttons ? `<div class="actions">${buttons}</div>` : ''}
 </section>`;
 }
 
@@ -105,45 +118,41 @@ function judgeCell(d, row, role) {
   return tag(...judgeLabel(role, v));
 }
 
-function story(d, row, diffs) {
+function story(row, { open, diffs }) {
+  const nth = {}; // 키는 호출 안의 순번: 다른 호출의 항목이 늘어도 바뀌지 않는다
   const items = row.story
-    .map((x) => `<li class="${x.tone}"><div class="w">${x.at ? `${esc(clock(x.at))} · ` : ''}${x.round}회차 ${callLink(x.call, ROLE_KO[x.role] || x.role)}</div>${esc(x.text)}</li>`)
+    .map((x) => {
+      const i = (nth[x.call] = (nth[x.call] ?? -1) + 1);
+      return `<li class="${x.tone}"><div class="w">${x.at ? `${esc(clock(x.at))} · ` : ''}${x.round}회차 · ${callLink(x.call, `호출 #${x.call}`)}</div>${more(x, `story:${row.id}:${x.call}:${i}`, open)}</li>`;
+    })
     .join('');
   const files = row.files.length
     ? row.files.map((f) => `<div class="m small">${esc(f)}</div><pre class="diff">${diffs && diffs[f] !== undefined ? diffHtml(snippet(diffs[f])) : '불러오는 중…'}</pre>`).join('')
     : '<div class="small sub">이 조건에 연결된 변경 파일 없음</div>';
-  return `<div class="story"><ol class="tl">${items || '<li class="none">아직 기록 없음</li>'}</ol><div class="cdiff" data-diff-for="${esc(row.id)}" data-files="${esc(row.files.join('\n'))}">${files}</div></div>`;
+  return `<div class="story"><div class="ctext">${esc(row.text)}</div><ol class="tl">${items || '<li class="none">아직 기록 없음</li>'}</ol><div class="cdiff" data-diff-for="${esc(row.id)}" data-files="${esc(row.files.join('\n'))}">${files}</div></div>`;
 }
 
 export function conditionTable(d, { open, diffs } = {}) {
   const rows = d.conditions;
   const curRound = rows[0]?.cur?.round;
-  const prevRound = rows[0]?.prev?.round;
-  const tally = { met: 0, unmet: 0, checking: 0, have: 0, need: 0 };
   const body = rows
     .map((row) => {
-      tally[row.now.status === 'met' ? 'met' : row.now.status === 'unmet' ? 'unmet' : 'checking']++;
-      tally.have += row.now.have;
-      tally.need += row.now.need;
       const key = `cond:${row.id}`;
       return `<details class="cond" data-key="${esc(key)}"${openAttr(open, key)}><summary class="row">
-<div class="id">${esc(row.id)}</div><div class="title">${esc(row.text)}</div>
-<div>${row.prev ? condTag(row.prev.status) : tag('—', 'none')}</div>
-<div class="r2">${judgeCell(d, row, 'check')}</div><div>${judgeCell(d, row, 'rev1')}</div><div class="r2e">${judgeCell(d, row, 'rev2')}</div>
-<div>${condTag(row.now.status)}<span class="why">증거 ${row.now.have}/${row.now.need}</span></div>
-</summary>${story(d, row, diffs)}</details>`;
+<div class="id">${esc(row.id)}</div><div class="title" title="${esc(row.text)}">${esc(row.text)}</div>
+<div>${condTag(row.now.status)}</div><div class="sub">${row.now.have}/${row.now.need}</div>
+<div class="j">${judgeCell(d, row, 'check')}</div><div class="j">${judgeCell(d, row, 'rev1')}</div><div class="j">${judgeCell(d, row, 'rev2')}</div>
+</summary>${story(row, { open, diffs })}</details>`;
     })
     .join('');
-  return `<section class="block" aria-label="완료 조건"><div class="h2row"><h2>완료 조건</h2><span class="small sub">review 조건은 검사 통과 + 검증 2명 충족, check 조건은 검사 통과로 충족. 줄을 누르면 그 조건의 과정이 열린다.</span></div>
+  return `<section class="block" aria-label="완료 조건"><div class="h2row"><h2>완료 조건</h2>${curRound ? `<span class="small sub">${curRound}회차 기준</span>` : ''}</div>
 ${scroll(`<div class="ct">
-<div class="row hd"><div></div><div></div><div></div><div class="grp">${curRound ? `${curRound}회차 · 지금` : '지금 회차'}</div><div></div></div>
-<div class="row hd hd2"><div>#</div><div>조건</div><div>${prevRound ? `${prevRound}회차 끝` : '직전 회차'}</div><div class="r2">검사</div><div>검증1</div><div class="r2e">검증2</div><div>지금 상태</div></div>
+<div class="row hd"><div>#</div><div>조건</div><div>지금</div><div>증거</div><div>검사</div><div>검증1</div><div>검증2</div></div>
 ${body}
-<div class="row foot"><div></div><div class="sub">합계</div><div></div><div class="r2 r2e span3">증거 ${tally.have} / ${tally.need}</div><div>충족 ${tally.met} · 확인 중 ${tally.checking} · 미충족 ${tally.unmet}</div></div>
 </div>`)}</section>`;
 }
 
-// ───────────── 회차 표 ─────────────
+// ───────────── 회차 ─────────────
 function countText(map) {
   const vs = Object.values(map || {});
   const n = (s) => vs.filter((v) => v === s).length;
@@ -154,16 +163,32 @@ function countText(map) {
 }
 const OUTCOME = { READY: ['통합 준비됨', 'ok'], LIMIT: ['한도 도달', 'bad'], next: ['다음 회차로', 'none'] };
 
-export function roundTable(d) {
+/** 한 줄 요약의 단계: "구현 → 검사 통과 → 검증 2 → 중재: 수정 2건". 다시 부른 호출은 마지막 것만 */
+function stepLine(r) {
+  const last = Object.fromEntries(r.steps.map((s) => [s.role, s]));
+  const say = (k, ok) => `${ROLE_KO[k]}${last[k].status === 'ok' ? ok : ` ${CALL_KO[last[k].status] || last[k].status}`}`;
+  const revs = ['rev1', 'rev2'].filter((k) => last[k]);
+  return [
+    last.impl && say('impl', ''),
+    last.fix && say('fix', ''),
+    last.check && say('check', ` ${last.check.brief}`),
+    revs.length && (revs.length === 2 && revs.every((k) => last[k].status === 'ok') ? '검증 2' : revs.map((k) => say(k, ' 완료')).join(', ')),
+    last.med && say('med', `: 수정 ${r.result.fixes ?? 0}건`),
+  ]
+    .filter(Boolean)
+    .join(' → ');
+}
+
+/** 회차마다 한 줄. 펼치면 풀려던 것·한 일·중재·단계·결과 */
+export function roundList(d, { open } = {}) {
   const rows = d.rounds
+    .filter((r) => !r.planned)
     .map((r) => {
-      if (r.planned) {
-        return `<tr class="dim"><th scope="row">${r.round}회차<div class="small">${r.last ? '마지막' : '남은 회차'}</div></th><td>이전 회차 중재가 차단을 남길 때만</td><td>—</td><td>${r.last ? '여기서도 차단이 남으면 한도 도달로 끝남' : ''}</td></tr>`;
-      }
+      const key = `round:${r.round}`;
       const aimed =
         r.aimed.kind === 'impl'
           ? '완료 조건 전체 (첫 구현)'
-          : `${r.aimed.fixes.map((f) => `<div>${esc(`${f.id}${f.condition ? ` → ${f.condition}` : ''}: ${f.instruction}`)}</div>`).join('')}<div class="small sub">이 항목 밖은 고치지 않음</div>`;
+          : `<ul class="plain">${r.aimed.fixes.map((f) => bullet(f.say, `${key}:${f.id}`, open, { pre: esc(`${f.id}${f.condition ? ` → ${f.condition}` : ''}`) })).join('')}</ul>`;
       const steps = r.steps
         .map((s) => `<span>${callLink(s.n, `${ROLE_KO[s.role] || s.role}${s.attempt > 1 ? `(재${s.attempt})` : ''}`)} ${s.status === 'running' ? tag('진행 중', 'run') : esc(s.brief)}${s.ms != null ? ` <span class="sub">${esc(dur(s.ms))}</span>` : ''}</span>`)
         .concat(r.pending.map((p) => `<span class="sub">${esc(ROLE_KO[p] || p)} 대기</span>`))
@@ -175,18 +200,25 @@ export function roundTable(d) {
         aborted: ['중단됨', 'none'],
       }[r.state] || [d.statusText, 'none'];
       const outcome = r.result.outcome ? tag(...(OUTCOME[r.result.outcome] || [r.result.outcome, 'none'])) : tag(...unfinished);
-      const result = `<div>${esc(countText(r.result.conditions))}</div>
-<div class="small sub">${changes.length ? `변화: ${esc(changes.join(', '))}<br>` : ''}새 지적 ${r.result.newFindings} (차단 ${r.result.blocking})${r.result.fixes != null ? ` · 수정 ${r.result.fixes}건` : ''}</div><div class="small">${outcome}</div>`;
-      const when = r.current ? tag('진행 중', 'run') : esc(dur(r.ms));
-      return `<tr class="${r.current ? 'cur' : ''}"><th scope="row">${r.round}회차<div class="small">${when}</div></th><td>${aimed}</td><td><div class="steps">${steps}</div><div class="small sub">${esc(money(r.usd, r.usdUnknown))}</div></td><td>${result}</td></tr>`;
+      const result = `${esc(countText(r.result.conditions))} · ${outcome}
+<div class="small sub">${changes.length ? `변화: ${esc(changes.join(', '))}<br>` : ''}새 지적 ${r.result.newFindings} (차단 ${r.result.blocking})${r.result.fixes != null ? ` · 수정 ${r.result.fixes}건` : ''}</div>`;
+      // 한 줄: 회차 · 시간 · 단계 · 비용 (다음 회차로 이어진 것 말고는 끝도)
+      const line = [`${r.round}회차`, r.current ? tag('진행 중', 'run') : esc(dur(r.ms)), esc(stepLine(r)), esc(money(r.usd, r.usdUnknown)), r.current || r.result.outcome === 'next' ? '' : outcome].filter(Boolean).join(' · ');
+      const dl = [
+        ['풀려던 것', aimed],
+        ['한 일', r.work && more(r.work, `${key}:work`, open)],
+        ['중재', r.med && more(r.med, `${key}:med`, open)],
+        ['단계', `<div class="steps">${steps}</div>`],
+        ['결과', result],
+      ];
+      return `<details class="round${r.current ? ' cur' : ''}" data-key="${key}"${openAttr(open, key)}><summary>${line}</summary><dl class="kv">${dl.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></details>`;
     })
     .join('');
-  return `<section class="block" aria-label="회차별 과정"><div class="h2row"><h2>회차별 과정</h2><span class="small sub">각 회차가 풀려던 것과 실제로 풀린 것. 단계를 누르면 그 호출의 지시·반환·출력이 열린다.</span></div>
-${scroll(`<table class="t"><thead><tr><th style="width:10%">회차</th><th style="width:26%">풀려던 것</th><th style="width:36%">거친 단계</th><th style="width:28%">결과 · 남긴 것</th></tr></thead><tbody>${rows || '<tr class="dim"><td colspan="4">아직 회차 없음</td></tr>'}</tbody></table>`)}</section>`;
+  return `<section class="block" aria-label="회차"><h2>회차</h2>${rows ? `<div class="rounds">${rows}</div>` : '<div class="small sub">아직 회차 없음</div>'}</section>`;
 }
 
-// ───────────── 남은 것 두 목록 ─────────────
-export function remainingLists(d) {
+// ───────────── 남은 것 ─────────────
+export function remainingLists(d, { open } = {}) {
   const R = d.remaining;
   const toReady = [];
   for (const role of ['check', 'rev1', 'rev2']) {
@@ -194,39 +226,49 @@ export function remainingLists(d) {
     if (!ids.length) continue;
     const who = role === 'check' ? '검사가' : role === 'rev2' ? '검증2가' : '검증1이';
     const live = d.status === 'RUNNING' && d.running.includes(role) ? ' <span class="s run">진행 중</span>' : '';
-    toReady.push(`${esc(`${who} ${ids.join('·')} ${role === 'check' ? '결과' : '판정'} 반환`)}${live}`);
+    toReady.push(`<li>${esc(`${who} ${ids.join('·')} ${role === 'check' ? '결과' : '판정'} 반환`)}${live}</li>`);
   }
   const cur = d.rounds.filter((r) => !r.planned).at(-1);
   if (d.status === 'RUNNING' && cur && !cur.steps.some((s) => s.role === 'med' && s.status === 'ok')) {
-    toReady.push(`${esc(`중재가 ${cur.round}회차 지적을 판정`)} <span class="sub">(차단 0건이면 통합 준비됨)</span>${d.running.includes('med') ? ' <span class="s run">진행 중</span>' : ''}`);
+    toReady.push(`<li>${esc(`중재가 ${cur.round}회차 지적을 판정`)} <span class="sub">(차단 0건이면 통합 준비됨)</span>${d.running.includes('med') ? ' <span class="s run">진행 중</span>' : ''}</li>`);
   }
+  // 수정 항목마다 한 줄(여러 지적을 묶은 항목도). 이번 회차에서 이미 풀린 지적은 남은 것이 아니다
+  const fixes = new Map();
   for (const l of R.toReady.openFixes) {
-    const f = d.findings.find((x) => x.id === l.id);
-    toReady.push(`<a href="#" data-act="finding" data-id="${esc(l.id)}">${esc(`${l.id} ${l.condition ?? '-'} ${f?.nowLabel || l.now}: ${l.text}`)}</a>`);
+    if (l.now === 'resolved' || l.now === 'applied') continue;
+    const id = l.fix?.id ?? l.id;
+    fixes.set(id, [...(fixes.get(id) || []), l]);
   }
-  if (d.status === 'BLOCKED') toReady.push(esc(`막힘 해결 뒤 다시 시도 (${d.blocked?.label || ''})`));
-  const outside = R.outside.map((l) => {
-    const f = d.findings.find((x) => x.id === l.id);
-    return `<a href="#" data-act="finding" data-id="${esc(l.id)}">${esc(`${WHY_KO[l.why] || l.why}: ${l.text} (${l.id}, ${l.condition ?? '조건 없음'}, ${f?.sourceLabel || `${l.round}회차`})`)}</a>`;
-  });
-  const ul = (xs, empty) => `<ul class="plain">${xs.length ? xs.map((x) => `<li>${x}</li>`).join('') : `<li class="sub">${empty}</li>`}</ul>`;
-  return `<section class="two" aria-label="남은 것">
-<div><h2>통합 준비됨까지 남은 것</h2>${ul(toReady, d.status === 'READY' || d.status === 'DONE' ? '없음 — 통합 준비됨' : '없음')}</div>
-<div><h2>조건 밖으로 남는 것 <span class="small sub">가져올 때 참고</span></h2>${ul(outside, '없음')}</div>
-</section>`;
+  for (const [id, ls] of fixes) {
+    const conds = uniq(ls.map((l) => l.condition).filter(Boolean)).join('·');
+    const now = uniq(ls.map((l) => l.now)).map((s) => tag(d.findings.find((f) => f.now === s)?.nowLabel || s, NOW_TONE[s] || 'none'));
+    toReady.push(bullet(ls[0].fix?.say ?? ls[0].say, `left:${id}`, open, { meta: [findingLink(ls[0].id, id), esc(conds), ...now].filter(Boolean).join(' · ') }));
+  }
+  if (d.status === 'BLOCKED') toReady.push(`<li>${esc(`막힘 해결 뒤 다시 시도 (${d.blocked?.label || ''})`)}</li>`);
+  const outside = R.outside.map((l) => bullet(l.say, `outside:${l.id}`, open, { meta: [findingLink(l.id), esc(l.condition ?? '조건 없음'), esc(WHY_KO[l.why] || l.why)].join(' · ') }));
+  return `<section class="block" aria-label="남은 것"><h2>통합 준비됨까지 남은 것</h2>
+<ul class="plain">${toReady.join('') || `<li class="sub">${d.status === 'READY' || d.status === 'DONE' ? '없음 — 통합 준비됨' : '없음'}</li>`}</ul>
+${outside.length ? fold('outside', open, `조건 밖으로 남는 것 ${outside.length}건`, `<ul class="plain">${outside.join('')}</ul>`) : ''}</section>`;
 }
 
-// ───────────── 지적 표 ─────────────
-export function findingTable(d) {
+// ───────────── 지적 ─────────────
+const ACTIVE = ['open', 'checking', 'unresolved', 'pending'];
+
+/** 지금 손이 가는 지적만 불릿, 전체 표는 접힌 칸. 어느 쪽이든 요약을 누르면 원문, 번호를 누르면 상세 패널 */
+export function findingList(d, { open } = {}) {
   const fs = d.findings;
+  if (!fs.length) return '<section class="block" aria-label="지적"><div class="h2row"><h2>지적</h2><span class="small sub">지적 없음</span></div></section>';
+  const active = fs.filter((f) => ACTIVE.includes(f.now)).map((f) => bullet(f.say, `finding:${f.id}`, open, { meta: [findingLink(f.id), esc(f.condition ?? '조건 없음'), esc(f.location), tag(f.nowLabel, NOW_TONE[f.now] || 'none')].filter(Boolean).join(' · ') }));
   const n = (s) => fs.filter((f) => f.severity === s).length;
   const rows = fs
     .map(
-      (f) => `<tr class="click" data-act="finding" data-id="${esc(f.id)}"><td class="m">${esc(f.id)}</td><td><a href="#" data-act="finding" data-id="${esc(f.id)}">${esc(f.text)}</a></td><td class="m">${esc(f.condition ?? '—')}</td><td class="m">${esc(f.location || '—')}</td><td>${esc(f.sourceLabel)}</td><td>${f.decision ? tag(f.decisionLabel, f.decision.decision === 'fix' ? 'bad' : 'none') : tag(`${f.decisionLabel} (${f.severityLabel})`, 'none')}</td><td>${tag(f.nowLabel, NOW_TONE[f.now] || 'none')}</td></tr>`,
+      (f) => `<tr><td class="m">${findingLink(f.id)}</td><td>${more(f.say, `findings:${f.id}`, open)}</td><td class="m">${esc(f.condition ?? '—')}</td><td class="m">${esc(f.location || '—')}</td><td>${esc(f.sourceLabel)}</td><td>${f.decision ? tag(f.decisionLabel, f.decision.decision === 'fix' ? 'bad' : 'none') : tag(`${f.decisionLabel} (${f.severityLabel})`, 'none')}</td><td>${tag(f.nowLabel, NOW_TONE[f.now] || 'none')}</td></tr>`,
     )
     .join('');
-  return `<section class="block" aria-label="지적"><div class="h2row"><h2>지적</h2><span class="small sub">${fs.length ? `차단 ${n('blocking')} · 비차단 ${n('nonblocking')} · 범위 밖 ${n('outOfScope')}` : '지적 없음'}</span></div>
-${fs.length ? scroll(`<table class="t"><thead><tr><th style="width:9%">#</th><th style="width:33%">지적</th><th style="width:7%">조건</th><th style="width:14%">위치</th><th style="width:12%">출처</th><th style="width:12%">중재 판정</th><th style="width:13%">지금</th></tr></thead><tbody>${rows}</tbody></table>`) : ''}</section>`;
+  const table = scroll(`<table class="t"><thead><tr><th style="width:9%">#</th><th style="width:33%">지적</th><th style="width:7%">조건</th><th style="width:14%">위치</th><th style="width:12%">출처</th><th style="width:12%">중재 판정</th><th style="width:13%">지금</th></tr></thead><tbody>${rows}</tbody></table>`);
+  return `<section class="block" aria-label="지적"><h2>지적</h2>
+<ul class="plain">${active.join('') || '<li class="sub">지금 손이 갈 지적 없음</li>'}</ul>
+${fold('findings', open, `지적 전체 ${fs.length}건 <span class="small sub">차단 ${n('blocking')} · 비차단 ${n('nonblocking')} · 범위 밖 ${n('outOfScope')}</span>`, table)}</section>`;
 }
 
 // ───────────── 접힌 칸 ─────────────
@@ -256,7 +298,8 @@ ${scroll(`<table class="t"><thead><tr><th>시각</th><th>회차</th><th>역할</
 }
 
 // ───────────── 오른쪽 칸 ─────────────
-export function aside(d) {
+/** 변경 파일만 보이고 작업 파일·역할·한도·위치는 접힌 칸 */
+export function aside(d, { open } = {}) {
   const t = d.task;
   const role = (r) => [t.roles[r].kind, t.roles[r].model, t.roles[r].effort].filter(Boolean).join(' · ');
   const ch = d.changes;
@@ -266,9 +309,8 @@ export function aside(d) {
       (f) => `<div class="frow"><a href="#" data-act="file" data-path="${esc(f.path)}">${esc(f.path)}</a><div class="fmeta small"><span class="sub fconds">${esc(f.conditions.join(' ') || '—')}</span>${f.add == null ? '<span class="sub">바이너리</span>' : `<span class="add">+${f.add}</span><span class="del">−${f.del}</span>`}</div></div>`,
     )
     .join('');
-  return `<section><h2>작업 파일</h2><dl>
+  const info = `<section><h2>작업 파일</h2><dl>
 <dt>목적</dt><dd>${esc(t.purpose)}</dd>
-<dt>완료 조건</dt><dd>${esc(t.conditions.map((c) => c.id).join(' '))} <span class="sub">(가운데 표)</span></dd>
 <dt>비범위</dt><dd>${esc(t.nonScope.join(', ') || '없음')}</dd>
 <dt>소유 경로</dt><dd class="m">${esc(t.owned.join(' · '))}</dd>
 <dt>검사 명령</dt><dd class="m">${esc(t.check)}</dd>
@@ -279,54 +321,92 @@ ${['impl', 'rev1', 'rev2', 'med'].map((r) => `<dt>${ROLE_KO[r]}</dt><dd>${esc(ro
 <dt>비용</dt><dd>${esc(money(d.usd, d.usdUnknown))} / $${esc(t.limits.maxUsd)}</dd>
 <dt>호출 제한</dt><dd>${esc(t.limits.callTimeoutMin)}분</dd>
 </dl></section>
-<section><h2>변경 파일 <span class="small sub">${ch.files.length} · +${ch.add} −${ch.del}</span></h2>${ch.files.length ? `<div class="files m">${files}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div>` : '<div class="small sub">아직 없음</div>'}</section>
-<section><h2>위치</h2><div class="m small wrap">원본 ${esc(d.origin)}<br>격리 사본 ${esc(d.workspace)}</div>${d.imported ? `<div class="small">가져옴: ${esc(d.imported.mode)}${d.imported.branch ? ` → ${esc(d.imported.branch)}` : ''}</div>` : ''}</section>`;
+<section><h2>위치</h2><div class="m small wrap">원본 ${esc(d.origin)}<br>기준 ${esc(short(d.base?.commit))}<br>격리 사본 ${esc(d.workspace)}</div>${d.imported ? `<div class="small">가져옴: ${esc(d.imported.mode)}${d.imported.branch ? ` → ${esc(d.imported.branch)}` : ''}</div>` : ''}</section>`;
+  return `<section><h2>변경 파일 <span class="small sub">${ch.files.length} · +${ch.add} −${ch.del}</span></h2>${ch.files.length ? `<div class="files m">${files}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div>` : '<div class="small sub">아직 없음</div>'}</section>
+${fold('info', open, '작업 정보', `<div class="info">${info}</div>`)}`;
 }
 
 // ───────────── 본문 ─────────────
-export function dashboard(d, { open, diffs, logs } = {}) {
-  return [header(d), nowBox(d), conditionTable(d, { open, diffs }), roundTable(d), remainingLists(d), findingTable(d), runningFold(d, { logs, open }), historyFold(d, { open })].join('\n');
+/** 본문의 칸들(위에서 아래로). 화면은 바뀐 칸만 다시 그린다 */
+export function dashboardParts(d, { open, diffs, logs } = {}) {
+  return [header(d), nowBox(d, { open }), conditionTable(d, { open, diffs }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), runningFold(d, { logs, open }), historyFold(d, { open })];
 }
+export const dashboard = (d, opts) => dashboardParts(d, opts).join('\n');
 
 // ───────────── 상세 패널 ─────────────
-export function callPanel(cd) {
+/** 반환 요약(digest) → 불릿 */
+function digestBullets(g, k, open) {
+  const sub = (title, items) => (items.length ? `<li>${title} ${items.length}<ul class="plain">${items.join('')}</ul></li>` : '');
+  const out = [];
+  if (g.say) out.push(bullet(g.say, k('say'), open));
+  if (g.files) {
+    out.push(sub('바뀐 파일', g.files.map((f) => `<li class="m">${esc(f)}</li>`)));
+    out.push(sub('시험', g.tests.map((t) => `<li>${esc(t.condition)} ${esc(t.name)} <span class="small sub m">${esc(t.file)}</span></li>`)));
+    out.push(sub('범위 밖 필요 변경', g.outOfScope.map((x, i) => bullet(x, k(`out:${i}`), open))));
+  }
+  if (g.verdict) {
+    out.push(`<li>판정: ${g.verdict === 'pass' ? tag('통과', 'ok') : tag('변경 필요', 'bad')}</li>`);
+    out.push(sub('조건별 판정', g.conditions.map((c) => bullet(c.say, k(`cond:${c.id}`), open, { pre: `${esc(c.id)} ${tag(...judgeLabel('rev', c.status))}` }))));
+    out.push(sub('지적', g.findings.map((f) => bullet(f.say, k(`finding:${f.id}`), open, { pre: `${findingLink(f.id)} ${esc(f.condition ?? '')} ${tag(SEV_KO[f.severity] || f.severity, f.severity === 'blocking' ? 'bad' : 'none')}` }))));
+  }
+  if (g.decisions) {
+    out.push(sub('지적 판정', g.decisions.map((x) => bullet(x.say, k(`decision:${x.finding}`), open, { pre: `${findingLink(x.finding)} ${tag(x.label, x.decision === 'fix' ? 'bad' : 'none')}` }))));
+    out.push(sub('수정 항목', g.fixes.map((x) => bullet(x.say, k(`fix:${x.id}`), open, { pre: esc([x.id, x.condition].filter(Boolean).join(' ')) }))));
+  }
+  return out.join('');
+}
+
+/** 호출: 위에 요약 불릿, 지시·반환 원문·출력·실행 정보는 접힌 칸. 진행 중이면 출력은 펼친 채 */
+export function callPanel(cd, { open } = {}) {
   const c = cd.call;
-  const tok = c.tokens ? `입력 ${c.tokens.input} · 출력 ${c.tokens.output}` : '—';
-  const cost = c.usd != null ? `$${c.usd.toFixed(2)}` : c.kind === 'codex' ? '미상' : '—';
+  const k = (s) => `call:${c.n}:${s}`;
+  const live = c.status === 'running';
+  const shell = c.kind === 'shell';
+  const line = [
+    tag(CALL_KO[c.status] || c.status, c.status === 'ok' ? 'ok' : live ? 'run' : 'bad'),
+    esc(shell ? '검사 명령' : c.model),
+    esc(c.effort),
+    esc(live ? `시작 ${clock(c.startedAt)}` : dur(c.ms)),
+    !shell && !live && esc(c.usd != null ? `$${c.usd.toFixed(2)}` : '비용 미상'),
+    c.tokens && `입력 ${esc(c.tokens.input)} / 출력 ${esc(c.tokens.output)}`,
+  ].filter(Boolean);
   const result = cd.result != null ? JSON.stringify(cd.result, null, 2) : cd.raw != null ? cd.raw : '(아직 없음)';
-  return `<div class="ph"><div class="small sub">${c.round}회차 › ${esc(ROLE_KO[c.role] || c.role)}${c.attempt > 1 ? ` (재시도 ${c.attempt})` : ''}</div><h2>${esc(ROLE_KO[c.role] || c.role)} 호출 #${c.n} · ${esc(c.kind === 'shell' ? '검사 명령' : c.model)}</h2></div>
-<dl class="kv">
-<dt>상태</dt><dd>${tag(CALL_KO[c.status] || c.status, c.status === 'ok' ? 'ok' : c.status === 'running' ? 'run' : 'bad')}${c.error ? ` <span class="small">${esc(c.error)}</span>` : ''}</dd>
-<dt>모델</dt><dd class="m">${esc([c.kind, c.model, c.effort].filter(Boolean).join(' · '))}</dd>
-<dt>세션</dt><dd class="m">${esc(c.sessionId || '—')}</dd>
-<dt>시간</dt><dd>${esc(clock(c.startedAt))} → ${esc(c.endedAt ? clock(c.endedAt) : '진행 중')} (${esc(dur(c.ms))})</dd>
-<dt>토큰</dt><dd>${esc(tok)}</dd>
-<dt>비용</dt><dd>${esc(cost)}</dd>
-<dt>종료 코드</dt><dd>${esc(c.exit ?? '—')}</dd>
-</dl>
-<h3>보낸 지시</h3><pre class="raw">${esc(cd.prompt)}</pre>
-<h3>${cd.raw != null && cd.result == null ? '반환 원문 (해석 실패)' : '구조화 반환'}</h3><pre class="raw">${esc(result)}</pre>
-<h3>출력${c.status === 'running' ? ' <span class="s run small">이어 받는 중</span>' : ''}</h3><div class="log dark" data-log-for="${c.n}">${logLines(cd.lines)}</div>`;
+  const bullets = [
+    `<li>${line.join(' · ')}</li>`,
+    c.errorSay ? bullet(c.errorSay, k('error'), open) : '',
+    c.digest ? digestBullets(c.digest, k, open) : '',
+    c.role === 'check' && cd.result ? `<li>검사 ${cd.result.pass ? tag('통과', 'ok') : tag('실패', 'bad')} (exit ${esc(cd.result.exit)})</li>` : '',
+  ].join('');
+  return `<div class="ph"><div class="small sub">${c.round}회차 › ${esc(ROLE_KO[c.role] || c.role)}${c.attempt > 1 ? ` (재시도 ${c.attempt})` : ''}</div><h2>${esc(ROLE_KO[c.role] || c.role)} 호출 #${c.n}</h2></div>
+<ul class="plain digest">${bullets}</ul>
+${fold(k('prompt'), open, '보낸 지시', `<pre class="raw">${esc(cd.prompt)}</pre>`)}
+${fold(k('json'), open, cd.raw != null && cd.result == null ? '반환 원문 (해석 실패)' : '구조화 반환 원문(JSON)', `<pre class="raw">${esc(result)}</pre>`)}
+${fold(k('log'), live ? new Set([k('log')]) : open, `출력${live ? ' <span class="s run small">이어 받는 중</span>' : ''}`, `<div class="log dark" data-log-for="${c.n}">${logLines(cd.lines)}</div>`)}
+${fold(k('info'), open, '실행 정보', `<dl class="kv"><dt>종류</dt><dd class="m">${esc(c.kind)}</dd><dt>세션</dt><dd class="m">${esc(c.sessionId || '—')}</dd><dt>시각</dt><dd>${esc(clock(c.startedAt))} → ${esc(c.endedAt ? clock(c.endedAt) : '진행 중')}</dd><dt>종료 코드</dt><dd>${esc(c.exit ?? '—')}</dd></dl>`)}`;
 }
 
 const FJ = { check: { met: '통과', unmet: '실패' }, rev: { met: '충족', unmet: '미충족', unknown: '판정 없음' } };
-export function findingPanel(d, id) {
+/** 지적의 과정: 제목은 요약, 내용·이유·재현 원문은 펼치기 */
+export function findingPanel(d, id, { open } = {}) {
   const f = d.findings.find((x) => x.id === id);
   if (!f) return `<div class="ph"><h2>지적 ${esc(id)}</h2></div><p class="sub">이 작업에 없는 지적</p>`;
-  const raw = `<dl class="kv"><dt>조건</dt><dd class="m">${esc(f.condition ?? '—')}</dd><dt>심각도</dt><dd>${esc(f.severityLabel)}${f.criterion ? ` (${esc(f.criterion)})` : ''}</dd><dt>위치</dt><dd class="m">${esc(f.location || '—')}</dd><dt>내용</dt><dd>${esc(f.text)}</dd><dt>이유</dt><dd>${esc(f.reason || '—')}</dd><dt>재현</dt><dd>${esc(f.repro || '—')}</dd><dt>검증자 id</dt><dd class="m">${esc(f.agentId || '—')}</dd></dl>`;
+  const k = (s) => `finding:${f.id}:${s}`;
+  const line = (pre, say, key) => `<div class="bi">${pre ? `<span class="pre">${pre}</span>` : ''}${more(say, k(key), open)}</div>`;
+  const head = [esc(f.condition ?? '조건 없음'), esc(`${f.severityLabel}${f.criterion ? ` (${f.criterion})` : ''}`), f.location && `<span class="m">${esc(f.location)}</span>`].filter(Boolean).join(' · ');
+  const raw = `<dl class="kv raw"><dt>내용</dt><dd>${esc(f.text)}</dd><dt>이유</dt><dd>${esc(f.reason || '—')}</dd><dt>재현</dt><dd>${esc(f.repro || '—')}</dd><dt>검증자 id</dt><dd class="m">${esc(f.agentId || '—')}</dd></dl>`;
   const steps = [
-    `<li class="${f.severity === 'blocking' ? 'bad' : 'none'}"><div class="w">검증 원문 · ${esc(f.sourceLabel)}${f.reviewCall ? ` · ${callLink(f.reviewCall, `호출 #${f.reviewCall}`)}` : ''}</div>${raw}</li>`,
-    `<li class="${f.decision?.decision === 'fix' ? 'bad' : 'none'}"><div class="w">중재 판정${f.medCall ? ` · ${callLink(f.medCall, `호출 #${f.medCall}`)}` : ''}</div>${f.decision ? `${esc(f.decisionLabel)} — ${esc(f.decision.reason || '')}` : esc(f.decisionLabel)}</li>`,
+    `<li class="${f.severity === 'blocking' ? 'bad' : 'none'}"><div class="w">검증 · ${esc(f.sourceLabel)}${f.reviewCall ? ` · ${callLink(f.reviewCall, `호출 #${f.reviewCall}`)}` : ''}</div>${head}<details class="more" data-key="${esc(k('raw'))}"${openAttr(open, k('raw'))}><summary>내용·이유·재현 원문</summary><div class="full">${raw}</div></details></li>`,
+    `<li class="${f.decision?.decision === 'fix' ? 'bad' : 'none'}"><div class="w">중재 판정${f.medCall ? ` · ${callLink(f.medCall, `호출 #${f.medCall}`)}` : ''}</div>${f.decision ? line(`${esc(f.decisionLabel)} —`, f.decision.say, 'med') : esc(f.decisionLabel)}</li>`,
   ];
-  if (f.fix) steps.push(`<li class="none"><div class="w">수정 지시 · ${f.fix.round}회차${f.fixCall ? ` · ${callLink(f.fixCall, `호출 #${f.fixCall}`)}` : ''}</div>${esc(`${f.fix.id}: ${f.fix.instruction}`)}</li>`);
+  if (f.fix) steps.push(`<li class="none"><div class="w">수정 지시 · ${f.fix.round}회차${f.fixCall ? ` · ${callLink(f.fixCall, `호출 #${f.fixCall}`)}` : ''}</div>${line(esc(f.fix.id), f.fix.say, 'fix')}</li>`);
   if (f.followUp) {
     const j = f.followUp.judges || {};
     const lab = (k) => (j[k] == null ? '대기' : (k === 'check' ? FJ.check : FJ.rev)[j[k]] || j[k]);
     const ev = f.followUp.evidence || {};
-    const evs = ['rev1', 'rev2'].filter((k) => ev[k]).map((k) => `${ROLE_KO[k]}: ${ev[k]}`);
-    steps.push(`<li class="${NOW_TONE[f.now] || 'none'}"><div class="w">재검증 · ${f.followUp.round}회차</div>${esc(`검사 ${lab('check')} · 검증1 ${lab('rev1')} · 검증2 ${lab('rev2')}`)} → ${tag(f.nowLabel, NOW_TONE[f.now] || 'none')}${evs.length ? `<div class="small sub">${esc(evs.join(' / '))}</div>` : ''}</li>`);
+    const evs = ['rev1', 'rev2'].filter((r) => ev[r]?.brief).map((r) => line(`${ROLE_KO[r]}:`, ev[r], r));
+    steps.push(`<li class="${NOW_TONE[f.now] || 'none'}"><div class="w">재검증 · ${f.followUp.round}회차</div>${esc(`검사 ${lab('check')} · 검증1 ${lab('rev1')} · 검증2 ${lab('rev2')}`)} → ${tag(f.nowLabel, NOW_TONE[f.now] || 'none')}${evs.join('')}</li>`);
   } else steps.push(`<li class="${NOW_TONE[f.now] || 'none'}"><div class="w">지금</div>${tag(f.nowLabel, NOW_TONE[f.now] || 'none')}</li>`);
-  return `<div class="ph"><div class="small sub">${esc(f.sourceLabel)} › 지적 ${esc(f.id)}</div><h2>${esc(f.text)}</h2></div><ol class="tl">${steps.join('')}</ol>`;
+  return `<div class="ph"><div class="small sub">${esc(f.sourceLabel)} › 지적 ${esc(f.id)}</div><h2>${esc(f.say.brief)}</h2></div><ol class="tl">${steps.join('')}</ol>`;
 }
 
 export function diffPanel(file, patch, truncated = false) {

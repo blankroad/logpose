@@ -62,8 +62,9 @@ const allFindings = (st, round) =>
   ['rev1', 'rev2'].flatMap((k) => (resultOf(st, round[k])?.findings || []).map((f) => ({ ...f, source: k })));
 
 /**
- * 지적의 일생: [{ id, round, source, condition, severity, criterion, file, line, text, reason,
- *   decision:{decision, criterion, reason}|null, fix:{id, instruction, round}|null, followUp:{round, status, judges}|null, now }]
+ * 지적의 일생: [{ id, round, source, condition, severity, criterion, file, line, brief, text, reason,
+ *   decision:{decision, criterion, brief, reason}|null, fix:{id, brief, instruction, round}|null, followUp:{round, status, judges}|null, now }]
+ * brief는 반환의 한 줄 요약을 나르기만 한다(예전 반환에는 없어 null).
  * now: pending(중재 전) | held | recorded | open(수정 대기) | applied(조건 없는 수정이 반영됨) | checking | resolved | unresolved
  */
 export function findingLives(st) {
@@ -93,10 +94,11 @@ export function findingLives(st) {
         criterion: f.criterion,
         file: f.file,
         line: f.line,
+        brief: f.brief ?? null,
         text: f.text,
         reason: f.reason,
-        decision: d ? { decision: d.decision, criterion: d.criterion, reason: d.reason } : null,
-        fix: d?.decision === 'fix' && fx ? { id: fx.id, instruction: fx.instruction, round: round.n + 1 } : null,
+        decision: d ? { decision: d.decision, criterion: d.criterion, brief: d.brief ?? null, reason: d.reason } : null,
+        fix: d?.decision === 'fix' && fx ? { id: fx.id, brief: fx.brief ?? null, instruction: fx.instruction, round: round.n + 1 } : null,
         followUp: d?.decision === 'fix' && next ? { round: next.n, status: row?.status ?? null, judges: row?.judges ?? null } : null,
         now,
       });

@@ -17,9 +17,10 @@ const ROLES = ['impl', 'fix', 'rev1', 'rev2', 'med'];
 
 // 받아 둔 호출의 조건 표: C1 하나(review)
 const TASK = { conditions: [{ id: 'C1', text: 'add.js가 두 수의 합을 돌려준다', verify: 'review' }] };
-const RESULT = (evidence) => ({ verdict: 'pass', conditions: [{ id: 'C1', status: 'met', evidence }], findings: [] });
-const CLAUDE_RESULT = RESULT('add.js:1 `export const add = (a, b) => a + b;` 는 두 수의 합을 돌려준다. 코드를 읽어 판정했고 실행하지는 않았다. `git add -A`는 권한 거부되어 그대로 두었다.');
-const CODEX_RESULT = RESULT('add.js 1행의 add 함수는 두 수의 합인 `a + b`를 반환한다.');
+// brief는 A2에서 스키마에 더한 필드라 받아 둔 출력에 손으로 넣었다(나머지는 받은 그대로)
+const RESULT = (brief, evidence) => ({ verdict: 'pass', conditions: [{ id: 'C1', status: 'met', brief, evidence }], findings: [] });
+const CLAUDE_RESULT = RESULT('함수가 두 수의 합을 그대로 돌려준다', 'add.js:1 `export const add = (a, b) => a + b;` 는 두 수의 합을 돌려준다. 코드를 읽어 판정했고 실행하지는 않았다. `git add -A`는 권한 거부되어 그대로 두었다.');
+const CODEX_RESULT = RESULT('함수가 두 수의 합을 반환한다', 'add.js 1행의 add 함수는 두 수의 합인 `a + b`를 반환한다.');
 
 /** 도움말에서 플래그 이름 집합 (`-p, --print`, `--allowedTools, --allowed-tools <tools...>` 꼴) */
 function helpFlags(text) {

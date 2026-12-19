@@ -17,6 +17,7 @@ const S = {
   form: { mode: 'form', json: '', values: {}, conditions: 1, errors: [] },
   timer: null,
   html: { list: '', main: '', aside: '' },
+  parts: [], // 본문 칸별로 그려 둔 HTML
 };
 
 async function req(path, { method = 'GET', body } = {}) {
@@ -43,11 +44,34 @@ function toast(msg, bad = false) {
   toastTimer = setTimeout(() => (t.hidden = true), bad ? 8000 : 4000);
 }
 
+/** 내용을 바꾸고, 키보드 초점이 접힌 칸의 제목(summary)에 있었으면 같은 칸으로 돌려준다 */
+function replace(el, html) {
+  const a = document.activeElement;
+  const key = a?.tagName === 'SUMMARY' && el.contains(a) ? a.parentElement.dataset.key : null;
+  el.innerHTML = html;
+  if (key) el.querySelector(`details[data-key="${CSS.escape(key)}"] > summary`)?.focus({ preventScroll: true });
+}
+
 const setHtml = (el, key, html) => {
   if (S.html[key] === html) return;
   S.html[key] = html;
-  el.innerHTML = html;
+  if (key === 'main') S.parts = [];
+  replace(el, html);
 };
+
+/** 본문은 칸마다 비교해 바뀐 칸만 다시 그린다 (진행 중에는 경과 시간이 늘 바뀌어, 통째로 그리면 호버로 보던 원문이 2초마다 사라진다) */
+function setParts(el, parts) {
+  if (S.parts.length !== parts.length) {
+    el.innerHTML = parts.map(() => '<div class="part"></div>').join('');
+    S.parts = parts.map(() => null);
+    S.html.main = null;
+  }
+  parts.forEach((html, i) => {
+    if (S.parts[i] === html) return;
+    S.parts[i] = html;
+    replace(el.children[i], html);
+  });
+}
 
 // ───────────── 그리기 ─────────────
 function draw() {
@@ -61,16 +85,16 @@ function draw() {
     return;
   }
   if (!S.detail) return;
-  setHtml($('#main'), 'main', R.dashboard(S.detail, { open: S.open, diffs: S.diffs, logs: S.logs }));
-  setHtml($('#aside'), 'aside', R.aside(S.detail));
-  if (S.panel?.type === 'finding') drawPanel(R.findingPanel(S.detail, S.panel.id));
+  setParts($('#main'), R.dashboardParts(S.detail, { open: S.open, diffs: S.diffs, logs: S.logs }));
+  setHtml($('#aside'), 'aside', R.aside(S.detail, { open: S.open }));
+  if (S.panel?.type === 'finding') drawPanel(R.findingPanel(S.detail, S.panel.id, { open: S.open }));
 }
 
 function drawPanel(html) {
   const body = $('#panel-body');
   if (body.dataset.html === html) return;
   body.dataset.html = html;
-  body.innerHTML = html;
+  replace(body, html);
 }
 
 // ───────────── 폴링 ─────────────
@@ -159,7 +183,7 @@ async function openCall(n) {
   try {
     const cd = await req(`/api/tasks/${id}/calls/${n}`);
     if (loop !== panelLoop) return;
-    drawPanel(R.callPanel(cd));
+    drawPanel(R.callPanel(cd, { open: S.open }));
     // 진행 중이면 출력을 이어 붙인다
     let next = cd.logNext ?? cd.logSize; // 완성된 줄 경계부터 (상세를 연 때 끝에 있던 반쪽 줄은 완성된 뒤 한 줄로 온다)
     let running = cd.call.status === 'running';
@@ -178,7 +202,7 @@ async function openCall(n) {
     }
     if (loop === panelLoop && cd.call.status === 'running') {
       const done = await req(`/api/tasks/${id}/calls/${n}`); // 끝난 뒤 반환·토큰·비용으로 다시
-      if (loop === panelLoop) drawPanel(R.callPanel(done));
+      if (loop === panelLoop) drawPanel(R.callPanel(done, { open: S.open }));
     }
   } catch (e) {
     if (loop === panelLoop) drawPanel(`<p class="s bad">불러오지 못함: ${R.esc(e.message)}</p>`);
@@ -255,7 +279,7 @@ document.addEventListener('click', (ev) => {
     case 'call':
       return openCall(Number(el.dataset.n));
     case 'finding':
-      return openPanel({ type: 'finding', id: el.dataset.id }, R.findingPanel(S.detail, el.dataset.id));
+      return openPanel({ type: 'finding', id: el.dataset.id }, R.findingPanel(S.detail, el.dataset.id, { open: S.open }));
     case 'file':
       return openDiff(el.dataset.path);
     case 'diff-all':
@@ -312,8 +336,7 @@ document.addEventListener(
     // 다시 그릴 때 open 속성으로 생긴 toggle은 무시한다(상태가 같으면 할 일 없음 — 그리기 반복 방지)
     if (!key || ev.target.open === S.open.has(key)) return;
     if (ev.target.open) S.open.add(key);
-    else S.open.delete(key);
-    S.html.main = ''; // 다음 그리기에서 open 속성을 반영
+    else S.open.delete(key); // 다음 그리기의 HTML에 open 속성이 달라져 그 칸만 다시 그린다
     if (key.startsWith('cond:') && ev.target.open) {
       await loadOpenDiffs();
       draw();
@@ -337,7 +360,7 @@ window.addEventListener('hashchange', () => {
   S.diffSig = '';
   S.logs = {};
   S.logNext = {};
-  S.html.main = '';
+  S.parts = [];
   if (S.panel && S.panel.type !== 'new') closePanel();
   refresh();
 });

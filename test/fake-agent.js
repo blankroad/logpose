@@ -2,7 +2,8 @@
 // 가짜 claude·codex. 첫 인수가 exec면 codex, 아니면 claude 흉내.
 // 지시문 첫 줄 [logpose role=… round=… attempt=…]으로 역할을 알고, FAKE_SCENARIO(JSON)에서
 // `역할:회차:attempt` → `역할:회차` → `역할` 순으로 응답을 찾는다.
-// 응답: { result, raw, write:{상대경로:내용}, writeAbs:{절대경로:내용}, child:pid기록경로, sleepMs, delayStartMs, usd, exit, isError }
+// 응답: { result, raw, write:{상대경로:내용}, writeAbs:{절대경로:내용}, child:pid기록경로, sleepMs, delayStartMs, usd, exit, isError, noBrief }
+// result에 한 줄 요약(brief)이 빠져 있으면 원문으로 채워 낸다(시나리오마다 되풀이해 쓰지 않게). noBrief면 받은 그대로 낸다.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,7 +46,16 @@ if (codex) out({ type: 'item.completed', item: { type: 'agent_message', text: '�
 else out({ type: 'assistant', message: { content: [{ type: 'text', text: '작업 중' }] } });
 if (entry.sleepMs) await sleep(entry.sleepMs);
 
-const text = entry.raw !== undefined ? entry.raw : JSON.stringify(entry.result);
+/** 역할별 반환의 빠진 brief를 원문으로 채운다. 배열이 아닌 필드(형식 오류 시험)는 그대로 둔다 */
+function withBrief(r) {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return r;
+  const each = (xs, from) => (Array.isArray(xs) ? xs.map((x) => (x && typeof x === 'object' ? { brief: String(x[from] ?? ''), ...x } : x)) : xs);
+  if (role === 'impl' || role === 'fix') return { brief: String(r.summary ?? ''), ...r };
+  if (role === 'med') return { brief: String(r.summary ?? ''), ...r, decisions: each(r.decisions, 'reason'), fixes: each(r.fixes, 'instruction') };
+  return { ...r, conditions: each(r.conditions, 'evidence'), findings: each(r.findings, 'text') };
+}
+const result = entry.noBrief ? entry.result : withBrief(entry.result);
+const text = entry.raw !== undefined ? entry.raw : JSON.stringify(result);
 if (codex) {
   const o = argv[argv.indexOf('-o') + 1];
   if (entry.exit) process.exit(entry.exit);
@@ -57,7 +67,7 @@ if (codex) {
     subtype: entry.isError ? 'error_during_execution' : 'success',
     is_error: !!entry.isError,
     result: text, // 실제 claude도 --json-schema일 때 result에 같은 JSON 글을 넣는다 (test/fixtures/claude-stream.jsonl)
-    structured_output: entry.raw !== undefined ? undefined : entry.result,
+    structured_output: entry.raw !== undefined ? undefined : result,
     total_cost_usd: entry.usd ?? 0.01,
     session_id: session,
     usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 5, output_tokens: 7 },

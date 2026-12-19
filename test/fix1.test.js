@@ -62,8 +62,8 @@ test('수정1 #2: 배열이 아닌 필드는 예외 없이 형식 오류로 기�
   for (const [role, o] of [
     ['rev2', { verdict: 'pass', conditions: {}, findings: [] }],
     ['rev2', { verdict: 'pass', conditions: allMet().conditions, findings: 'none' }],
-    ['med', { decisions: {}, fixes: [], summary: '' }],
-    ['med', { decisions: [], fixes: 'x', summary: '' }],
+    ['med', { brief: '', decisions: {}, fixes: [], summary: '' }],
+    ['med', { brief: '', decisions: [], fixes: 'x', summary: '' }],
     ['impl', { ...implOk(), tests: {} }],
   ]) {
     let r;
@@ -101,11 +101,11 @@ test('수정1 #3: 선언 스키마의 필수 필드·타입·추가 속성을 �
   const { criterion, ...noCrit } = f;
   bad('rev1', { ...allMet(), findings: [noCrit] }, /criterion/);
   bad('rev1', { ...allMet(), findings: [{ ...f, line: 1.5 }] }, /line/);
-  bad('rev1', { ...allMet(), conditions: [{ id: 'C1', status: 'met' }, ...allMet().conditions.slice(1)] }, /evidence/);
+  bad('rev1', { ...allMet(), conditions: [{ id: 'C1', status: 'met', brief: '' }, ...allMet().conditions.slice(1)] }, /evidence/);
   bad('rev1', { ...allMet(), extra: true }, /extra/);
-  bad('med', { decisions: [{ finding: 'R1-1-1', decision: 'record', reason: '' }], fixes: [], summary: '' }, /criterion/);
-  bad('med', { decisions: [{ finding: 'R1-1-1', decision: 'record', criterion: null, reason: '' }], fixes: [] }, /summary/);
-  bad('med', { decisions: [{ finding: 'R1-1-1', decision: 'fix', criterion: 'a', reason: '' }], fixes: [{ id: 'F1', findings: ['R1-1-1'], instruction: 'x' }], summary: '' }, /condition/);
+  bad('med', { brief: '', decisions: [{ finding: 'R1-1-1', decision: 'record', brief: '', reason: '' }], fixes: [], summary: '' }, /criterion/);
+  bad('med', { brief: '', decisions: [{ finding: 'R1-1-1', decision: 'record', criterion: null, brief: '', reason: '' }], fixes: [] }, /summary/);
+  bad('med', { brief: '', decisions: [{ finding: 'R1-1-1', decision: 'fix', criterion: 'a', brief: '', reason: '' }], fixes: [{ id: 'F1', findings: ['R1-1-1'], brief: '', instruction: 'x' }], summary: '' }, /condition/);
   // 맞는 반환은 그대로 통과
   assert.equal(validateResult('impl', implOk(), ctx).ok, true);
   assert.equal(validateResult('rev1', { ...allMet(), findings: [f] }, ctx).ok, true);

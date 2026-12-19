@@ -16,13 +16,12 @@ const detail = (st) => V.taskDetail(st, { changes: CHANGES });
 const live = detail(rewind(ready.st, { running: ['rev1'], drop: ['med'] }));
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&middot;/g, '·').replace(/\s+/g, ' ').trim();
 
-test('3: 맨 위 — 제목·목적·메타 한 줄, 지금 남은 것 칸(숫자·기다리는 것·다음), 상태별 버튼', () => {
+test('3: 맨 위 — 제목·메타 한 줄, 지금 칸(숫자·기다리는 것·다음), 상태별 버튼', () => {
   const h = text(R.header(live));
   assert.match(h, /시험 작업/);
-  assert.match(h, /목적: 시험/);
-  assert.match(h, new RegExp(`${live.id} · repo · 기준 [0-9a-f]{7} · 경과 \\S+ · \\$\\d+\\.\\d\\d \\(\\+미상 \\d건\\) / \\$5 · 호출 9`));
+  assert.match(h, new RegExp(`${live.id} · 진행 중 · 2/3회차 · 경과 \\S+ · \\$\\d+\\.\\d\\d \\(\\+미상 \\d건\\)$`));
   const n = R.nowBox(live);
-  assert.match(text(n), /완료 조건 4개 중 충족 1 · 확인 중 3 · 미충족 0/);
+  assert.match(text(n), /조건 충족 1 \/ 4 확인 중 3 · 미충족 0/);
   assert.match(text(n), /지금 기다리는 것 검증1이 C1·C2·C3 판정 반환 대기/);
   assert.match(text(n), /다음 단계 중재 → 차단이 없으면 통합 준비됨, 있으면 3회차\(마지막\)/);
   assert.match(n, /data-act="action" data-op="abort"/);
@@ -46,21 +45,22 @@ test('3: 맨 위 — 제목·목적·메타 한 줄, 지금 남은 것 칸(숫�
   assert.match(text(dn), /가져옴 — 브랜치 logpose\/T-0001/);
 });
 
-test('4: 완료 조건 표 — 직전 회차, 지금 회차 검사·검증1·검증2, 지금 상태·증거, 펼친 과정, check 조건은 해당 없음', () => {
+const COND = '<details class="cond"';
+test('4: 완료 조건 표 — 지금 상태·증거, 지금 회차 검사·검증1·검증2, 펼친 과정, check 조건은 해당 없음', () => {
   const html = R.conditionTable(live);
-  const rows = html.split('<details').slice(1);
+  const rows = html.split(COND).slice(1);
   assert.equal(rows.length, 4);
   const c2 = text(rows[1]);
   assert.match(c2, /C2 c2 파일/);
-  assert.match(c2, /미충족 통과 판정 중 충족 확인 중 증거 2\/3/);
+  assert.match(c2, /확인 중 2\/3 통과 판정 중 충족/);
   assert.match(c2, /검증2 지적 R2-1-1 \(차단\): C2 누락/);
   assert.match(c2, /수정 지시 F1: c2.txt를 만든다/);
   assert.match(c2, /지금 · 검증1 판정 대기/);
   assert.match(rows[1], /data-diff-for="C2"/);
   assert.match(rows[1], /data-files="c2.txt"/);
   const c4 = text(rows[3]);
-  assert.match(c4, /C4 검사 통과 충족 통과 해당 없음 해당 없음 충족 증거 1\/1/);
-  assert.match(html, /2회차 · 지금/);
+  assert.match(c4, /C4 검사 통과 충족 1\/1 통과 해당 없음 해당 없음/);
+  assert.match(html, /2회차 기준/);
   // 펼침 유지: open 집합에 있는 조건만 open
   const o = R.conditionTable(live, { open: new Set(['cond:C2']) });
   assert.match(o, /<details class="cond" data-key="cond:C2" open>/);
@@ -68,38 +68,36 @@ test('4: 완료 조건 표 — 직전 회차, 지금 회차 검사·검증1·검
   // diff 조각이 오면 그 조건 칸에 그린다
   const withDiff = R.conditionTable(live, { open: new Set(['cond:C2']), diffs: { 'c2.txt': '@@ -0,0 +1 @@\n+2\n' } });
   assert.match(withDiff, /<span class="add">\+2<\/span>/);
-  // 회차가 하나면 직전 회차 칸은 —
-  assert.match(text(R.conditionTable(detail(limit.st)).split('<details')[1]), /C1 c1 파일 .*— 통과 충족 충족/);
+  assert.match(text(R.conditionTable(detail(limit.st)).split(COND)[1]), /C1 c1 파일 충족 3\/3 통과 충족 충족/);
 });
 
-test('5: 회차 표 — 풀려던 것 / 거친 단계(호출 링크) / 결과, 진행 중 강조, 남은 회차 흐리게', () => {
-  const html = R.roundTable(live);
-  const rows = html.split('<tr').slice(2);
-  assert.equal(rows.length, 3);
-  assert.match(rows[0], /^ class=""/);
+const ROUND = '<details class="round';
+test('5: 회차 — 풀려던 것 / 거친 단계(호출 링크) / 결과, 진행 중 강조, 남은 회차 자리는 없음', () => {
+  const html = R.roundList(live);
+  const rows = html.split(ROUND).slice(1);
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /^" data-key="round:1">/);
   assert.match(text(rows[0]), /1회차 .*완료 조건 전체 \(첫 구현\)/);
   assert.match(text(rows[0]), /충족 2 · 미충족 2/);
   assert.match(text(rows[0]), /수정 1건/);
-  assert.match(rows[1], /^ class="cur"/);
-  assert.match(text(rows[1]), /F1 → C2: c2.txt를 만든다/);
+  assert.match(rows[1], /^ cur" data-key="round:2">/);
+  assert.match(text(rows[1]), /F1 → C2 c2.txt를 만든다/);
   assert.match(text(rows[1]), /검증1 진행 중/);
   assert.match(text(rows[1]), /중재 대기/);
-  assert.match(rows[2], /^ class="dim"/);
-  assert.match(text(rows[2]), /3회차 마지막/);
   for (const c of live.calls) assert.match(html, new RegExp(`data-act="call" data-n="${c.n}"`));
 });
 
-test('5: 남은 것 두 목록, 지적 표, 접힌 실행 중 출력·기록, 오른쪽 칸', () => {
+test('5: 남은 것, 지적, 접힌 실행 중 출력·기록, 오른쪽 칸', () => {
   const rem = text(R.remainingLists(live));
   assert.match(rem, /통합 준비됨까지 남은 것/);
   assert.match(rem, /검증1이 C1·C2·C3 판정 반환/);
   assert.match(rem, /중재가 2회차 지적을 판정/);
-  assert.match(rem, /조건 밖으로 남는 것/);
-  assert.match(rem, /기록: 문체 지적 \(R1-1-1, C1, 1회차 검증1\)/);
+  assert.match(rem, /조건 밖으로 남는 것 1건/);
+  assert.match(rem, /문체 지적 R1-1-1 · C1 · 기록/);
   const rl = text(R.remainingLists(detail(limit.st)));
-  assert.match(rl, /R2-1-1 C2 수정 대기: C2 누락/);
+  assert.match(rl, /c2.txt를 만든다 F1 · C2 · 수정 대기/);
 
-  const ft = R.findingTable(detail(ready.st));
+  const ft = R.findingList(detail(ready.st));
   assert.match(ft, /data-act="finding" data-id="R2-1-1"/);
   assert.match(text(ft), /R2-1-1 C2 누락 C2 c2.txt 1회차 검증2 수정 \(a\) 해결 확인/);
   assert.match(text(ft), /R1-1-1 문체 지적 C1 c1.txt:1 1회차 검증1 기록 기록만/);
@@ -124,24 +122,24 @@ test('5: 남은 것 두 목록, 지적 표, 접힌 실행 중 출력·기록, �
   assert.match(R.aside(live), /data-act="file" data-path="c2.txt"/);
 });
 
-test('수정 1차 #4: 회차 표 — 막힘·중단된 마지막 회차는 강조하지 않고 결과 칸에 막힘·중단 문구', () => {
+test('수정 1차 #4: 회차 — 막힘·중단된 마지막 회차는 강조하지 않고 막힘·중단 문구', () => {
   const run = rewind(ready.st, { running: ['rev1'], drop: ['med'] });
   const blocked = structuredClone(run);
   blocked.status = 'BLOCKED';
   blocked.blocked = { code: 'restart', label: '재시작으로 끊김', reason: 'x', round: 2, role: 'rev1' };
   blocked.calls.find((c) => c.status === 'running').status = 'interrupted';
-  const rowOf = (st) => R.roundTable(detail(st)).split('<tr').slice(2)[1];
+  const rowOf = (st) => R.roundList(detail(st)).split(ROUND).slice(1)[1];
   let r2 = rowOf(blocked);
-  assert.match(r2, /^ class=""/, '강조(cur) 없음');
+  assert.match(r2, /^" /, '강조(cur) 없음');
   assert.doesNotMatch(text(r2), /진행 중/);
   assert.match(text(r2), /막힘 · 재시작으로 끊김/);
   r2 = rowOf({ ...blocked, status: 'ABORTED' });
-  assert.match(r2, /^ class=""/);
+  assert.match(r2, /^" /);
   assert.doesNotMatch(text(r2), /진행 중/);
   assert.match(text(r2), /중단됨/);
   // 실행 중이면 그대로 강조와 진행 중
   r2 = rowOf(run);
-  assert.match(r2, /^ class="cur"/);
+  assert.match(r2, /^ cur" /);
   assert.match(text(r2), /진행 중/);
 });
 
@@ -188,7 +186,7 @@ test('6: 상세 패널 — 호출(지시문·반환 JSON·출력 줄·토큰·�
     lines: [{ t: null, kind: 'tool', text: '› Bash $ npm test' }],
   });
   assert.match(text(c), /1회차 › 검증1/);
-  assert.match(text(c), /입력 20 · 출력 7/);
+  assert.match(text(c), /입력 20 \/ 출력 7/);
   assert.match(text(c), /\$0\.01/);
   assert.match(text(c), /1m5s/);
   assert.match(c, /&lt;b&gt;/, '원문은 이스케이프');
@@ -197,7 +195,7 @@ test('6: 상세 패널 — 호출(지시문·반환 JSON·출력 줄·토큰·�
   assert.match(text(c), /› Bash \$ npm test/);
 
   const f = text(R.findingPanel(detail(ready.st), 'R2-1-1'));
-  assert.match(f, /검증 원문.*C2 누락.*이유.*재현.*중재 판정.*수정 \(a\).*C2 미충족.*수정 지시.*F1.*c2.txt를 만든다.*재검증.*2회차.*검사 통과 · 검증1 충족 · 검증2 충족/);
+  assert.match(f, /재현 원문.*C2 누락.*이유.*재현.*중재 판정.*수정 \(a\).*C2 미충족.*수정 지시.*F1.*c2.txt를 만든다.*재검증.*2회차.*검사 통과 · 검증1 충족 · 검증2 충족/);
   const d = R.diffPanel('c2.txt', 'diff --git a/c2.txt b/c2.txt\n--- /dev/null\n+++ b/c2.txt\n@@ -0,0 +1 @@\n+2\n-x\n');
   assert.match(d, /<span class="add">\+2<\/span>/);
   assert.match(d, /<span class="del">-x<\/span>/);
@@ -253,7 +251,7 @@ test('8: 목록 — 제목·상태 글자·조건 충족 a / n, 반응형 CSS, �
   assert.doesNotMatch(css, /https?:\/\/|@import|url\(/, '외부 글꼴·요청 없음');
   const page = R.dashboard(live, { open: new Set() });
   const tables = (page.match(/<table/g) || []).length;
-  assert.ok(tables >= 3);
+  assert.equal(tables, 2, '지적 전체·기록 (둘 다 접힌 칸 안)');
   assert.equal((page.match(/<div class="scroll"><table/g) || []).length, tables);
   assert.match(page, /<div class="ct">/);
   assert.match(page, /<div class="scroll"><div class="ct">/);

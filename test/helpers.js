@@ -85,16 +85,16 @@ export function taskFile(repo, over = {}) {
 }
 
 // 반환 틀
-export const implOk = (summary = '구현') => ({ summary, changedFiles: [], tests: [], outOfScope: [], blocked: false, blockedReason: '' });
+export const implOk = (summary = '구현') => ({ brief: summary, summary, changedFiles: [], tests: [], outOfScope: [], blocked: false, blockedReason: '' });
 export const allMet = (ids = ['C1', 'C2', 'C3', 'C4']) => ({
   verdict: 'pass',
-  conditions: ids.map((id) => ({ id, status: 'met', evidence: 'ok' })),
+  conditions: ids.map((id) => ({ id, status: 'met', brief: 'ok', evidence: 'ok' })),
   findings: [],
 });
 export const finding = (id, condition, severity = 'blocking', text = '누락') => ({
-  id, condition, severity, criterion: severity === 'blocking' ? 'a' : null, file: 'x.txt', line: 1, text, reason: '이유', repro: '재현',
+  id, condition, severity, criterion: severity === 'blocking' ? 'a' : null, file: 'x.txt', line: 1, brief: text, text, reason: '이유', repro: '재현',
 });
-export const medNone = () => ({ decisions: [], fixes: [], summary: '차단 없음' });
+export const medNone = () => ({ brief: '차단 없음', decisions: [], fixes: [], summary: '차단 없음' });
 
 export const alive = (pid) => {
   try {

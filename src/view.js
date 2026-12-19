@@ -2,7 +2,33 @@
 // 계산의 근거는 derive.js(채택된 호출의 구조화 반환과 검사 결과)뿐이다. 실시간 출력은 세지 않는다.
 import path from 'node:path';
 import * as D from './derive.js';
-import { brief } from './events.js';
+
+const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * 대체 요약: 원문의 첫 줄(빈 줄은 건너뜀). 60자를 넘으면 자른다.
+ * 문장 끝은 판단하지 않는다(숫자·번호 목록·파일 이름의 점을 가리는 규칙은 끝없이 예외가 생긴다). 원문은 full로 남는다.
+ */
+function firstLine(full, max = 60) {
+  const line = String(full ?? '').split(/\r?\n/).map(oneLine).find(Boolean) || '';
+  const cs = [...line];
+  return cs.length > max ? `${cs.slice(0, max - 1).join('')}…` : line;
+}
+
+/**
+ * 화면에 넘기는 긴 글의 짝 { brief(한 줄 요약), full(자르지 않은 원문) }.
+ * 요약은 에이전트 반환의 brief, 없으면(예전 반환·앱이 만든 글) 원문 첫 줄. 긴 brief는 여기서 자르지 않고 화면이 자른다.
+ */
+export function pair(brief, full) {
+  return { brief: oneLine(brief) || firstLine(full), full: String(full ?? '') };
+}
+/** 앞말을 붙인 짝: "검증1: 미충족 — 요약" / "검증1: 미충족 — 원문". 원문이 비면 요약과 같다 */
+function labeled(label, sep, brief, full) {
+  const p = pair(brief, full);
+  const b = p.brief ? `${label}${sep}${p.brief}` : label;
+  return { brief: b, full: p.full.trim() ? `${label}${sep}${p.full}` : b };
+}
+const same = (s) => ({ brief: s, full: s });
 
 export const ROLE_KO = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재' };
 export const STATUS_KO = { RUNNING: '진행 중', READY: '통합 준비됨', LIMIT: '한도 도달', BLOCKED: '막힘', ABORTED: '중단됨', DONE: '가져옴' };
@@ -88,8 +114,17 @@ export function listItem(st, now = Date.now()) {
 
 const runningCalls = (st) => st.calls.filter((c) => c.status === 'running').sort((a, b) => a.n - b.n);
 
-/** 지금 남은 것: { tone, summary, waiting, next, actions:[{op, mode?, label}] } */
+/** 지금 남은 것: { tone, summary, waiting(한 문장), waits(화면 불릿: [{brief, full}]), next, actions:[{op, mode?, label}] } */
 export function headline(st) {
+  const h = headlineText(st);
+  if (st.status === 'BLOCKED') {
+    const b = st.blocked || {};
+    return { ...h, waits: [labeled(`막힘: ${b.label || '사유 미상'}`, ' — ', null, b.reason)] };
+  }
+  return { waits: [same(h.waiting)], ...h };
+}
+
+function headlineText(st) {
   const c = counts(st);
   const summary = `완료 조건 ${c.total}개 중 충족 ${c.met} · 확인 중 ${c.checking} · 미충족 ${c.unmet}`;
   const max = st.task.limits.maxRounds;
@@ -124,7 +159,8 @@ export function headline(st) {
       });
       const tail = r < max ? `있으면 ${r + 1}회차${r + 1 === max ? '(마지막)' : ''}` : '있으면 한도 도달';
       const end = `차단이 없으면 통합 준비됨, ${tail}`;
-      const base = { tone: 'run', summary, waiting: waits.join(' · ') || '다음 호출 준비 중', actions: [{ op: 'abort', label: '중단' }] };
+      if (!waits.length) waits.push('다음 호출 준비 중');
+      const base = { tone: 'run', summary, waiting: waits.join(' · '), waits: waits.map(same), actions: [{ op: 'abort', label: '중단' }] };
       if (cur && cur.med != null) return { ...base, next: `${r + 1}회차 수정` };
       // 다음 단계 = 아직 채택되지 않았고 지금 돌고 있지도 않은 단계 (구현이 끝나고 검사 호출 전이면 검사부터)
       const live = new Set(runningCalls(st).filter((c) => !cur || c.round === cur.n).map((c) => (WORK(c.role) ? 'work' : c.role)));
@@ -188,10 +224,11 @@ export function fileConditions(st) {
   return m;
 }
 
+const decisionLabel = (d) => `${DECISION_KO[d.decision] || d.decision}${d.criterion ? ` (${d.criterion})` : ''}`;
 const testsText = (tests) => `시험: ${tests.map((t) => `${t.name} (${t.file})`).join(', ')}`;
 
 /**
- * 조건 하나의 과정: [{ call, round, role, at, tone(ok|bad|run|none), text }]
+ * 조건 하나의 과정: [{ call, round, role, at, tone(ok|bad|run|none), brief, full }] (brief: 화면 불릿, full: 자르지 않은 원문)
  * 표시 시각(at: 호출이 끝난 시각, 없으면 시작 시각) 순, 같으면 호출 번호 순. 진행 중 항목은 at=null(지금)로 맨 뒤.
  * check 조건은 구현·수정·검사 호출만 본다(검증 판정이 없는 조건이라 검증 지적·중재는 지적 표와 상세에서 본다).
  */
@@ -201,26 +238,28 @@ export function conditionStory(st, cond) {
   for (const c of st.calls) {
     if (!review && !WORK(c.role) && c.role !== 'check') continue;
     const at = c.status === 'running' ? null : c.endedAt || c.startedAt || null;
-    const push = (tone, text) => out.push({ call: c.n, round: c.round, role: c.role, at, tone, text });
+    const push = (tone, say) => out.push({ call: c.n, round: c.round, role: c.role, at, tone, ...(typeof say === 'string' ? same(say) : say) });
+    const tested = (label, tests) => ({ brief: `${label} — 시험 ${tests.length}건`, full: `${label} — ${testsText(tests)}` });
     const relevant = review || c.role === 'check';
     if (c.status === 'running') {
       if (relevant) push('run', `지금 · ${ROLE_KO[c.role]} ${REV(c.role) || c.role === 'med' ? '판정 대기' : c.role === 'check' ? '결과 대기' : '반환 대기'}`);
       continue;
     }
     if (c.status !== 'ok') {
-      if (relevant) push('bad', `${ROLE_KO[c.role]} ${CALL_KO[c.status] || c.status}${c.error ? `: ${brief(c.error, 120)}` : ''}`);
+      if (relevant) push('bad', labeled(`${ROLE_KO[c.role]} ${CALL_KO[c.status] || c.status}`, ': ', null, c.error));
       continue;
     }
     const r = c.result || {};
     if (WORK(c.role)) {
       const tests = (r.tests || []).filter((t) => t.condition === cond.id);
       if (c.role === 'impl') {
-        if (tests.length) push('ok', `구현 — ${testsText(tests)}`);
+        if (tests.length) push('ok', tested('구현', tests));
         else if (review) push('none', '구현 — 이 조건에 연결한 시험 없음');
       } else {
         const fixes = (resultOf(st, roundOf(st, c.round - 1)?.med)?.fixes || []).filter((f) => f.condition === cond.id);
-        if (fixes.length) push('ok', `수정 ${fixes.map((f) => f.id).join(', ')} — ${tests.length ? testsText(tests) : '이 조건에 연결한 시험 없음'}`);
-        else if (tests.length) push('ok', `수정 — ${testsText(tests)}`);
+        const label = ['수정', fixes.map((f) => f.id).join(', ')].filter(Boolean).join(' ');
+        if (tests.length) push('ok', tested(label, tests));
+        else if (fixes.length) push('ok', `${label} — 이 조건에 연결한 시험 없음`);
       }
     } else if (c.role === 'check') {
       push(r.pass ? 'ok' : 'bad', `검사 ${r.pass ? '통과' : '실패'} (exit ${r.exit})`);
@@ -228,20 +267,20 @@ export function conditionStory(st, cond) {
       if (review) {
         const j = (r.conditions || []).find((x) => x.id === cond.id);
         const s = j?.status || 'unknown';
-        push(s === 'met' ? 'ok' : s === 'unmet' ? 'bad' : 'none', `${ROLE_KO[c.role]}: ${JUDGE_KO[s]}${j?.evidence ? ` — ${brief(j.evidence, 160)}` : ''}`);
+        push(s === 'met' ? 'ok' : s === 'unmet' ? 'bad' : 'none', labeled(`${ROLE_KO[c.role]}: ${JUDGE_KO[s]}`, ' — ', j?.brief, j?.evidence));
       }
       for (const f of (r.findings || []).filter((x) => x.condition === cond.id)) {
-        push(f.severity === 'blocking' ? 'bad' : 'none', `${ROLE_KO[c.role]} 지적 ${f.id} (${SEV_KO[f.severity] || f.severity}): ${f.text}`);
+        push(f.severity === 'blocking' ? 'bad' : 'none', labeled(`${ROLE_KO[c.role]} 지적 ${f.id} (${SEV_KO[f.severity] || f.severity})`, ': ', f.brief, f.text));
       }
     } else if (c.role === 'med') {
       const round = roundOf(st, c.round);
       const mine = ['rev1', 'rev2'].flatMap((k) => resultOf(st, round?.[k])?.findings || []).filter((f) => f.condition === cond.id);
       const ids = new Set(mine.map((f) => f.id));
       for (const d of (r.decisions || []).filter((x) => ids.has(x.finding))) {
-        push(d.decision === 'fix' ? 'bad' : 'none', `중재: ${d.finding} → ${DECISION_KO[d.decision] || d.decision}${d.criterion ? ` (${d.criterion})` : ''}${d.reason ? ` — ${d.reason}` : ''}`);
+        push(d.decision === 'fix' ? 'bad' : 'none', labeled(`중재: ${d.finding} → ${decisionLabel(d)}`, ' — ', d.brief, d.reason));
       }
       for (const fx of (r.fixes || []).filter((x) => x.condition === cond.id || x.findings.some((f) => ids.has(f)))) {
-        push('bad', `수정 지시 ${fx.id}: ${fx.instruction}`);
+        push('bad', labeled(`수정 지시 ${fx.id}`, ': ', fx.brief, fx.instruction));
       }
     }
   }
@@ -276,7 +315,15 @@ export function conditionRows(st, changes) {
   });
 }
 
-/** 지적 행: findingLives + 검증 원문(agentId·repro)·관련 호출·라벨·재검증 근거 */
+/** 지적에 짝을 붙인다: say(지적), decision.say(중재 이유), fix.say(수정 지시). 원문 문자열 필드는 그대로(lp가 읽는다) */
+const withSay = (l) => ({
+  ...l,
+  say: pair(l.brief, l.text),
+  decision: l.decision && { ...l.decision, say: pair(l.decision.brief, l.decision.reason) },
+  fix: l.fix && { ...l.fix, say: pair(l.fix.brief, l.fix.instruction) },
+});
+
+/** 지적 행: findingLives + 짝 + 검증 원문(agentId·repro)·관련 호출·라벨·재검증 근거(짝) */
 export function findingRows(st) {
   return D.findingLives(st).map((l) => {
     const round = roundOf(st, l.round);
@@ -286,11 +333,14 @@ export function findingRows(st) {
     const med = resultOf(st, round?.med);
     let followUp = l.followUp;
     if (followUp && l.condition) {
-      const ev = (k) => (resultOf(st, next?.[k])?.conditions || []).find((x) => x.id === l.condition)?.evidence ?? null;
+      const ev = (k) => {
+        const j = (resultOf(st, next?.[k])?.conditions || []).find((x) => x.id === l.condition);
+        return j ? pair(j.brief, j.evidence) : null;
+      };
       followUp = { ...followUp, evidence: { rev1: ev('rev1'), rev2: ev('rev2') } };
     }
     return {
-      ...l,
+      ...withSay(l),
       followUp,
       agentId: raw.agentId ?? null,
       repro: raw.repro ?? null,
@@ -300,7 +350,7 @@ export function findingRows(st) {
       location: l.file ? `${l.file}${l.line ? `:${l.line}` : ''}` : '',
       sourceLabel: `${l.round}회차 ${ROLE_KO[l.source]}`,
       severityLabel: SEV_KO[l.severity] || l.severity,
-      decisionLabel: l.decision ? `${DECISION_KO[l.decision.decision] || l.decision.decision}${l.decision.criterion ? ` (${l.decision.criterion})` : ''}` : med ? '판정 없음' : '중재 전',
+      decisionLabel: l.decision ? decisionLabel(l.decision) : med ? '판정 없음' : '중재 전',
       nowLabel: NOW_KO[l.now] || l.now,
     };
   });
@@ -329,8 +379,32 @@ export function callBrief(c) {
   return '';
 }
 
-/** 호출 요약 (프로세스 정보·반환 본문 제외) */
+/** 호출 패널의 요약: 반환(status ok·blocked)을 짝으로. 검사·반환 없는 호출은 null */
+function callDigest(c) {
+  const r = c.result;
+  if (!r || c.role === 'check') return null;
+  if (WORK(c.role)) return { say: pair(r.brief, r.summary), files: r.changedFiles || [], tests: r.tests || [], outOfScope: (r.outOfScope || []).map((x) => pair(null, x)) };
+  if (REV(c.role)) {
+    return {
+      verdict: r.verdict,
+      conditions: (r.conditions || []).map((x) => ({ id: x.id, status: x.status, say: pair(x.brief, x.evidence) })),
+      findings: (r.findings || []).map((f) => ({ id: f.id, condition: f.condition, severity: f.severity, say: pair(f.brief, f.text) })),
+    };
+  }
+  return {
+    say: pair(r.brief, r.summary),
+    decisions: (r.decisions || []).map((d) => ({ finding: d.finding, decision: d.decision, label: decisionLabel(d), say: pair(d.brief, d.reason) })),
+    fixes: (r.fixes || []).map((f) => ({ id: f.id, condition: f.condition, say: pair(f.brief, f.instruction) })),
+  };
+}
+
+/** 호출 상세의 요약: 목록용 한 줄 + 오류(짝)·반환 요약(digest) */
 export function callSummary(st, c) {
+  return { ...callRow(st, c), errorSay: c.error ? pair(null, c.error) : null, digest: callDigest(c) };
+}
+
+/** 목록용 호출 한 줄 (프로세스 정보·반환 본문 제외) */
+function callRow(st, c) {
   const role = st.task.roles[WORK(c.role) ? 'impl' : c.role];
   return {
     n: c.n,
@@ -355,7 +429,7 @@ export function callSummary(st, c) {
 }
 
 /**
- * 회차 행: roundSummaries + 단계 요약·진행 중 회차의 남은 단계·남은 회차 자리.
+ * 회차 행: roundSummaries + 짝(풀려던 수정 항목 say, 구현 요약 work, 중재 요약 med)·단계 요약·진행 중 회차의 남은 단계·남은 회차 자리.
  * state: done(결과 있음) | running(작업이 RUNNING인 마지막 미완 회차, current) | blocked | aborted | stopped(그 밖의 미완).
  * 남은 회차 자리는 RUNNING과 BLOCKED(다시 시도 가능)만.
  */
@@ -372,7 +446,12 @@ export function roundRows(st) {
       const running = new Set(runningCalls(st).map((c) => (WORK(c.role) ? 'work' : c.role)));
       pending = ['work', 'check', 'rev1', 'rev2', 'med'].filter((k) => round[k] == null && !running.has(k)).map((k) => (k === 'work' ? (round.n === 1 ? 'impl' : 'fix') : k));
     }
-    return { ...s, steps, current, state, pending, planned: false };
+    const aimed = { ...s.aimed, fixes: s.aimed.fixes.map((f) => ({ ...f, say: pair(f.brief, f.instruction) })) };
+    const done = (k) => {
+      const r = resultOf(st, round[k]);
+      return r ? pair(r.brief, r.summary) : null;
+    };
+    return { ...s, aimed, work: done('work'), med: done('med'), steps, current, state, pending, planned: false };
   });
   if (active) {
     const max = st.task.limits.maxRounds;
@@ -385,6 +464,7 @@ export function roundRows(st) {
 export function taskDetail(st, { changes = null, now = Date.now() } = {}) {
   const fc = fileConditions(st);
   const files = (changes?.files || []).map((f) => ({ ...f, conditions: [...(fc.get(f.path) || [])].sort() }));
+  const left = D.remaining(st);
   return {
     ...listItem(st, now),
     imported: st.imported ?? null,
@@ -394,11 +474,11 @@ export function taskDetail(st, { changes = null, now = Date.now() } = {}) {
     workspace: st.workspace,
     base: { commit: st.base?.commit ?? null },
     running: runningCalls(st).map((c) => c.role),
-    calls: st.calls.map((c) => callSummary(st, c)),
+    calls: st.calls.map((c) => callRow(st, c)),
     conditions: conditionRows(st, changes),
     findings: findingRows(st),
     rounds: roundRows(st),
-    remaining: D.remaining(st),
+    remaining: { ...left, toReady: { ...left.toReady, openFixes: left.toReady.openFixes.map(withSay) }, outside: left.outside.map(withSay) },
     headline: headline(st),
     changes: { files, add: changes?.add ?? 0, del: changes?.del ?? 0, tree: changes?.tree ?? null },
   };

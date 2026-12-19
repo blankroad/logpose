@@ -4,6 +4,7 @@
     {
       "id": "C1",
       "status": "met",
+      "brief": "함수가 두 수의 합을 반환한다",
       "evidence": "add.js 1행의 add 함수는 두 수의 합인 `a + b`를 반환한다."
     }
   ],
