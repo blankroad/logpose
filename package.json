@@ -7,7 +7,12 @@
   "bin": { "logpose": "bin/logpose.js" },
   "scripts": {
     "start": "node bin/logpose.js serve",
+    "app": "node desktop/main.js",
+    "app:pack": "node desktop/pack.js",
     "test": "node --test test/*.test.js"
+  },
+  "optionalDependencies": {
+    "@webviewjs/webview": "0.6.0"
   },
   "engines": { "node": ">=20" }
 }

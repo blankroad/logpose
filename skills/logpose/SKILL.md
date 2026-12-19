@@ -1,6 +1,6 @@
 ---
 name: logpose
-description: logpose v2(작업 파일을 받아 구현 → 검사 → 독립 검증 2명 → 중재 → 수정을 앱이 회차로 돌리고 완료 조건별 진척을 계산하는 에이전트 개발 하네스)로 저장소 변경 작업을 돌린다. 실행 위치(로컬, SSH 원격 리눅스 + 터널, Windows는 WSL), 서버 띄우기, 역할별 에이전트를 사용자에게 확인받아 작업 파일 쓰기, 만들기, 기다리며 조건 표·남은 것 요약, 막힘 처리, 원본으로 가져오기까지 다룬다. 사용자가 "logpose로", "하네스로 구현해", "앱으로 돌려"처럼 요청하거나 task-team 코딩 작업의 구현 엔진으로 logpose를 고른 경우 사용한다. logpose 앱이 부른 단계(지시문 첫 줄이 "[logpose role=")를 수행 중이면 이 스킬을 쓰지 않는다.
+description: logpose v2(작업 파일을 받아 구현 → 검사 → 독립 검증 2명 → 중재 → 수정을 앱이 회차로 돌리고 완료 조건별 진척을 계산하는 에이전트 개발 하네스)로 저장소 변경 작업을 돌린다. 실행 위치(로컬, Herdr remote로 붙는 원격 리눅스, Windows는 WSL), 서버·데스크톱 앱 띄우기, 역할별 에이전트를 사용자에게 확인받아 작업 파일 쓰기, 만들기, 기다리며 조건 표·남은 것 요약, 막힘 처리, 원본으로 가져오기까지 다룬다. 사용자가 "logpose로", "하네스로 구현해", "앱으로 돌려"처럼 요청하거나 task-team 코딩 작업의 구현 엔진으로 logpose를 고른 경우 사용한다. logpose 앱이 부른 단계(지시문 첫 줄이 "[logpose role=")를 수행 중이면 이 스킬을 쓰지 않는다.
 ---
 
 # logpose 운전 (v2)
@@ -38,27 +38,33 @@ logpose는 흐름과 판정을 앱 코드에 둔 하네스다. 앱이 역할별 
 
 서버·에이전트 CLI·git·검사 명령은 모두 **저장소가 있는 기기**에서 돈다. 처음 한 번 사용자에게 확인하고 기억한다.
 
-| | 로컬 (같은 기기) | 원격 (SSH 리눅스) | Windows |
-| --- | --- | --- | --- |
-| 어디서 도나 | 이 기기 | 원격 리눅스. 메인·Herdr는 다른 기기 | WSL 안. 저장소·logpose·`claude`·`codex`를 모두 WSL에 둔다(네이티브 Windows는 지원하지 않음) |
-| 서버 | Herdr 패인에서 `node bin/logpose.js serve --port 4777` | 패인에서 `ssh -L` 터널을 열고 원격에서 serve (아래 1) | WSL 셸에서 로컬과 같게 |
-| `lp` | 로컬 경로로 | 메인 기기에 Node 20+가 있으면 같은 명령(터널로 `127.0.0.1`에 닿는다). 없으면 `ssh <host> node <원격 logpose>/skills/logpose/scripts/lp.mjs …` | WSL 안에서 |
-| `repo` 경로 | 로컬 절대 경로 | **리눅스 절대 경로**(`/home/...`) | WSL 경로(`/home/...`). `C:\...`나 `/mnt/c/...`는 쓰지 않는다 |
-| 저장소 확인 | `git -C <repo> …` | `ssh <host> git -C <repo> …` | WSL 안에서 `git -C <repo> …` |
-| 화면 | `http://127.0.0.1:4777` | 같은 주소 (터널) | Windows 브라우저에서 같은 주소 (WSL2의 localhost 전달) |
+권장 구성은 **원격**이다: 저장소·서버·에이전트는 항상 켜진 Ubuntu에 있고, 사용자는 메인 기기(Windows·macOS)에서 앱 창으로 화면만 본다. 에이전트(너)는 `herdr --remote <host>`로 붙은 Ubuntu의 패인에서 돌므로 `lp`·`git`·경로가 모두 Ubuntu 것이다.
 
-준비 확인(원격이면 `ssh <host> '…'`로): `node --version`(20 이상), `git --version`, 작업에 쓸 CLI의 `claude --version`·`codex --version`과 로그인. 앱은 지원 OS가 macOS·Linux다.
+| | 로컬 (같은 기기) | 원격 (항상 켜진 Ubuntu, 권장) | Windows의 WSL |
+| --- | --- | --- | --- |
+| 어디서 도나 | 이 기기 | Ubuntu. 에이전트도 Herdr remote 패인으로 Ubuntu 안에 있다 | WSL 안. 저장소·logpose·`claude`·`codex`를 모두 WSL에 둔다(서버는 네이티브 Windows를 지원하지 않음) |
+| 서버 | `logpose up`(앱 창과 함께) 또는 Herdr 패인에서 `serve` (아래 1) | Ubuntu의 Herdr 패인에서 `serve`. 사용자가 항상 켜 둔다 | WSL 셸에서 로컬과 같게 |
+| `lp` | 로컬 경로로 | Ubuntu 안에서 Ubuntu 경로로 | WSL 안에서 |
+| `repo` 경로 | 로컬 절대 경로 | **리눅스 절대 경로**(`/home/...`) | WSL 경로(`/home/...`). `C:\...`나 `/mnt/c/...`는 쓰지 않는다 |
+| 저장소 확인 | `git -C <repo> …` | Ubuntu 안에서 `git -C <repo> …` | WSL 안에서 `git -C <repo> …` |
+| 사용자 화면 | 앱 창(`logpose app`) 또는 `http://127.0.0.1:4777` | 메인 기기에서 `logpose app --remote <host> --save` 한 번, 그 뒤 앱 더블클릭. 앱이 SSH 터널을 열고 닫는다(키 인증 필요) | Windows 브라우저에서 같은 주소 (WSL2의 localhost 전달) |
+
+에이전트가 메인 기기에 있고 Herdr remote를 쓸 수 없으면 `ssh -L` 패인 방식(아래 1의 대안)을 쓴다. 그때 `lp`는 메인 기기에 Node 20+가 있으면 같은 명령(터널로 `127.0.0.1`에 닿는다), 없으면 `ssh <host> node <원격 logpose>/skills/logpose/scripts/lp.mjs …`이고, 이 문서의 git 명령도 `ssh <host> …`로 돌린다.
+
+준비 확인(저장소가 있는 기기에서): `node --version`(20 이상), `git --version`, 작업에 쓸 CLI의 `claude --version`·`codex --version`과 로그인. 서버는 지원 OS가 macOS·Linux다. 앱 창은 Windows에서 원격 모드로 쓸 수 있게 만들었으나 실제 Windows에서는 아직 검증하지 못했다.
 
 ## 1. 서버
 
 1. `lp status`로 확인한다. 응답하면 그 서버를 쓴다. 다른 세션이 띄운 것일 수 있으니 끄지 않는다.
-2. 응답이 없으면 Herdr 패인의 포그라운드에서 띄운다. 백그라운드(`&`, `nohup`)로 띄우지 않는다. **데이터 폴더는 serve를 실행한 폴더의 `./data`**(`LOGPOSE_DATA`로 바꿈)이므로 항상 `<logpose>`에서 띄운다.
+2. 응답이 없으면 띄운다. **데이터 폴더는 명령을 실행한 폴더의 `./data`**(`LOGPOSE_DATA`로 바꿈)이므로 항상 `<logpose>`에서 실행한다.
+   - 화면이 있는 기기(로컬)면 `node bin/logpose.js up`(`install`을 했으면 `logpose up`). 서버가 떠 있으면 `logpose running: …`, 없으면 앱 창을 띄우고 `logpose started: …`. 사용자가 그 창을 닫으면 앱이 띄운 서버도 꺼지고 돌던 작업은 BLOCKED(재시작으로 끊김)가 된다고 알린다.
+   - `up`이 "화면이 없어"·"창 모듈이 설치되지 않았습니다"로 끝나거나(SSH·Herdr remote로 붙은 Ubuntu에서는 보통 이쪽이다) 오래 도는 작업이면, Herdr 패인의 포그라운드에서 `serve`를 띄운다. 백그라운드(`&`, `nohup`)로 띄우지 않는다.
    ```sh
    herdr pane split --current --direction down --cwd <logpose> --no-focus      # 응답의 패인 ID를 쓴다
    herdr pane run <패인> "node bin/logpose.js serve --port 4777"
    herdr pane wait-output <패인> --match "http://127.0.0.1" --timeout 15000
    ```
-   원격이면 같은 연결로 포트를 넘긴다.
+   원격도 Herdr remote로 붙어 있으면 위와 같다(Ubuntu의 패인에서 띄운다). 대안: 에이전트가 메인 기기에 있으면 메인 기기의 패인에서 같은 SSH 연결로 포트를 넘긴다.
    ```sh
    herdr pane split --current --direction down --no-focus
    herdr pane run <패인> "ssh -t -L 4777:127.0.0.1:4777 <host> 'cd <원격 logpose> && node bin/logpose.js serve --port 4777'"
@@ -70,7 +76,7 @@ logpose는 흐름과 판정을 앱 코드에 둔 하네스다. 앱이 역할별 
    - 서버(또는 그 SSH 연결)를 끄면 서버가 돌리던 작업은 끊기고, 다음 시작 때 BLOCKED(재시작으로 끊김)가 된다. 작업이 도는 동안 닫지 않는다.
 
    Herdr를 쓸 수 없으면(`HERDR_ENV`가 1이 아님) 사용자에게 터미널에서 위 명령을 실행해 달라고 하고 기다린다.
-3. 사용자에게 화면 주소(`lp url`)를 알린다. 사용자가 화면에서 직접 가져오기·중단·다시 시도를 해도 된다. 그때는 `lp wait`·`lp status`가 바뀐 상태를 잡는다.
+3. 사용자에게 화면 여는 법을 알린다: 로컬은 앱 창 또는 화면 주소(`lp url`), 원격은 메인 기기의 logpose 앱(원격 모드. `lp url`의 주소는 Ubuntu 안의 주소라 메인 기기 브라우저에서는 `ssh -L` 대안을 쓸 때만 열린다). 사용자가 화면에서 직접 가져오기·중단·다시 시도를 해도 된다. 그때는 `lp wait`·`lp status`가 바뀐 상태를 잡는다.
 
 ## 2. 작업 파일 쓰기와 만들기
 

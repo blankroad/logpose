@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // logpose CLI. 종료 코드: 성공 0, 사용자 입력 오류 2, 작업이 BLOCKED·LIMIT·ABORTED로 끝남(또는 가져오기 거부) 1.
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { AppUsage, parseFlags } from '../src/appconfig.js';
 import * as D from '../src/derive.js';
 import * as E from '../src/engine.js';
 import * as S from '../src/store.js';
@@ -13,6 +15,13 @@ const USAGE = `사용법:
   logpose retry <id>                    BLOCKED 작업을 막힌 단계부터 다시
   logpose import <id> --mode patch|branch
   logpose serve [--port N]              현황판 서버 (127.0.0.1, 기본 포트 4777, 0이면 빈 포트)
+  logpose app [--local] [--port N]      데스크톱 앱 (떠 있는 서버를 쓰거나 서버와 함께 시작)
+  logpose app --remote <ssh대상> [--remote-port N] [--port N] [--timeout 초] [--save]
+                                        SSH 터널로 원격 서버의 현황판을 여는 앱
+  logpose up [--port N] [--timeout 초]  서버가 없으면 앱을 띄우고 응답할 때까지 기다림 (에이전트용)
+  logpose install [--bin DIR] [--no-skills] [--no-path]
+                                        logpose 명령과 Claude·Codex 스킬 링크 만들기
+  logpose uninstall [--bin DIR] [--no-path]
 데이터 폴더: LOGPOSE_DATA (기본 ./data)`;
 
 class Usage extends Error {}
@@ -168,6 +177,22 @@ async function main(argv) {
       });
       return 0;
     }
+    case 'app': {
+      const { runApp } = await import('../desktop/app.js');
+      return runApp(rest);
+    }
+    case 'up': {
+      const { up } = await import('../src/up.js');
+      return up(rest);
+    }
+    case 'install':
+    case 'uninstall': {
+      const I = await import('../src/install.js');
+      const f = parseFlags(rest, { bin: 'value', 'no-path': 'flag', ...(cmd === 'install' && { 'no-skills': 'flag' }) });
+      const r = I[cmd]({ root: fileURLToPath(new URL('..', import.meta.url)), bin: f.bin, skills: !f['no-skills'], path: !f['no-path'] });
+      console.log(r.lines.join('\n'));
+      return r.code;
+    }
     default:
       throw new Usage(`알 수 없는 명령: ${cmd}`);
   }
@@ -176,9 +201,10 @@ async function main(argv) {
 main(process.argv.slice(2)).then(
   (code) => process.exit(code),
   (e) => {
-    if (e instanceof Usage || e instanceof E.UserError || e instanceof E.TaskFileError) {
+    const usage = e instanceof Usage || e instanceof AppUsage;
+    if (usage || e instanceof E.UserError || e instanceof E.TaskFileError) {
       console.error(e.message);
-      if (e instanceof Usage) console.error(USAGE);
+      if (usage) console.error(USAGE);
       process.exit(2);
     }
     console.error(e instanceof E.ImportError ? e.message : e.stack || String(e));

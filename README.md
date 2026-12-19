@@ -19,11 +19,81 @@ node bin/logpose.js import T-0001 --mode branch   # 원본에 logpose/T-0001 브
 npm test                                  # 시험 (가짜 에이전트 + 임시 git 저장소, 실제 모델을 부르지 않음)
 ```
 
-- 의존성 없음. Node 20 이상(확인은 Node 25.6.1). git 필요. 작업 파일의 역할에 쓴 CLI(`claude`, `codex`)가 설치·로그인돼 있어야 한다.
+- 서버·CLI는 npm 의존성 없이 돈다([데스크톱 앱](#데스크톱-앱)의 창만 선택 의존성 하나를 쓴다). Node 20 이상(확인은 Node 25.6.1). git 필요. 작업 파일의 역할에 쓴 CLI(`claude`, `codex`)가 설치·로그인돼 있어야 한다.
 - 데이터 폴더: `LOGPOSE_DATA`(기본 **실행한 폴더의** `./data`). 서버와 CLI가 같은 데이터 폴더를 보면 CLI로 만든 작업도 화면에 보인다.
 - 실행 파일 바꾸기: `LOGPOSE_CLAUDE_BIN`, `LOGPOSE_CODEX_BIN`(시험은 이것으로 가짜 바이너리를 쓴다).
 - CLI 종료 코드: 0 성공(`create`·`retry`는 READY로 끝남, `abort`는 ABORTED), 1 그 밖의 끝(BLOCKED·LIMIT 등) 또는 가져오기 거부, 2 사용자 입력 오류(없는 작업, 그 상태에서 할 수 없는 명령 포함).
 - `create`는 그 프로세스가 끝까지 돌린다. 서버에서 만들면(화면의 "새 작업", `POST /api/tasks`) 서버 프로세스가 백그라운드로 돌린다.
+
+## 데스크톱 앱
+
+현황판을 브라우저 탭 대신 앱 창으로 연다. 창은 OS의 웹뷰(macOS WKWebView, Windows WebView2, Linux WebKitGTK 4.1)를 쓰고, npm 선택 의존성 `@webviewjs/webview` 하나로 띄운다. 창을 쓰려면 Node 24 이상에서 설치한다(그보다 낮으면 npm이 이 패키지를 조용히 건너뛸 수 있다). 서버만 쓸 기기는 설치가 필요 없거나 `npm ci --omit=optional`이면 된다.
+
+```bash
+npm ci                                    # 창 모듈 설치
+npm run app                               # 앱 실행 (logpose app과 같음)
+npm run app:pack                          # 지금 플랫폼용 앱 묶음을 dist/에
+node bin/logpose.js install               # logpose 명령과 Claude·Codex 스킬 링크
+```
+
+### 권장 구성: 화면은 메인 기기, 나머지는 항상 켜진 Ubuntu
+
+저장소·logpose 서버·에이전트는 Ubuntu에 두고, 메인 기기(Windows·macOS)는 화면만 본다.
+
+1. **Ubuntu**: logpose 폴더에서 `node bin/logpose.js install`을 한 번 하고, 서버를 켜 둔다(`logpose serve`를 Herdr 패인 등에서). 앱은 원격 서버를 대신 켜지 않는다.
+2. **메인 기기**: `logpose app --remote me@ubuntu --save`를 한 번 실행한다. 그 뒤로는 인수 없이 앱을 켜면(포장 앱 더블클릭 포함) 같은 서버가 열린다.
+3. **에이전트**: `herdr --remote me@ubuntu`로 붙어 Ubuntu 안에서 `lp`와 `logpose up`을 쓴다. 앱과 같은 서버를 본다.
+
+### 원격 모드
+
+```bash
+logpose app --remote me@ubuntu            # 원격 127.0.0.1:4777에 터널을 열고 창을 띄움
+logpose app --remote me@ubuntu --remote-port 5000 --port 4800 --timeout 60 --save
+```
+
+- 앱이 `ssh -N -L`로 터널을 열고, 터널로 logpose가 응답하면 창을 띄운다. 로컬 포트는 기본이 빈 포트다. 창을 닫으면 ssh만 끝나고 원격 서버와 돌던 작업은 그대로다.
+- **키 인증이 필요하다.** 비밀번호·호스트 키 확인을 물어야 하는 연결은 지원하지 않는다(`BatchMode=yes`). 먼저 터미널에서 `ssh me@ubuntu`가 묻지 않고 되는지 확인한다.
+- SSH가 실패하거나 `--timeout`(기본 30초) 안에 서버가 응답하지 않으면 이유를 보이고 종료 코드 1. 터미널 없이 켰으면 대화 상자로도 보인다.
+- 창이 열린 동안 터널이 끊기면 같은 로컬 포트로 다시 연다. 간격은 1·2·5·10·30초이고 그 뒤로는 30초마다 창을 닫을 때까지 한다.
+- 사용자의 SSH 설정(`~/.ssh/config`)을 그대로 쓰되, 연결 공유(`ControlMaster`)는 쓰지 않는다. 실행 파일은 `LOGPOSE_SSH_BIN`으로 바꾼다.
+
+### 로컬 모드
+
+원격 설정이 없거나 `--local`을 주면 이 기기의 `127.0.0.1:4777`(`--port`)을 쓴다.
+
+- logpose 서버가 이미 응답하면 창만 열고, 창을 닫아도 그 서버는 끄지 않는다.
+- 응답이 없으면 앱이 서버를 함께 띄우고, **창을 닫으면 그 서버도 끈다.** 그때 돌던 작업은 다음 시작 때 BLOCKED(`restart`)가 되고 다시 시도로 이어 간다. 오래 도는 작업은 `serve`를 따로 띄워 둔다.
+- 다른 프로그램이 쓰는 포트면 오류와 종료 코드 1.
+- 데이터 폴더는 `serve`와 같다(`LOGPOSE_DATA`, 기본 실행한 폴더의 `./data`). **포장한 앱은 `~/.logpose/data`**가 기본이다. 그 작업을 CLI로 보려면 `LOGPOSE_DATA`를 그 폴더로 둔다.
+
+같은 대상(로컬은 포트, 원격은 SSH 대상과 원격 포트)으로 다시 켜면 새로 띄우지 않고 앞의 창을 앞으로 가져온다.
+
+### 설정 파일
+
+`~/.logpose/app.json`(`LOGPOSE_APP_CONFIG`로 바꿈). 모든 필드는 선택이고 명령줄 값이 우선한다. `--save`는 명령줄로 준 값만 덮어쓴다. `--local`은 `remote`를 무시한다. 잘못된 파일이면 경로와 필드를 알리고 종료 코드 2.
+
+```json
+{ "remote": "me@ubuntu", "remotePort": 4777, "port": 0 }
+```
+
+`port`는 이 기기의 포트다. 0은 원격 모드에서 빈 포트, 로컬 모드에서 기본 4777이다.
+
+### install · up
+
+- `logpose install [--bin DIR] [--no-skills] [--no-path]`: macOS·Linux는 `~/.local/bin/logpose`(PATH에 없으면 안내만), Windows는 `%LOCALAPPDATA%\logpose\bin`에 명령을 만들고 사용자 Path에 더한다. `~/.claude/skills/logpose`와 `~/.codex/skills/logpose`를 이 저장소의 `skills/logpose`로 잇는다. 이미 같은 곳을 가리키는 링크는 "이미 최신"이고, 그 밖에 install이 만들지 않은 파일·링크·폴더가 있으면 건드리지 않고 "건너뜀"과 종료 코드 1. 만든 링크는 `~/.logpose/skill-links.json`에 적어 두고, 적힌 그대로인 링크만 나중에 바꾸거나 지운다.
+- `logpose uninstall [--bin DIR] [--no-path]`: install이 만든 것만 지운다. 손으로 만든 링크는 logpose를 가리켜도 남기고 "건너뜀"으로 알린다.
+- `logpose up [--port 4777] [--timeout 30]`: 서버가 응답하면 `logpose running: …`, 아니면 로컬 모드 앱을 터미널과 떼어 띄우고 창이 열릴 때까지 기다려 `logpose started: …`. 창을 열지 못하거나 제한 시간을 넘기면 이유와 종료 코드 1. 화면이 없는 Linux나 창 모듈이 없는 기기에서는 띄우지 않고 종료 코드 1과 함께 `logpose serve`를 안내한다.
+
+### 앱 묶음
+
+`npm run app:pack`은 macOS에서 `dist/logpose.app`, Linux·Windows에서 `dist/logpose-<platform>-<arch>/`를 만든다(Windows는 `logpose.vbs`로 콘솔 창 없이 시작). 앱 파일, 창 모듈, Node 런타임이 들어간다. 지금 `node`가 Homebrew·배포판처럼 혼자 돌지 못하는 빌드면 같은 버전의 공식 빌드를 nodejs.org에서 받아 체크섬을 확인한다. `-- --node <경로>`로 넣을 node를 고르고, `-- --system-node`는 런타임을 넣지 않고 로그인 셸의 Node 20 이상을 쓴다. 포장한 앱은 켤 때마다 조용히 `install`을 돌려 `logpose` 명령과 스킬 링크가 앱을 따라가게 한다(체크아웃의 `npm run app`은 하지 않는다).
+
+### 앱의 한계
+
+- 서명·공증하지 않는다. 다른 Mac으로 옮긴 앱은 Gatekeeper가 막을 수 있다.
+- **확인 상태**: macOS(Apple Silicon)에서만 실제 창을 확인했다. Windows·Linux의 창과 앱 묶음, Windows의 `install`은 이 기기에서 검증하지 못했다.
+- 앱 프로세스가 강제 종료(`kill -9`)되면 ssh 프로세스가 남을 수 있다.
+- Finder·런처로 켠 앱은 로그인 셸의 PATH를 읽어 `claude`·`codex`·`ssh`를 찾는다(`LOGPOSE_DESKTOP_LOGIN_PATH=0`이면 하지 않음). `LOGPOSE_DESKTOP_DIALOG=0`은 오류 대화 상자를 끈다.
 
 ## 작업 파일
 
@@ -164,7 +234,7 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 
 ## 한계
 
-- Node 20 이상, macOS·Linux. Windows는 WSL 안에서 저장소·logpose·CLI를 모두 두고 쓴다(네이티브 Windows는 지원하지 않음).
+- 서버는 Node 20 이상, macOS·Linux. Windows는 WSL 안에서 저장소·logpose·CLI를 모두 두고 쓴다(서버는 네이티브 Windows를 지원하지 않음). 앱 창은 네이티브 Windows에서도 원격 모드로 쓸 수 있게 만들었으나 실제 Windows에서는 아직 검증하지 못했다.
 - codex는 비용을 알려 주지 않는다. 비용 표시는 claude 호출만 더하고 codex 호출은 "미상 n건"으로 따로 보이며, `maxUsd` 한도에도 들어가지 않는다.
 - 공격 대비 장치는 없다. 원본 쓰기는 호출 앞뒤 지문 비교로 잡을 뿐 막지 않고, `owned`·`nonScope`는 지시문으로만 전한다. 에이전트는 사용자의 CLI 설정(claude의 훅·전역 CLAUDE.md·스킬, codex 설정)을 그대로 읽는다.
 - 앱은 지시문에서 "앱을 다루는 logpose 스킬을 쓰지 않는다"고 알린다(실제 codex가 지시문의 "logpose"를 보고 전역 스킬을 읽은 일이 있었음).
