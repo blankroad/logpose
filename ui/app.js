@@ -9,6 +9,7 @@ const S = {
   id: null,
   detail: null,
   open: new Set(),
+  closedWs: new Set(), // 왼쪽 목록에서 접은 저장소. 작업을 바꿔도 유지한다
   diffs: {}, // 파일 → 패치 (조건 펼침용)
   diffSig: '',
   logs: {}, // 호출 번호 → 줄 (지금 실행 중 칸)
@@ -75,7 +76,7 @@ function setParts(el, parts) {
 
 // ───────────── 그리기 ─────────────
 function draw() {
-  setHtml($('#list'), 'list', R.taskList(S.list, S.id));
+  setHtml($('#list'), 'list', R.taskList(S.list, S.id, S.closedWs));
   const running = S.list.filter((t) => t.status === 'RUNNING').length;
   $('#sum').textContent = `작업 ${S.list.length} · 진행 중 ${running}`;
   $('#upd').textContent = `${location.host} · 갱신 ${R.clock(new Date().toISOString())}`;
@@ -332,6 +333,14 @@ document.addEventListener('submit', (ev) => {
 document.addEventListener(
   'toggle',
   async (ev) => {
+    const ws = ev.target?.dataset?.ws;
+    if (ws != null) {
+      // 왼쪽 목록의 저장소 묶음: 기본은 펼침, 접은 것만 기억한다. 다시 그릴 때 생긴 toggle은 상태가 같아 무시된다
+      if (ev.target.open === !S.closedWs.has(ws)) return;
+      if (ev.target.open) S.closedWs.delete(ws);
+      else S.closedWs.add(ws);
+      return;
+    }
     const key = ev.target?.dataset?.key;
     // 다시 그릴 때 open 속성으로 생긴 toggle은 무시한다(상태가 같으면 할 일 없음 — 그리기 반복 방지)
     if (!key || ev.target.open === S.open.has(key)) return;

@@ -181,7 +181,7 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 
 `http://127.0.0.1:4777/#/<작업 id>`. 진행 중인 작업이 있으면 2초마다, 없으면 10초마다 다시 읽는다.
 
-- **왼쪽**: 작업 목록(상태·회차·조건 충족 수)과 **새 작업**(폼 또는 JSON, 오류는 필드 옆).
+- **왼쪽**: 저장소(작업 파일의 `repo`)마다 묶음 하나와 그 밑의 작업(상태·회차·작업 id·조건 충족 수). 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위. 묶음 제목에 작업 수와 진행·막힘·가져오기 대기 수, 마우스를 올리면 저장소 경로. 묶음은 접을 수 있고(고른 작업이 든 묶음은 늘 펼침), 접은 상태는 작업을 바꿔도 남는다. 오른쪽 위 **새 작업**(폼 또는 JSON, 오류는 필드 옆).
 - **요약과 원문**: 판정 근거·지적·중재 이유·수정 지시는 에이전트가 쓴 한 줄 요약(`brief`)으로 보인다. 글 끝에 ▸가 있으면 원문이 따로 있다: 마우스를 올리면 툴팁으로, 누르거나 키보드(Tab → Enter·Space)로 펼치면 그 아래에 전체가 보인다. `brief`가 없는 예전 작업은 원문 첫 줄을 60자에서 잘라 보인다. 펼친 칸은 다시 읽어도 열려 있다.
 - **맨 위**: 제목과 메타 한 줄(작업 id·상태·회차 n/최대·경과·비용), **지금** 칸 — 조건 충족 수, 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch).
 - **완료 조건**: 조건마다 한 줄 — 지금 상태, 증거 n/m, 지금 회차의 검사·검증1·검증2. 줄을 펼치면 조건 원문, 그 조건의 과정(시각순: 구현의 시험, 검사, 검증 판정·지적, 중재, 수정 지시)과 연결된 파일의 diff.
@@ -198,7 +198,7 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 
 | 요청 | 응답 |
 | --- | --- |
-| `GET /api/tasks` | `{tasks: [{id, title, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, usdUnknown, callCount, createdAt, updatedAt}]}` |
+| `GET /api/tasks` | `{tasks: [{id, title, repo, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, usdUnknown, callCount, createdAt, updatedAt}]}` |
 | `POST /api/tasks` (작업 파일) | 201 `{id, status: "RUNNING"}`. 작업 파일 오류는 400 `{error, errors: [{field, message}]}` |
 | `GET /api/tasks/:id` | 목록 한 줄 + `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작), `changes`, `imported` |
 | `GET /api/tasks/:id/calls/:n` | `{call, prompt, result, raw, lines, logSize, logNext}` |

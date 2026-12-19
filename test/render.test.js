@@ -240,10 +240,21 @@ test('7: 새 작업 — JSON 붙여 넣기와 폼, 필드 옆 오류, taskFromFo
 
 test('8: 목록 — 제목·상태 글자·조건 충족 a / n, 반응형 CSS, 모든 표는 가로 스크롤 칸 안', () => {
   const list = R.taskList([V.listItem(ready.st), V.listItem({ ...limit.st, id: 'T-0009' })], 'T-0009');
-  assert.match(text(list), /시험 작업 통합 준비됨 · 2회차 조건 충족 4 \/ 4/);
-  assert.match(text(list), /한도 도달 · 1회차 조건 충족 2 \/ 4/);
+  assert.match(text(list), /시험 작업 통합 준비됨 · 2회차 T-0001 · 조건 충족 4 \/ 4/);
+  assert.match(text(list), /한도 도달 · 1회차 T-0009 · 조건 충족 2 \/ 4/);
   assert.match(list, /<a class="on" href="#\/T-0009"/);
   assert.match(text(R.taskList([])), /작업 없음/);
+  // 저장소별 묶음: 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위, 끝 폴더 이름이 겹치면 상위 폴더를 붙인다
+  const it = (id, repo, status = 'READY') => ({ ...V.listItem(ready.st), id, repo, status });
+  const g = R.taskList([it('T-0001', '/w/a/app'), it('T-0002', '/w/b/app', 'RUNNING'), it('T-0003', '/w/a/app', 'BLOCKED'), it('T-0004', '/w/lib')], 'T-0001', new Set(['/w/a/app', '/w/lib']));
+  const order = [...g.matchAll(/data-ws="([^"]+)"|href="#\/(T-\d+)"/g)].map((m) => m[1] || m[2]);
+  assert.deepEqual(order, ['/w/lib', 'T-0004', '/w/a/app', 'T-0003', 'T-0001', '/w/b/app', 'T-0002']);
+  assert.match(text(g), /a\/app 작업 2 막힘 1 가져오기 대기 1/);
+  assert.match(text(g), /b\/app 작업 1 진행 1/);
+  assert.match(g, /<details class="ws" data-ws="\/w\/a\/app" open>/, '고른 작업이 든 묶음은 접어 둬도 펼침');
+  assert.match(g, /<details class="ws" data-ws="\/w\/lib"><summary title="\/w\/lib">/, '접은 묶음, 제목에 경로');
+  assert.match(g, /<details class="ws" data-ws="\/w\/b\/app" open>/, '기본은 펼침');
+  assert.equal(V.listItem(ready.st).repo, ready.st.task.repo);
   const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8');
   assert.match(css, /@media \(max-width: ?1000px\)/);
   assert.match(css, /@media \(max-width: ?720px\)/);

@@ -94,6 +94,7 @@ export function listItem(st, now = Date.now()) {
   return {
     id: st.id,
     title: o.title,
+    repo: st.task.repo,
     status: st.status,
     statusText: statusText(st),
     blocked: st.blocked ? { label: st.blocked.label, reason: st.blocked.reason } : null,

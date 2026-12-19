@@ -58,12 +58,48 @@ const fold = (key, open, summary, body) => `<details class="fold" data-key="${es
 const uniq = (xs) => [...new Set(xs)];
 
 // ───────────── 목록 ─────────────
-export function taskList(list, selected) {
-  const items = (list || []).map((o) => {
+/** 저장소 경로 → 화면 이름. 끝 폴더 이름이 겹치면 상위 폴더를 붙인다 */
+function repoNames(repos) {
+  const base = (r) => String(r || '').replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
+  const last = (r, n) => base(r).slice(-n).join('/') || '(저장소 없음)';
+  const names = new Map();
+  for (const r of repos) {
+    let n = 1;
+    while (n < base(r).length && repos.some((x) => x !== r && last(x, n) === last(r, n))) n++;
+    names.set(r, last(r, n));
+  }
+  return names;
+}
+
+/**
+ * 왼쪽 목록: 저장소(작업 파일의 repo)마다 묶음 하나, 그 밑에 작업. 묶음은 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위.
+ * 묶음은 기본으로 펼쳐 있고 closed(접은 저장소 경로 집합)에 있으면 접는다. 고른 작업이 든 묶음은 늘 펼친다.
+ */
+export function taskList(list, selected, closed = new Set()) {
+  const tasks = [...(list || [])].sort((x, y) => (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+  if (!tasks.length) return '<div class="navh small sub">작업</div><div class="small sub empty">작업 없음 — 오른쪽 위 "새 작업"으로 만든다</div>';
+  const groups = new Map();
+  for (const t of tasks) {
+    const k = t.repo || '';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(t);
+  }
+  const names = repoNames([...groups.keys()]);
+  const item = (o) => {
     const round = o.round ? `${o.round}회차` : '시작 전';
-    return `<a class="${o.id === selected ? 'on' : ''}" href="#/${esc(o.id)}"><span class="tt">${esc(o.title)}</span><span class="small">${tag(`${o.statusText} · ${round}`, STATUS_TONE[o.status] || 'none')}</span><span class="small sub">조건 충족 ${o.met} / ${o.total}</span></a>`;
+    return `<a class="${o.id === selected ? 'on' : ''}" href="#/${esc(o.id)}"><span class="tt">${esc(o.title)}</span><span class="small">${tag(`${o.statusText} · ${round}`, STATUS_TONE[o.status] || 'none')}</span><span class="small sub">${esc(o.id)} · 조건 충족 ${o.met} / ${o.total}</span></a>`;
+  };
+  const html = [...groups].map(([repo, ts]) => {
+    const n = (s) => ts.filter((t) => t.status === s).length;
+    const marks = [
+      n('RUNNING') ? tag(`진행 ${n('RUNNING')}`, 'run') : '',
+      n('BLOCKED') ? tag(`막힘 ${n('BLOCKED')}`, 'bad') : '',
+      n('READY') + n('LIMIT') ? tag(`가져오기 대기 ${n('READY') + n('LIMIT')}`, 'ok') : '',
+    ].filter(Boolean).join(' ');
+    const open = !closed.has(repo) || ts.some((t) => t.id === selected);
+    return `<details class="ws" data-ws="${esc(repo)}"${open ? ' open' : ''}><summary title="${esc(repo)}"><span class="wn">${esc(names.get(repo))}</span><span class="small sub">작업 ${ts.length}</span>${marks ? `<span class="small">${marks}</span>` : ''}</summary>${ts.map(item).join('')}</details>`;
   });
-  return `<div class="navh small sub">작업</div>${items.length ? items.join('') : '<div class="small sub empty">작업 없음 — 오른쪽 위 "새 작업"으로 만든다</div>'}`;
+  return `<div class="navh small sub">저장소 · 작업</div>${html.join('')}`;
 }
 
 // ───────────── 맨 위 ─────────────
