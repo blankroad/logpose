@@ -42,7 +42,7 @@ async function api(method, path, body) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    die(`서버에 연결할 수 없음: ${base}\n서버를 먼저 띄운다 (SKILL.md "2. 서버").`);
+    die(`서버에 연결할 수 없음: ${base}\n서버를 먼저 띄운다 (SKILL.md "1. 서버").`);
   }
   const text = await res.text();
   let j;

@@ -158,63 +158,13 @@ export function toLines(text) {
   return out;
 }
 
-/**
- * 로그 파일을 바이트 from부터 읽는다. 마지막 개행까지만 줄로 바꾸고(반쪽 줄은 다음 차례), final이면 끝의 반쪽 줄도 넣는다.
- * max: 한 번에 읽는 최대 바이트(넘으면 그 안의 마지막 개행에서 끊음). → { from, next, size, lines }
- */
-export function readLog(file, from = 0, { final = false, max = 1024 * 1024 } = {}) {
+/** 로그 끝 bytes만큼을 줄로 (앞쪽 반쪽 줄은 버림 — 보여 주는 양의 제한) */
+export function tailLog(file, bytes = 64 * 1024) {
   let size = 0;
   try {
     size = fs.statSync(file).size;
   } catch {
-    return { from: 0, next: 0, size: 0, lines: [] };
-  }
-  const start = Math.min(Math.max(0, from), size);
-  const len = Math.min(size - start, max);
-  if (len <= 0) return { from: start, next: start, size, lines: [] };
-  const buf = Buffer.alloc(len);
-  const fd = fs.openSync(file, 'r');
-  try {
-    fs.readSync(fd, buf, 0, len, start);
-  } finally {
-    fs.closeSync(fd);
-  }
-  const reachedEnd = start + len === size;
-  let take;
-  if (final && reachedEnd) take = len;
-  else {
-    const nl = buf.lastIndexOf(0x0a);
-    // 한 줄이 max보다 길면 그대로 잘라 넘긴다(멈추지 않게)
-    take = nl >= 0 ? nl + 1 : reachedEnd ? 0 : len;
-  }
-  return { from: start, next: start + take, size, lines: toLines(buf.subarray(0, take).toString('utf8')) };
-}
-
-/** fd의 [0, end) 안에서 마지막 개행의 바이트 위치(없으면 -1). 뒤에서부터 덩어리로 읽는다 */
-function lastNewlineBefore(fd, end, chunk = 64 * 1024) {
-  const buf = Buffer.alloc(chunk);
-  for (let hi = end; hi > 0; ) {
-    const lo = Math.max(0, hi - chunk);
-    const n = fs.readSync(fd, buf, 0, hi - lo, lo);
-    const i = buf.subarray(0, n).lastIndexOf(0x0a);
-    if (i >= 0) return lo + i;
-    hi = lo;
-  }
-  return -1;
-}
-
-/**
- * 로그 끝 bytes만큼을 줄로 (앞쪽 반쪽 줄은 버림 — 보여 주는 양의 제한). final이 아니면(호출 진행 중) 끝의 반쪽 줄도 빼고,
- * next = 파일 전체에서 마지막 개행 뒤 바이트 위치. 끝의 미완성 줄이 창보다 길어 창 안에 개행이 없으면 창 앞쪽에서 찾는다.
- * 이어 받기(readLog)를 next에서 시작하면 그 줄이 완성된 뒤 앞부분까지 온전히 한 줄로 온다. final이면 next = 크기.
- * → { lines, size, next }
- */
-export function tailLog(file, bytes = 64 * 1024, { final = false } = {}) {
-  let size = 0;
-  try {
-    size = fs.statSync(file).size;
-  } catch {
-    return { lines: [], size: 0, next: 0 };
+    return [];
   }
   const start = Math.max(0, size - bytes);
   const buf = Buffer.alloc(size - start);
@@ -226,11 +176,7 @@ export function tailLog(file, bytes = 64 * 1024, { final = false } = {}) {
       const nl = buf.indexOf(0x0a);
       from = nl >= 0 ? nl + 1 : buf.length;
     }
-    if (final) return { lines: toLines(buf.subarray(from).toString('utf8')), size, next: size };
-    const nl = buf.lastIndexOf(0x0a);
-    const to = Math.max(from, nl + 1); // 창 안의 완성된 줄까지 (없으면 빈 줄)
-    const next = nl >= 0 ? start + nl + 1 : lastNewlineBefore(fd, start) + 1;
-    return { lines: toLines(buf.subarray(from, to).toString('utf8')), size, next };
+    return toLines(buf.subarray(from).toString('utf8'));
   } finally {
     fs.closeSync(fd);
   }

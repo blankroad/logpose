@@ -37,7 +37,7 @@ test('수정1 #1: 구현이 진행 불가를 반환하면 채택하지 않고, �
   assert.equal(st.rounds[0].work, st.calls.find((c) => c.role === 'impl' && c.status === 'ok').n);
 });
 
-test('수정1 #1: 수정(fix) 역할도 같다, 원본 변경과 함께 온 진행 불가도 채택하지 않는다', async () => {
+test('수정1 #1: 수정(fix) 역할도 같다', async () => {
   const med = { result: { decisions: [{ finding: 'R2-1-1', decision: 'fix', criterion: 'a', reason: '' }], fixes: [{ id: 'F1', findings: ['R2-1-1'], condition: 'C2', instruction: 'x' }], summary: '' } };
   const sc = { ...ok, 'rev2:1': { result: { ...allMet(), verdict: 'changes', findings: [finding('a', 'C2')] } }, 'med:1': med, fix: { result: { ...implOk(), blocked: true, blockedReason: '막힘' } } };
   const s = setup(sc);
@@ -48,11 +48,6 @@ test('수정1 #1: 수정(fix) 역할도 같다, 원본 변경과 함께 온 진�
   st = await E.retryTask(s.id, { dataDir: s.dataDir });
   assert.equal(st.status, 'READY');
   assert.deepEqual(st.calls.filter((c) => c.role === 'fix').map((c) => c.status), ['blocked', 'ok']);
-
-  const s2 = setup(({ repo }) => ({ ...ok, impl: { result: { ...implOk(), blocked: true, blockedReason: '막힘' }, writeAbs: { [path.join(repo, 'w.txt')]: 'x' } } }));
-  st = await s2.run();
-  assert.equal(st.blocked?.code, 'origin');
-  assert.equal(st.rounds[0].work, null, '원본 변경 분기에서도 진행 불가는 채택하지 않음');
 });
 
 // #2
@@ -138,12 +133,11 @@ test('수정1 #5: 무시 규칙에 걸리지만 index에 올린 새 경로도 �
 });
 
 // #6
-test('수정1 #6: index만 바뀌어도 BLOCKED(원본 변경 감지)에 파일 목록이 남고 원본은 그대로', async () => {
+test('수정1 #6: index만 바뀌어도 patch 가져오기를 거부하고 원본은 그대로', async () => {
   const s = setup(ok, ({ repo }) => ({ check: `git -C '${repo}' add README.md` }), (repo) => fs.writeFileSync(path.join(repo, 'README.md'), 'edited\n'));
   const st = await s.run();
-  assert.equal(st.blocked?.code, 'origin');
-  assert.equal(st.blocked.role, 'check');
-  assert.deepEqual(st.blocked.files, ['M README.md (index)']);
+  assert.equal(st.status, 'READY', JSON.stringify(st.blocked));
+  await assert.rejects(E.importTask(s.id, 'patch', { dataDir: s.dataDir }), (e) => e instanceof E.ImportError && /index가 바뀜/.test(e.message));
   assert.equal(git(s.repo, 'diff', '--cached', '--name-only'), 'README.md', 'index 변경은 되돌리지 않음');
 });
 

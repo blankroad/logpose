@@ -43,7 +43,6 @@ export function appEnv(t, extra = {}) {
     LOGPOSE_DATA: path.join(dir, 'data'),
     LOGPOSE_DESKTOP_WINDOW: path.join(here, 'fake-window.js'),
     LOGPOSE_DESKTOP_DIALOG: '0',
-    LOGPOSE_DESKTOP_LOGIN_PATH: '0',
     LOGPOSE_SSH_BIN: ssh,
     FAKE_WINDOW_OUT: path.join(dir, 'window.json'),
     FAKE_SSH_LOG: path.join(dir, 'ssh.jsonl'),
@@ -84,13 +83,11 @@ export function start(t, script, args, { env, cwd } = {}) {
   proc.stdout.on('data', (d) => (out += d));
   proc.stderr.on('data', (d) => (err += d));
   const done = new Promise((resolve) => proc.on('exit', (code, signal) => setTimeout(() => resolve({ code, signal, out, err }), 30)));
-  t.after(async () => {
+  t.after(() => {
     if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-    // up이 떼어 띄운 앱은 시험이 중간에 실패해도 정리한다 (SIGTERM이면 앱이 창과 소켓까지 치운다)
-    const app = Number(/앱 시작 \(pid (\d+)\)/.exec(err)?.[1]);
-    if (!app || !alive(app)) return;
-    process.kill(app, 'SIGTERM');
-    await waitFor(() => !alive(app), 5000).catch(() => process.kill(app, 'SIGKILL'));
   });
-  return { proc, out: () => out, err: () => err, done };
+  return { proc, out: () => out, done };
 }
+
+/** 자식 node가 자기를 다른 OS로 알게 하는 인수 (Windows 전용 경로를 이 기기에서 돌려 본다) */
+export const asPlatform = (platform) => ['--import', `data:text/javascript,Object.defineProperty(process,'platform',{value:'${platform}'})`];

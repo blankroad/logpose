@@ -1,12 +1,11 @@
 // 완료 조건 12: 시연 시험. 가짜 claude·codex(test/fake-agent.js)로 처음부터 끝까지 돌린다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as D from '../src/derive.js';
 import * as E from '../src/engine.js';
-import { alive, allMet, BIN, finding, git, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir, waitFor } from './helpers.js';
+import { alive, allMet, finding, git, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir, waitFor } from './helpers.js';
 
 async function demo(scenario, over = {}, during) {
   const root = tmpdir();
@@ -52,7 +51,7 @@ test('12(가): 1회차 검증2가 C2 누락 차단 → 2회차 수정 → READY,
     med: { result: medNone() },
     fix: { result: implOk('c2 추가'), write: { 'c2.txt': '2\n' } },
   };
-  const { st, dataDir, id, env } = await demo(sc);
+  const { st } = await demo(sc);
   assert.equal(st.status, 'READY');
   const [s1, s2] = st.rounds.map((r) => r.snapshot);
   assert.deepEqual([count(s1, 'met'), count(s1, 'unmet')], [2, 2]);
@@ -68,11 +67,6 @@ test('12(가): 1회차 검증2가 C2 누락 차단 → 2회차 수정 → READY,
   assert.deepEqual(b.aimed.conditions, ['C2']);
   assert.deepEqual(b.result.changes, [{ id: 'C2', from: 'unmet', to: 'met' }, { id: 'C3', from: 'unmet', to: 'met' }]);
   assert.deepEqual(D.remaining(st).toReady, { waiting: [], openFixes: [] });
-  // CLI show도 같은 계산을 보여 준다
-  const r = spawnSync(process.execPath, [BIN, 'show', id], { env: { ...process.env, ...env, LOGPOSE_DATA: dataDir }, encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /C2\s+review\s+unmet\s+met\s+met\s+3\/3/);
-  assert.match(r.stdout, /R2-1-1.*resolved/);
 });
 
 test('12(나): 매 회차 차단이 남아 LIMIT', async () => {
@@ -94,14 +88,6 @@ test('12(다): 형식 오류 1회 후 재호출 성공, 2회 연속이면 BLOCKE
   assert.equal(st.status, 'BLOCKED');
   assert.equal(st.blocked.label, '형식 오류');
   assert.deepEqual(st.calls.filter((c) => c.role === 'rev1').map((c) => c.status), ['invalid', 'invalid']);
-});
-
-test('12(라): 가짜 에이전트가 원본에 파일을 쓰면 BLOCKED(원본 변경 감지)', async () => {
-  const { st, repo } = await demo(({ repo }) => ({ impl: { result: implOk(), writeAbs: { [path.join(repo, 'oops.txt')]: '!' } } }));
-  assert.equal(st.status, 'BLOCKED');
-  assert.equal(st.blocked.label, '원본 변경 감지');
-  assert.deepEqual(st.blocked.files, ['A oops.txt']);
-  assert.ok(fs.existsSync(path.join(repo, 'oops.txt')));
 });
 
 test('12(마): 진행 중 중단 → 자식 프로세스까지 사라진 뒤 ABORTED', async () => {

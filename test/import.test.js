@@ -56,7 +56,7 @@ test('10: patch — 원본이 바뀌었으면 거부하고 원본은 그대로',
   assert.equal(load(r.dataDir, r.id).status, 'READY');
 });
 
-test('10: branch — logpose/<id>에 회차별 커밋, 원본 작업 트리·HEAD·index 불변, DONE', async () => {
+test('10: branch — logpose/<id>에 시작 상태와 최종 결과 커밋 하나씩, 원본 작업 트리·HEAD·index 불변, DONE', async () => {
   const r = await ready({ dirty: true });
   fs.writeFileSync(path.join(r.repo, 'later.txt'), 'x'); // branch는 원본이 바뀌어도 된다
   const before = r.snap();
@@ -66,23 +66,24 @@ test('10: branch — logpose/<id>에 회차별 커밋, 원본 작업 트리·HEA
   assert.deepEqual(r.snap(), before);
   const ref = `refs/heads/logpose/${r.id}`;
   const subjects = git(r.repo, 'log', '--format=%s', `${before.head}..${ref}`).split('\n');
-  assert.deepEqual(subjects, [`logpose ${r.id} 2회차: 2회차 수정`, `logpose ${r.id} 1회차: 1회차 구현`, `logpose ${r.id} 시작 상태`]);
+  assert.deepEqual(subjects, [`logpose ${r.id}: 시험 작업`, `logpose ${r.id} 시작 상태`]);
+  assert.equal(git(r.repo, 'show', `${ref}:c1.txt`), 'one');
   assert.equal(git(r.repo, 'show', `${ref}:c2.txt`), 'two');
   assert.equal(git(r.repo, 'show', `${ref}:notes.txt`), '미커밋 메모');
-  assert.equal(git(r.repo, 'show', `${ref}~2:notes.txt`), '미커밋 메모', '시작 커밋은 원본의 미커밋 상태');
+  assert.equal(git(r.repo, 'show', `${ref}~1:notes.txt`), '미커밋 메모', '시작 커밋은 원본의 미커밋 상태');
+  assert.equal(git(r.repo, 'ls-tree', '--name-only', `${ref}~1`).includes('c1.txt'), false);
   assert.equal(fs.existsSync(path.join(r.repo, 'c1.txt')), false, '원본 작업 트리 불변');
 });
 
-test('10: branch — 회차별 커밋 내용', async () => {
+test('10: branch — 시작 상태가 기준 커밋과 같으면 최종 결과 커밋 하나', async () => {
   const r = await ready();
   const before = r.snap();
   await E.importTask(r.id, 'branch', { dataDir: r.dataDir });
   const ref = `refs/heads/logpose/${r.id}`;
   const subjects = git(r.repo, 'log', '--format=%s', `${before.head}..${ref}`).split('\n');
-  assert.deepEqual(subjects, [`logpose ${r.id} 2회차: 2회차 수정`, `logpose ${r.id} 1회차: 1회차 구현`], '시작 상태가 기준과 같으면 시작 커밋 없음');
+  assert.deepEqual(subjects, [`logpose ${r.id}: 시험 작업`]);
+  assert.equal(git(r.repo, 'show', `${ref}:c1.txt`), 'one');
   assert.equal(git(r.repo, 'show', `${ref}:c2.txt`), 'two');
-  assert.equal(git(r.repo, 'ls-tree', '--name-only', `${ref}~1`).includes('c2.txt'), false);
-  assert.equal(git(r.repo, 'show', `${ref}~1:c1.txt`), 'one');
   assert.deepEqual(r.snap(), before);
   await assert.rejects(E.importTask(r.id, 'branch', { dataDir: r.dataDir }), E.UserError, 'DONE은 다시 가져올 수 없음');
 });

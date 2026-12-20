@@ -1,4 +1,4 @@
-// 현황판 동작: 목록·상세 폴링(진행 중이면 2초), 해시 #/<id>, 펼침 유지, 상세 패널(Esc·닫기), 진행 중 출력 이어 받기, 새 작업, 우클릭 메뉴(항목 계산은 menu.js).
+// 현황판 동작: 목록·상세 폴링(진행 중이면 2초), 해시 #/<id>, 펼침 유지, 상세 패널(Esc·닫기), 진행 중 출력, 우클릭 메뉴(항목 계산은 menu.js).
 import { menuHtml, menuItems, place, rightClick } from './menu.js';
 import * as R from './render.js';
 
@@ -10,14 +10,9 @@ const S = {
   id: null,
   detail: null,
   open: new Set(),
-  closedWs: new Set(), // 왼쪽 목록에서 접은 저장소. 작업을 바꿔도 유지한다
-  diffs: {}, // 파일 → 패치 (조건 펼침용)
-  diffSig: '',
   logs: {}, // 호출 번호 → 줄 (지금 실행 중 칸)
-  logNext: {},
-  panel: null, // { type: 'call'|'finding'|'diff'|'new', ... } call은 cd(호출 상세), diff는 patch를 받은 뒤 더한다
+  panel: null, // { type: 'call'|'finding'|'diff', ... } call은 cd(호출 상세), diff는 patch를 받은 뒤 더한다
   menu: null, // 열린 우클릭 메뉴 { items, back(초점을 돌려줄 요소 찾기) }
-  form: { mode: 'form', json: '', values: {}, conditions: 1, errors: [] },
   timer: null,
   html: { list: '', main: '', aside: '' },
   parts: [], // 본문 칸별로 그려 둔 HTML
@@ -86,17 +81,17 @@ function setParts(el, parts) {
 
 // ───────────── 그리기 ─────────────
 function draw() {
-  setHtml($('#list'), 'list', R.taskList(S.list, S.id, S.closedWs));
+  setHtml($('#list'), 'list', R.taskList(S.list, S.id));
   const running = S.list.filter((t) => t.status === 'RUNNING').length;
   $('#sum').textContent = `작업 ${S.list.length} · 진행 중 ${running}`;
   $('#upd').textContent = `${location.host} · 갱신 ${R.clock(new Date().toISOString())}`;
   if (!S.id) {
-    setHtml($('#main'), 'main', `<p class="placeholder">${S.list.length ? '왼쪽에서 작업을 고른다.' : '작업이 없다. 오른쪽 위 "새 작업"으로 만든다.'}</p>`);
+    setHtml($('#main'), 'main', `<p class="placeholder">${S.list.length ? '왼쪽에서 작업을 고른다.' : '작업이 없다. 에이전트가 lp create로 만든다.'}</p>`);
     setHtml($('#aside'), 'aside', '');
     return;
   }
   if (!S.detail) return;
-  setParts($('#main'), R.dashboardParts(S.detail, { open: S.open, diffs: S.diffs, logs: S.logs }));
+  setParts($('#main'), R.dashboardParts(S.detail, { open: S.open, logs: S.logs }));
   setHtml($('#aside'), 'aside', R.aside(S.detail, { open: S.open }));
   if (S.panel?.type === 'finding') drawPanel(R.findingPanel(S.detail, S.panel.id, { open: S.open }));
 }
@@ -125,15 +120,7 @@ async function refresh() {
         S.detail = null;
         setHtml($('#main'), 'main', `<p class="placeholder">작업 없음: ${R.esc(S.id)}</p>`);
       }
-      if (S.detail) {
-        const sig = R.changesKey(S.detail.changes); // 내용이 바뀌면(+/−가 같아도) 펼친 조건의 diff를 다시 받는다
-        if (sig !== S.diffSig) {
-          S.diffSig = sig;
-          S.diffs = {};
-        }
-        await loadOpenDiffs();
-        await pullRunningLogs();
-      }
+      if (S.detail) await pullRunningLogs();
     }
     draw();
   } catch (e) {
@@ -143,29 +130,12 @@ async function refresh() {
   S.timer = setTimeout(refresh, live ? 2000 : 10000);
 }
 
-async function loadDiff(file) {
-  if (S.diffs[file] !== undefined) return;
-  try {
-    S.diffs[file] = (await req(`/api/tasks/${S.id}/diff?file=${encodeURIComponent(file)}`)).patch;
-  } catch {
-    S.diffs[file] = '';
-  }
-}
-
-async function loadOpenDiffs() {
-  if (!S.detail) return;
-  const files = S.detail.conditions.filter((c) => S.open.has(`cond:${c.id}`)).flatMap((c) => c.files);
-  await Promise.all([...new Set(files)].map(loadDiff));
-}
-
 async function pullRunningLogs() {
   const running = S.detail.calls.filter((c) => c.status === 'running').map((c) => c.n);
   for (const k of Object.keys(S.logs)) if (!running.includes(Number(k))) delete S.logs[k];
   for (const n of running) {
     try {
-      const r = await req(`/api/tasks/${S.id}/calls/${n}/log?from=${S.logNext[n] ?? 0}`);
-      S.logNext[n] = r.next;
-      S.logs[n] = [...(S.logs[n] || []), ...r.lines].slice(-500);
+      S.logs[n] = (await req(`/api/tasks/${S.id}/calls/${n}`)).lines;
     } catch {}
   }
 }
@@ -193,32 +163,27 @@ async function openCall(n) {
   openPanel({ type: 'call', n }, '<p class="sub">불러오는 중…</p>');
   const loop = panelLoop;
   try {
-    const cd = await req(`/api/tasks/${id}/calls/${n}`);
+    let cd = await req(`/api/tasks/${id}/calls/${n}`);
     if (loop !== panelLoop) return;
     S.panel.cd = cd;
     drawPanel(R.callPanel(cd, { open: S.open }));
-    // 진행 중이면 출력을 이어 붙인다
-    let next = cd.logNext ?? cd.logSize; // 완성된 줄 경계부터 (상세를 연 때 끝에 있던 반쪽 줄은 완성된 뒤 한 줄로 온다)
-    let running = cd.call.status === 'running';
-    while (running && loop === panelLoop) {
+    // 진행 중이면 1초마다 다시 읽어 출력 칸만 바꾸고, 끝나면 반환·토큰·비용까지 다시 그린다
+    let shown = R.logLines(cd.lines);
+    while (cd.call.status === 'running') {
       await new Promise((r) => setTimeout(r, 1000));
       if (loop !== panelLoop) return;
-      const r = await req(`/api/tasks/${id}/calls/${n}/log?from=${next}`);
-      next = r.next;
-      running = r.running;
-      const box = document.querySelector(`#panel-body [data-log-for="${n}"]`);
-      if (box && r.lines.length) {
+      cd = await req(`/api/tasks/${id}/calls/${n}`);
+      if (loop !== panelLoop) return;
+      S.panel.cd = cd;
+      const html = R.logLines(cd.lines);
+      if (cd.call.status !== 'running') drawPanel(R.callPanel(cd, { open: S.open }));
+      else if (html !== shown) {
+        const box = document.querySelector(`#panel-body [data-log-for="${n}"]`);
         const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
         markDrawing();
-        box.insertAdjacentHTML('beforeend', R.logLines(r.lines));
+        box.innerHTML = shown = html;
         if (stick) box.scrollTop = box.scrollHeight;
       }
-    }
-    if (loop === panelLoop && cd.call.status === 'running') {
-      const done = await req(`/api/tasks/${id}/calls/${n}`); // 끝난 뒤 반환·토큰·비용으로 다시
-      if (loop !== panelLoop) return;
-      S.panel.cd = done;
-      drawPanel(R.callPanel(done, { open: S.open }));
     }
   } catch (e) {
     if (loop === panelLoop) drawPanel(`<p class="s bad">불러오지 못함: ${R.esc(e.message)}</p>`);
@@ -238,40 +203,6 @@ async function openDiff(file) {
   }
 }
 
-// ───────────── 새 작업 ─────────────
-function formValues() {
-  const f = $('#newtask');
-  if (!f) return;
-  if (f.dataset.mode === 'json') S.form.json = f.elements.json.value;
-  else S.form.values = Object.fromEntries(new FormData(f).entries());
-}
-const drawForm = () => S.panel?.type === 'new' && drawPanel(R.newTaskForm(S.form));
-
-async function submitForm(f) {
-  formValues();
-  let task;
-  if (S.form.mode === 'json') {
-    try {
-      task = JSON.parse(S.form.json);
-    } catch (e) {
-      S.form.errors = [{ field: '(전체)', message: `JSON이 아님: ${e.message}` }];
-      return drawForm();
-    }
-  } else task = R.taskFromForm(S.form.values);
-  try {
-    const r = await req('/api/tasks', { method: 'POST', body: task });
-    S.form = { mode: S.form.mode, json: '', values: {}, conditions: 1, errors: [] };
-    closePanel();
-    toast(`${r.id} 만들고 실행 시작`);
-    location.hash = `#/${r.id}`;
-  } catch (e) {
-    S.form.errors = e.body?.errors || [{ field: '(전체)', message: e.message }];
-    drawForm();
-    f = $('#newtask');
-    f?.querySelector('.ferr')?.previousElementSibling?.focus();
-  }
-}
-
 // ───────────── 동작 버튼 ─────────────
 /** id: 대상 작업. 버튼은 보고 있는 작업, 왼쪽 목록의 메뉴는 누른 작업 */
 async function action(op, mode, id = S.detail?.id) {
@@ -288,21 +219,12 @@ async function action(op, mode, id = S.detail?.id) {
 }
 
 // ───────────── 펼침 ─────────────
-/** 왼쪽 목록의 저장소 묶음: 기본은 펼침, 접은 것만 기억한다 */
-function rememberWs(ws, open) {
-  if (open) S.closedWs.delete(ws);
-  else S.closedWs.add(ws);
-}
-/** 접힌 칸: 펼친 것만 기억한다. 조건을 펼치면 연결 파일 diff를 받아 그 칸에 그린다 */
-async function rememberOpen(key, open) {
+/** 접힌 칸: 펼친 것만 기억한다 */
+function rememberOpen(key, open) {
   if (open) S.open.add(key);
   else S.open.delete(key); // 다음 그리기의 HTML에 open 속성이 달라져 그 칸만 다시 그린다
-  if (key.startsWith('cond:') && open) {
-    await loadOpenDiffs();
-    draw();
-  } else if (key === 'running' && open) refresh();
+  if (key === 'running' && open) refresh();
 }
-const holdsCurrent = (ws) => !!ws.querySelector('a.on'); // 보고 있는 작업이 든 묶음은 늘 펼쳐 둔다
 
 // ───────────── 복사 ─────────────
 async function copy(text) {
@@ -336,11 +258,11 @@ const words = (el) => el?.textContent.replace(/\s+/g, ' ').trim() ?? '';
 /** 누른 요소 → 메뉴 ctx (menu.js의 영역) */
 function areaAt(el) {
   const p = S.panel;
-  if (p && p.type !== 'new' && el.closest('#drawer .panel')) {
+  if (p && el.closest('#drawer .panel')) {
     return { area: 'panel', kind: p.type, prompt: p.cd?.prompt, result: p.cd && R.resultText(p.cd), text: p.type === 'finding' ? R.findingText(S.detail, p.id) : null, patch: p.patch };
   }
-  const ws = el.closest('details.ws > summary')?.parentElement;
-  if (ws) return { area: 'ws', repo: ws.dataset.ws, open: ws.open, pinned: holdsCurrent(ws) };
+  const ws = el.closest('#list .wn');
+  if (ws) return { area: 'ws', repo: ws.dataset.ws };
   const link = el.closest('#list a[href^="#/"]');
   if (link) {
     const id = link.getAttribute('href').slice(2);
@@ -425,10 +347,10 @@ function closeMenu() {
   if (had) back()?.focus({ preventScroll: true });
 }
 
-const menuButtons = () => [...document.querySelectorAll('#menu [role="menuitem"]:not(:disabled)')];
+const menuButtons = () => [...document.querySelectorAll('#menu [role="menuitem"]')];
 function runMenu(button) {
   const item = S.menu?.items[Number(button?.dataset.i)];
-  if (!item || item.disabled) return;
+  if (!item) return;
   closeMenu();
   run(item.act, item);
 }
@@ -465,7 +387,7 @@ document.addEventListener('contextmenu', (ev) => {
   const inMenu = $('#menu').contains(ev.target);
   // 메뉴 안에서는 마우스로 누른 Shift만 센다: Shift+F10으로 연 직후 브라우저가 덧붙이는 키보드 contextmenu가 메뉴를 닫지 않게
   const shift = ev.shiftKey && (!inMenu || ev.button === 2 || !!before);
-  const how = rightClick({ shift, inMenu, inField: !!ev.target.closest('input, textarea, select') });
+  const how = rightClick({ shift, inMenu });
   if (how === 'native') return closeMenu();
   ev.preventDefault();
   if (how === 'keep') return;
@@ -479,7 +401,7 @@ document.addEventListener('contextmenu', (ev) => {
 
 $('#menu').addEventListener('click', (ev) => runMenu(ev.target.closest('[role="menuitem"]')));
 $('#menu').addEventListener('pointermove', (ev) => {
-  const b = ev.target.closest('[role="menuitem"]:not(:disabled)');
+  const b = ev.target.closest('[role="menuitem"]');
   if (b && b !== document.activeElement) b.focus({ preventScroll: true });
 });
 document.addEventListener('scroll', (ev) => !drawing && ev.target !== $('#menu') && closeMenu(), true);
@@ -498,14 +420,6 @@ function run(act, v) {
   switch (act) {
     case 'open-task':
       location.hash = `#/${v.id}`;
-      return;
-    case 'ws':
-    case 'ws-all':
-      for (const ws of document.querySelectorAll('details.ws')) {
-        if (act === 'ws' ? ws.dataset.ws !== v.repo : !v.open && holdsCurrent(ws)) continue;
-        rememberWs(ws.dataset.ws, v.open);
-        ws.open = v.open;
-      }
       return;
     case 'toggle': {
       const box = document.querySelector(`#main details[data-key="${CSS.escape(v.key)}"]`);
@@ -528,70 +442,26 @@ function run(act, v) {
       return action(v.op, v.mode, v.id);
     case 'close':
       return closePanel();
-    case 'new':
-      if (S.panel?.type === 'new') formValues(); // 쓰던 폼 위에서 다시 열어도 쓴 값을 지킨다
-      S.form.errors = [];
-      if (v.repo) {
-        S.form.mode = 'form';
-        S.form.values = { ...S.form.values, repo: v.repo };
-      }
-      return openPanel({ type: 'new' }, R.newTaskForm(S.form));
-    case 'form-mode': {
-      formValues();
-      const to = v.mode;
-      if (to === S.form.mode) return;
-      if (to === 'json' && Object.keys(S.form.values).length) S.form.json = JSON.stringify(R.taskFromForm(S.form.values), null, 2);
-      S.form.mode = to;
-      S.form.errors = [];
-      return drawForm();
-    }
-    case 'cond-add':
-      formValues();
-      S.form.conditions += 1;
-      return drawForm();
-    case 'cond-del': {
-      formValues();
-      const i = Number(v.i);
-      const left = {};
-      for (const [k, val] of Object.entries(S.form.values)) {
-        const m = /^conditions\[(\d+)\]\.(.+)$/.exec(k);
-        if (!m) left[k] = val;
-        else if (Number(m[1]) < i) left[k] = val;
-        else if (Number(m[1]) > i) left[`conditions[${Number(m[1]) - 1}].${m[2]}`] = val;
-      }
-      S.form.values = left;
-      S.form.conditions = Math.max(1, S.form.conditions - 1);
-      return drawForm();
-    }
     default:
   }
 }
-
-document.addEventListener('submit', (ev) => {
-  if (ev.target.id !== 'newtask') return;
-  ev.preventDefault();
-  submitForm(ev.target);
-});
 
 // 펼침 상태를 기억해 다시 그려도 유지한다. 다시 그리기와 메뉴가 만든 toggle은 기억과 상태가 같아 할 일이 없다(그리기 반복 방지)
 document.addEventListener(
   'toggle',
   (ev) => {
-    const { ws, key } = ev.target?.dataset ?? {};
+    const key = ev.target?.dataset?.key;
     const { open } = ev.target;
-    if (ws != null) {
-      if (open === S.closedWs.has(ws)) rememberWs(ws, open);
-    } else if (key && open !== S.open.has(key)) rememberOpen(key, open);
+    if (key && open !== S.open.has(key)) rememberOpen(key, open);
   },
   true,
 );
 
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey)) {
-    const el = document.activeElement ?? document.body;
-    if (!S.menu && el.matches('input, textarea, select')) return;
     ev.preventDefault();
     if (S.menu) return;
+    const el = document.activeElement ?? document.body;
     const r = (el === document.body ? $('#main') : el).getBoundingClientRect();
     return openMenu(el, r.left + 8, el === document.body ? r.top + 8 : r.bottom, selected().text);
   }
@@ -607,12 +477,9 @@ window.addEventListener('hashchange', () => {
   S.id = id;
   S.detail = null;
   S.open = new Set();
-  S.diffs = {};
-  S.diffSig = '';
   S.logs = {};
-  S.logNext = {};
   S.parts = [];
-  if (S.panel && S.panel.type !== 'new') closePanel();
+  if (S.panel) closePanel();
   refresh();
 });
 

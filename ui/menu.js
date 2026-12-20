@@ -18,15 +18,7 @@ function detailItem({ finding, call }) {
 
 // 영역 → 항목 묶음들. 묶음 사이에 구분선이 들어간다
 const AREA = {
-  ws: ({ repo, open, pinned }) => [
-    [
-      { label: open ? '접기' : '펼치기', act: 'ws', repo, open: !open, disabled: !!(open && pinned) },
-      { label: '모두 접기', act: 'ws-all', open: false },
-      { label: '모두 펼치기', act: 'ws-all', open: true },
-    ],
-    copy('저장소 경로 복사', repo),
-    [{ label: '이 저장소로 새 작업', act: 'new', repo }],
-  ],
+  ws: ({ repo }) => [copy('저장소 경로 복사', repo)],
   task: ({ id, actions }) => {
     const [soft, hard] = stateItems(id, actions);
     return [[{ label: '열기', act: 'open-task', id }, ...copy('작업 ID 복사', id), ...soft], hard];
@@ -47,7 +39,7 @@ const AREA = {
     [...copy('지시문 복사', prompt), ...copy('결과 원문 복사', result), ...copy('원문 복사', text), ...copy('패치 복사', patch)],
     [{ label: '닫기', act: 'close' }],
   ],
-  blank: () => [[{ label: '새 작업', act: 'new' }, { label: '새로고침', act: 'refresh' }]],
+  blank: () => [[{ label: '새로고침', act: 'refresh' }]],
 };
 
 /** 누른 자리(ctx: { area, selection, ...영역별 값 }) → 메뉴 항목. 보일 항목이 없는 자리는 빈 곳과 같다 */
@@ -63,14 +55,14 @@ export function menuHtml(items) {
     .map((x, i) =>
       x === 'sep'
         ? '<div role="separator"></div>'
-        : `<button type="button" role="menuitem" tabindex="-1" data-i="${i}" title="${esc(x.label)}"${x.op === 'abort' ? ' class="danger"' : ''}${x.disabled ? ' disabled' : ''}>${esc(x.label)}</button>`,
+        : `<button type="button" role="menuitem" tabindex="-1" data-i="${i}" title="${esc(x.label)}"${x.op === 'abort' ? ' class="danger"' : ''}>${esc(x.label)}</button>`,
     )
     .join('');
 }
 
-/** 우클릭을 어떻게 다룰지: native 브라우저 기본 메뉴(Shift는 어디서든, 그리고 입력칸) | keep 열린 메뉴 위라 그대로 둠 | open 메뉴 열기 */
-export function rightClick({ shift, inMenu, inField }) {
-  if (shift || inField) return 'native';
+/** 우클릭을 어떻게 다룰지: native 브라우저 기본 메뉴(Shift는 어디서든) | keep 열린 메뉴 위라 그대로 둠 | open 메뉴 열기 */
+export function rightClick({ shift, inMenu }) {
+  if (shift) return 'native';
   return inMenu ? 'keep' : 'open';
 }
 

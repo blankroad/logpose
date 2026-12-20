@@ -5,11 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NO_WEBVIEW } from '../src/up.js';
 import { confirmPreload } from './confirm.js';
-import { decodePng } from './png.js';
 import { appOrigin, externalOpenCommand, navigationDecision } from './policy.js';
-import { createWithRetry, webviewDataDir } from './webview2.js';
+import { createWithRetry, NO_WEBVIEW, webviewDataDir } from './webview2.js';
 
 const isMac = process.platform === 'darwin';
 const ICON = path.join(path.dirname(fileURLToPath(import.meta.url)), 'icon', 'logpose-256.png');
@@ -72,12 +70,6 @@ async function open({ url, title }) {
   app.on('application-close-requested', quit);
   win.on('close', quit);
   app.on('custom-menu-click', (e) => e?.customMenuEvent?.id === 'reload' && webview?.reload());
-  process.on('message', (m) => {
-    if (m?.type !== 'focus') return;
-    win.setVisible(true);
-    win.setMinimized?.(false);
-    win.focus();
-  });
 
   const allow = (target) => {
     const d = navigationDecision(target, origin);
@@ -105,16 +97,9 @@ async function open({ url, title }) {
   }
 
   try {
-    const png = fs.readFileSync(ICON);
-    // 포장 앱은 번들 아이콘을 쓴다. 체크아웃에서는 Dock에 node 아이콘이 보이므로 바꾼다
-    if (isMac && !process.execPath.includes('.app/Contents/MacOS/')) app.setDockIcon(png);
-    const { width, height, rgba } = decodePng(png);
-    win.setWindowIcon(rgba, width, height);
+    if (isMac) app.setDockIcon(fs.readFileSync(ICON)); // Dock에 node 아이콘이 보이므로 바꾼다
   } catch {} // 아이콘은 없어도 된다
-  webview.once('page-load-finished', () => {
-    win.focus();
-    report({ type: 'shown' });
-  });
+  webview.once('page-load-finished', () => win.focus());
 }
 
 process.on('disconnect', () => process.exit(0));

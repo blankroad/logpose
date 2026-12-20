@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const DEFAULT_PORT = 4777;
+const DEFAULT_PORT = 4777;
 export const APP_USAGE = `사용법:
   logpose app [--local] [--port 4777]
   logpose app --remote <ssh대상> [--remote-port 4777] [--port <로컬 포트, 기본 빈 포트>] [--timeout 30] [--save]
@@ -31,7 +31,7 @@ export function parseFlags(argv, spec) {
   return flags;
 }
 
-export function intFlag(flags, name, min, max) {
+function intFlag(flags, name, min, max) {
   const v = flags[name];
   if (v === undefined) return undefined;
   if (!/^\d+$/.test(v) || Number(v) < min || Number(v) > max) throw new AppUsage(`--${name}는 ${min}~${max} 정수여야 함 (${v})`);

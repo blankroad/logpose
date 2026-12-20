@@ -1,4 +1,4 @@
-// 수정 3차 (V1-orch.md "중재 3차" #1~#3) 재현 시험
+// 수정 3차 (V1-orch.md "중재 3차" #1) 재현 시험
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -52,70 +52,5 @@ test('수정3 #1: 스테이징 바로 뒤(같은 초) 같은 크기로 바뀐 �
   fs.writeFileSync(readme, 'cccc\n');
   fs.utimesSync(readme, fs.statSync(readme).atime, new Date(fs.statSync(indexFile).mtimeMs));
   await nextSecond();
-  assert.deepEqual(G.stateDiff(repo, a, G.state(repo)).files, ['M README.md']);
-});
-
-// #2
-test('수정3 #2: 비용 합은 입력 소수 그대로 정확히 비교한다 (호출별 반올림 없음)', async () => {
-  assert.equal(E.overBudget([0.1, 0.2], 0.3), false);
-  assert.equal(E.overBudget([0.1000001, 0.2000001], 0.3), true, '실제 초과를 없애지 않음');
-  assert.equal(E.overBudget([0.1000006, 0.2000006], 0.3000012), false, '초과를 만들지 않음');
-  assert.equal(E.overBudget([1e-7, 2e-7], 3e-7), false);
-  assert.equal(E.overBudget([1e-7, 2.1e-7], 3e-7), true);
-  assert.equal(E.overBudget([], 5), false);
-  assert.equal(E.overBudget([5], 5), false);
-  assert.equal(E.overBudget([5.000000000001], 5), true);
-  // 엔진에서
-  for (const [usds, max, blocked] of [
-    [[0.1000001, 0.2000001], 0.3, true],
-    [[0.1000006, 0.2000006], 0.3000012, false],
-    [[0.1, 0.2], 0.3, false],
-  ]) {
-    const root = tmpdir();
-    const repo = makeRepo(path.join(root, 'repo'));
-    const env = setupFake(root, { ...ok, impl: { result: implOk(), usd: usds[0] }, rev1: { result: allMet(), usd: usds[1] } });
-    const { id } = E.createTask(taskFile(repo, { limits: { maxUsd: max } }), { dataDir: env.LOGPOSE_DATA });
-    const st = await E.runTask(id, { dataDir: env.LOGPOSE_DATA });
-    assert.equal(st.blocked?.code === 'budget', blocked, `${usds} / ${max}: ${st.status}`);
-  }
-});
-
-/** 이름이 name인 파일이 병합 충돌 상태인 저장소 */
-function conflicted(repo, name) {
-  const f = path.join(repo, name);
-  fs.writeFileSync(f, 'base\n');
-  git(repo, 'add', '--', name);
-  git(repo, 'commit', '-q', '-m', 'f');
-  git(repo, 'checkout', '-q', '-b', 'other');
-  fs.writeFileSync(f, 'other\n');
-  git(repo, 'commit', '-q', '-am', 'other');
-  git(repo, 'checkout', '-q', 'main');
-  fs.writeFileSync(f, 'main\n');
-  git(repo, 'commit', '-q', '-am', 'main');
-  try {
-    git(repo, 'merge', '-q', 'other');
-  } catch {}
-}
-
-// #3
-test('수정3 #3: 충돌 경로 이름이 __proto__·constructor여도 상태 파일에 남고, 해소된 경로가 기록된다', async () => {
-  for (const name of ['__proto__', 'constructor']) {
-    const repo = makeRepo(path.join(tmpdir(), 'r'));
-    conflicted(repo, name);
-    const a = G.state(repo);
-    const saved = JSON.parse(JSON.stringify(a)); // 상태 파일 왕복
-    assert.match(JSON.stringify(saved.indexUnmerged), new RegExp(name), `${name}: 직렬화에 보존`);
-    git(repo, 'add', '--', name);
-    assert.deepEqual(G.stateDiff(repo, saved, G.state(repo)).files, [`U ${name} (index)`], name);
-  }
-  // 엔진: 상태 파일의 시작 지문에 남고, 검사 중 해소하면 BLOCKED(원본 변경 감지)에 경로
-  const root = tmpdir();
-  const repo = makeRepo(path.join(root, 'repo'));
-  conflicted(repo, '__proto__');
-  const env = setupFake(root, ok);
-  const { id } = E.createTask(taskFile(repo, { check: `git -C '${repo}' add -- __proto__` }), { dataDir: env.LOGPOSE_DATA });
-  assert.match(JSON.stringify(load(env.LOGPOSE_DATA, id).base.origin.indexUnmerged), /__proto__/);
-  const st = await E.runTask(id, { dataDir: env.LOGPOSE_DATA });
-  assert.equal(st.blocked?.code, 'origin');
-  assert.deepEqual(st.blocked.files, ['U __proto__ (index)']);
+  assert.deepEqual(G.stateDiff(repo, a, G.state(repo)), ['작업 트리가 바뀜: M README.md']);
 });

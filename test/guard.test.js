@@ -22,29 +22,16 @@ function setup(scenario, over = {}) {
 }
 
 // ── 조건 8 ──
-test('8: 에이전트가 원본에 쓰면 BLOCKED(원본 변경 감지), 바뀐 파일 기록, 되돌리지 않음', async () => {
-  const s = setup(({ repo }) => ({ ...ok, impl: { result: implOk(), writeAbs: { [path.join(repo, 'evil.txt')]: 'x' } } }));
+test('8: 호출·검사가 도는 동안 원본이 바뀌어도 작업은 계속되고, patch 가져오기가 바뀐 원본을 거부한다', async () => {
+  const s = setup(
+    ({ repo }) => ({ ...ok, impl: { result: implOk(), write: { 'new.txt': 'n\n' }, writeAbs: { [path.join(repo, 'README.md')]: 'bye\n' } } }),
+    ({ repo }) => ({ check: `echo hi > '${path.join(repo, 'chk.txt')}'` }),
+  );
   const st = await E.runTask(s.id, { dataDir: s.dataDir });
-  assert.equal(st.status, 'BLOCKED');
-  assert.equal(st.blocked.code, 'origin');
-  assert.equal(st.blocked.label, '원본 변경 감지');
-  assert.deepEqual(st.blocked.files, ['A evil.txt']);
-  assert.equal(st.blocked.role, 'impl');
-  assert.ok(fs.existsSync(path.join(s.repo, 'evil.txt')), '되돌리지 않음');
-  assert.ok(!st.calls.some((c) => c.role === 'check'), '다음 단계로 가지 않음');
-});
-
-test('8: 검증 호출과 검사 명령 앞뒤도 비교한다', async () => {
-  let s = setup(({ repo }) => ({ ...ok, rev2: { result: allMet(), writeAbs: { [path.join(repo, 'README.md')]: 'bye\n' } } }));
-  let st = await E.runTask(s.id, { dataDir: s.dataDir });
-  assert.equal(st.blocked?.code, 'origin');
-  assert.deepEqual(st.blocked.files, ['M README.md']);
-  assert.ok(!st.calls.some((c) => c.role === 'med'));
-  s = setup(ok, ({ repo }) => ({ check: `echo hi > '${path.join(repo, 'chk.txt')}'` }));
-  st = await E.runTask(s.id, { dataDir: s.dataDir });
-  assert.equal(st.blocked?.code, 'origin');
-  assert.equal(st.blocked.role, 'check');
-  assert.deepEqual(st.blocked.files, ['A chk.txt']);
+  assert.equal(st.status, 'READY', JSON.stringify(st.blocked));
+  await assert.rejects(E.importTask(s.id, 'patch', { dataDir: s.dataDir }), (e) => e instanceof E.ImportError && /M README\.md/.test(e.message) && /A chk\.txt/.test(e.message));
+  assert.equal(fs.readFileSync(path.join(s.repo, 'README.md'), 'utf8'), 'bye\n', '원본은 그대로');
+  assert.equal(fs.existsSync(path.join(s.repo, 'new.txt')), false);
 });
 
 test('8: 원본 지문은 HEAD·index·작업 트리를 본다', () => {
@@ -53,11 +40,10 @@ test('8: 원본 지문은 HEAD·index·작업 트리를 본다', () => {
   fs.writeFileSync(path.join(repo, 'n.txt'), 'n');
   git(repo, 'add', 'n.txt');
   const b = G.state(repo);
-  const d = G.stateDiff(repo, a, b);
-  assert.ok(d.reasons.some((r) => /index/.test(r)));
-  assert.deepEqual(d.files, ['A n.txt (index)', 'A n.txt']); // 수정 1차 #6: index 변경도 파일로
+  assert.deepEqual(G.stateDiff(repo, a, a), []);
+  assert.deepEqual(G.stateDiff(repo, a, b), ['index가 바뀜', '작업 트리가 바뀜: A n.txt']);
   git(repo, 'commit', '-q', '-m', 'x');
-  assert.ok(G.stateDiff(repo, b, G.state(repo)).reasons.some((r) => /HEAD/.test(r)));
+  assert.ok(G.stateDiff(repo, b, G.state(repo)).some((r) => /HEAD/.test(r)));
 });
 
 // ── 조건 9 ──

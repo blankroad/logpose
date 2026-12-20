@@ -1,7 +1,6 @@
 // V3 수정 1차 #1·#3: README의 실행 예시와 API 설명이 실제 셸·서버 동작과 맞는다. 에이전트는 가짜.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,19 +24,11 @@ function bashLines(md) {
 
 test('수정 1차 #1: README 실행 예시는 한 줄씩 그대로 셸에 붙여도 파이프·대체 표기가 없다', () => {
   const lines = bashLines(README);
-  assert.ok(lines.some((l) => l.includes('import T-0001')), '가져오기 예시가 있음');
+  assert.ok(lines.some((l) => l.endsWith('logpose.js serve')), '서버 띄우기 예시가 있음');
   for (const l of lines) assert.ok(!/[|<>]/.test(l), `셸이 파이프·리다이렉트로 해석하는 글자: ${l}`);
-  // 셸 대역으로 실제 확인: node를 인수만 찍는 가짜로 두고 가져오기 줄을 sh로 실행 → 각 줄이 명령 하나로 끝난다
-  const dir = tmpdir();
-  fs.writeFileSync(path.join(dir, 'node'), '#!/bin/sh\necho "node $*"\n');
-  fs.chmodSync(path.join(dir, 'node'), 0o755);
-  for (const l of lines.filter((x) => x.includes(' import '))) {
-    const r = spawnSync('/bin/sh', ['-c', l], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:/usr/bin:/bin` } });
-    assert.equal(r.status, 0, `${l}\n${r.stderr}`);
-    assert.equal(r.stdout.trim(), l, '명령 하나로 그대로 실행');
-    assert.match(l, /--mode (patch|branch)$/);
-  }
-  assert.ok(lines.some((l) => l.endsWith('--mode patch')) && lines.some((l) => l.endsWith('--mode branch')));
+  // 지금 있는 logpose 명령만 안내한다
+  const commands = lines.map((l) => /^(?:node bin\/logpose\.js|logpose) (\S+)/.exec(l)?.[1]).filter(Boolean);
+  for (const c of commands) assert.ok(['serve', 'app', 'install'].includes(c), c);
 });
 
 const H = { 'x-todo-client': '1', 'content-type': 'application/json' };

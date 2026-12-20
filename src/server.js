@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { changeList, filePatch, targetTree } from './diff.js';
 import * as E from './engine.js';
-import { readLog, tailLog } from './events.js';
+import { tailLog } from './events.js';
 import * as S from './store.js';
 import * as V from './view.js';
 
@@ -54,8 +54,7 @@ async function readJson(req, empty) {
 
 function changesOf(st) {
   try {
-    const tree = targetTree(st);
-    return { ...changeList(st.workspace, st.base.startTree, tree), tree }; // tree: 내용이 바뀌면 +/−가 같아도 달라진다
+    return changeList(st.workspace, st.base.startTree, targetTree(st));
   } catch {
     return null; // 격리 사본이 없거나 git 실패: 변경 목록 없이 보여 준다
   }
@@ -130,19 +129,13 @@ export function createHandler({ dataDir } = {}) {
       const p = filePatch(st.workspace, st.base.startTree, b, file);
       return [200, { files, add: ch.add, del: ch.del, tree: b, file, patch: p.patch, truncated: p.truncated }];
     }
-    // /api/tasks/:id/calls/:n[/log]
-    if ((parts.length === 4 || (parts.length === 5 && parts[4] === 'log')) && parts[2] === 'calls' && method === 'GET') {
+    // /api/tasks/:id/calls/:n
+    if (parts.length === 4 && parts[2] === 'calls' && method === 'GET') {
       const st = load(id);
       const n = /^\d+$/.test(parts[3]) ? Number(parts[3]) : NaN;
       const c = st.calls.find((x) => x.n === n);
       if (!c) throw new HttpError(404, { error: `호출 없음: ${id} #${parts[3]}` });
       const file = (ext) => S.callPath(dir, id, n, ext);
-      if (parts.length === 5) {
-        const q = url.searchParams.get('from');
-        if (q !== null && !/^\d+$/.test(q)) throw new HttpError(400, { error: `from은 0 이상의 정수 (${q})` });
-        const running = c.status === 'running';
-        return [200, { ...readLog(file('log'), q === null ? 0 : Number(q), { final: !running }), running }];
-      }
       const read = (ext) => {
         try {
           return fs.readFileSync(file(ext), 'utf8');
@@ -161,9 +154,7 @@ export function createHandler({ dataDir } = {}) {
           } catch {}
         }
       }
-      // 진행 중이면 끝의 반쪽 줄은 빼고 logNext(완성된 줄 경계)를 준다: 화면은 거기서 log?from=으로 이어 받는다
-      const t = tailLog(file('log'), 64 * 1024, { final: c.status !== 'running' });
-      return [200, { call: V.callSummary(st, c), prompt: read('prompt.txt') ?? '', result, raw, lines: t.lines, logSize: t.size, logNext: t.next }];
+      return [200, { call: V.callSummary(st, c), prompt: read('prompt.txt') ?? '', result, raw, lines: tailLog(file('log')) }];
     }
     // POST /api/tasks/:id/{abort|retry|import}
     if (parts.length === 3 && method === 'POST' && ['abort', 'retry', 'import'].includes(parts[2])) {

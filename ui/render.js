@@ -73,11 +73,10 @@ function repoNames(repos) {
 
 /**
  * 왼쪽 목록: 저장소(작업 파일의 repo)마다 묶음 하나, 그 밑에 작업. 묶음은 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위.
- * 묶음은 기본으로 펼쳐 있고 closed(접은 저장소 경로 집합)에 있으면 접는다. 고른 작업이 든 묶음은 늘 펼친다.
  */
-export function taskList(list, selected, closed = new Set()) {
+export function taskList(list, selected) {
   const tasks = [...(list || [])].sort((x, y) => (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
-  if (!tasks.length) return '<div class="navh small sub">작업</div><div class="small sub empty">작업 없음 — 오른쪽 위 "새 작업"으로 만든다</div>';
+  if (!tasks.length) return '<div class="navh small sub">작업</div><div class="small sub empty">작업 없음 — 에이전트가 lp create로 만든다</div>';
   const groups = new Map();
   for (const t of tasks) {
     const k = t.repo || '';
@@ -89,16 +88,7 @@ export function taskList(list, selected, closed = new Set()) {
     const round = o.round ? `${o.round}회차` : '시작 전';
     return `<a class="${o.id === selected ? 'on' : ''}" href="#/${esc(o.id)}"><span class="tt">${esc(o.title)}</span><span class="small">${tag(`${o.statusText} · ${round}`, STATUS_TONE[o.status] || 'none')}</span><span class="small sub">${esc(o.id)} · 조건 충족 ${o.met} / ${o.total}</span></a>`;
   };
-  const html = [...groups].map(([repo, ts]) => {
-    const n = (s) => ts.filter((t) => t.status === s).length;
-    const marks = [
-      n('RUNNING') ? tag(`진행 ${n('RUNNING')}`, 'run') : '',
-      n('BLOCKED') ? tag(`막힘 ${n('BLOCKED')}`, 'bad') : '',
-      n('READY') + n('LIMIT') ? tag(`가져오기 대기 ${n('READY') + n('LIMIT')}`, 'ok') : '',
-    ].filter(Boolean).join(' ');
-    const open = !closed.has(repo) || ts.some((t) => t.id === selected);
-    return `<details class="ws" data-ws="${esc(repo)}"${open ? ' open' : ''}><summary title="${esc(repo)}"><span class="wn">${esc(names.get(repo))}</span><span class="small sub">작업 ${ts.length}</span>${marks ? `<span class="small">${marks}</span>` : ''}</summary>${ts.map(item).join('')}</details>`;
-  });
+  const html = [...groups].map(([repo, ts]) => `<div class="ws"><div class="wn" data-ws="${esc(repo)}" title="${esc(repo)}">${esc(names.get(repo))}</div>${ts.map(item).join('')}</div>`);
   return `<div class="navh small sub">저장소 · 작업</div>${html.join('')}`;
 }
 
@@ -121,9 +111,6 @@ export function nowBox(d, { open } = {}) {
 }
 
 // ───────────── diff ─────────────
-/** 변경 목록의 동일성 키: 비교 tree(내용) + 파일 요약. +/− 수가 같아도 내용이 바뀌면 tree가 달라 키가 바뀐다 */
-export const changesKey = (ch) => `${ch?.tree ?? ''}|${JSON.stringify(ch?.files ?? [])}`;
-
 export function diffHtml(patch) {
   return String(patch || '')
     .replace(/\n$/, '')
@@ -137,14 +124,6 @@ export function diffHtml(patch) {
     .join('\n');
 }
 
-/** 패치의 첫 hunk부터 n줄 */
-function snippet(patch, n = 40) {
-  const ls = String(patch || '').split('\n');
-  const at = ls.findIndex((l) => l.startsWith('@@'));
-  const body = at >= 0 ? ls.slice(at) : ls;
-  return body.length > n ? `${body.slice(0, n).join('\n')}\n…` : body.join('\n');
-}
-
 // ───────────── 완료 조건 표 ─────────────
 function judgeCell(d, row, role) {
   if (row.verify === 'check' && role !== 'check') return tag('해당 없음', 'none');
@@ -154,7 +133,7 @@ function judgeCell(d, row, role) {
   return tag(...judgeLabel(role, v));
 }
 
-function story(row, { open, diffs }) {
+function story(row, { open }) {
   const nth = {}; // 키는 호출 안의 순번: 다른 호출의 항목이 늘어도 바뀌지 않는다
   const items = row.story
     .map((x) => {
@@ -163,12 +142,12 @@ function story(row, { open, diffs }) {
     })
     .join('');
   const files = row.files.length
-    ? row.files.map((f) => `<div class="m small">${esc(f)}</div><pre class="diff">${diffs && diffs[f] !== undefined ? diffHtml(snippet(diffs[f])) : '불러오는 중…'}</pre>`).join('')
+    ? row.files.map((f) => `<div class="m wrap"><a href="#" data-act="file" data-path="${esc(f)}">${esc(f)}</a></div>`).join('')
     : '<div class="small sub">이 조건에 연결된 변경 파일 없음</div>';
-  return `<div class="story"><div class="ctext">${esc(row.text)}</div><ol class="tl">${items || '<li class="none">아직 기록 없음</li>'}</ol><div class="cdiff" data-diff-for="${esc(row.id)}" data-files="${esc(row.files.join('\n'))}">${files}</div></div>`;
+  return `<div class="story"><div class="ctext">${esc(row.text)}</div><ol class="tl">${items || '<li class="none">아직 기록 없음</li>'}</ol><div>${files}</div></div>`;
 }
 
-export function conditionTable(d, { open, diffs } = {}) {
+export function conditionTable(d, { open } = {}) {
   const rows = d.conditions;
   const curRound = rows[0]?.cur?.round;
   const body = rows
@@ -178,7 +157,7 @@ export function conditionTable(d, { open, diffs } = {}) {
 <div class="id">${esc(row.id)}</div><div class="title" title="${esc(row.text)}">${esc(row.text)}</div>
 <div>${condTag(row.now.status)}</div><div class="sub">${row.now.have}/${row.now.need}</div>
 <div class="j">${judgeCell(d, row, 'check')}</div><div class="j">${judgeCell(d, row, 'rev1')}</div><div class="j">${judgeCell(d, row, 'rev2')}</div>
-</summary>${story(row, { open, diffs })}</details>`;
+</summary>${story(row, { open })}</details>`;
     })
     .join('');
   return `<section class="block" aria-label="완료 조건"><div class="h2row"><h2>완료 조건</h2>${curRound ? `<span class="small sub">${curRound}회차 기준</span>` : ''}</div>
@@ -304,7 +283,7 @@ export function remainingLists(d, { open } = {}) {
     const now = uniq(ls.map((l) => l.now)).map((s) => tag(d.findings.find((f) => f.now === s)?.nowLabel || s, NOW_TONE[s] || 'none'));
     toReady.push(bullet(ls[0].fix?.say ?? ls[0].say, `left:${id}`, open, { meta: [findingLink(ls[0].id, id), esc(conds), ...now].filter(Boolean).join(' · ') }));
   }
-  if (d.status === 'BLOCKED') toReady.push(`<li>${esc(`막힘 해결 뒤 다시 시도 (${d.blocked?.label || ''})`)}</li>`);
+  if (d.status === 'BLOCKED') toReady.push(`<li>${esc(`막힘 해결 뒤 다시 시도${d.blocked ? ` (${d.blocked.label})` : ''}`)}</li>`);
   const outside = R.outside.map((l) => bullet(l.say, `outside:${l.id}`, open, { meta: [findingLink(l.id), esc(l.condition ?? '조건 없음'), esc(WHY_KO[l.why] || l.why)].join(' · ') }));
   return `<section class="block" aria-label="남은 것"><h2>통합 준비됨까지 남은 것</h2>
 <ul class="plain">${toReady.join('') || `<li class="sub">${d.status === 'READY' || d.status === 'DONE' ? '없음 — 통합 준비됨' : '없음'}</li>`}</ul>
@@ -395,8 +374,8 @@ ${fold('info', open, '작업 정보', `<div class="info">${info}</div>`)}`;
 
 // ───────────── 본문 ─────────────
 /** 본문의 칸들(위에서 아래로). 화면은 바뀐 칸만 다시 그린다 */
-export function dashboardParts(d, { open, diffs, logs } = {}) {
-  return [header(d), nowBox(d, { open }), conditionTable(d, { open, diffs }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), runningFold(d, { logs, open }), historyFold(d, { open })];
+export function dashboardParts(d, { open, logs } = {}) {
+  return [header(d), nowBox(d, { open }), conditionTable(d, { open }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), runningFold(d, { logs, open }), historyFold(d, { open })];
 }
 export const dashboard = (d, opts) => dashboardParts(d, opts).join('\n');
 
@@ -488,91 +467,4 @@ export function findingPanel(d, id, { open } = {}) {
 
 export function diffPanel(file, patch, truncated = false) {
   return `<div class="ph"><div class="small sub">변경 파일 · 시작 상태 대비</div><h2 class="m">${esc(file || '전체 diff')}</h2></div><pre class="diff">${diffHtml(patch) || '(변경 없음)'}</pre>${truncated ? '<div class="small sub">너무 길어 잘림</div>' : ''}`;
-}
-
-// ───────────── 새 작업 ─────────────
-const ROLES = ['impl', 'rev1', 'rev2', 'med'];
-const LIMITS = [
-  ['maxRounds', '최대 회차', '3'],
-  ['maxUsd', '비용 한도($)', '5'],
-  ['callTimeoutMin', '호출 제한(분)', '20'],
-];
-
-export function newTaskForm({ mode = 'form', json = '', values = {}, conditions = 1, errors = [] } = {}) {
-  const used = new Set();
-  const errFor = (name) => {
-    used.add(name);
-    return errors
-      .filter((e) => e.field === name)
-      .map((e) => `<div class="ferr" data-err-for="${esc(name)}">${esc(e.message)}</div>`)
-      .join('');
-  };
-  const v = (name) => esc(values[name] ?? '');
-  const input = (name, attrs = '') => `<input name="${esc(name)}" value="${v(name)}"${attrs}>${errFor(name)}`;
-  const area = (name, rows, attrs = '') => `<textarea name="${esc(name)}" rows="${rows}"${attrs}>${v(name)}</textarea>${errFor(name)}`;
-  const select = (name, opts) => `<select name="${esc(name)}">${opts.map((o) => `<option${(values[name] ?? opts[0]) === o ? ' selected' : ''}>${o}</option>`).join('')}</select>${errFor(name)}`;
-  const field = (label, html) => `<label class="f"><span>${label}</span>${html}</label>`;
-
-  let body;
-  if (mode === 'json') {
-    body = `<label class="f"><span>작업 파일 JSON (DESIGN.md 2 형식)</span><textarea name="json" rows="24" spellcheck="false" class="m">${esc(json)}</textarea></label>`;
-  } else {
-    const conds = Array.from({ length: Math.max(1, conditions) }, (_, i) => {
-      const p = `conditions[${i}]`;
-      if (values[`${p}.id`] === undefined) values = { ...values, [`${p}.id`]: `C${i + 1}` };
-      return `<div class="crow"><div>${input(`${p}.id`, ' class="m" size="4" aria-label="조건 id"')}</div><div>${input(`${p}.text`, ' placeholder="조건 문장" aria-label="조건 문장"')}</div><div>${select(`${p}.verify`, ['review', 'check'])}</div><button type="button" class="ghost" data-act="cond-del" data-i="${i}" aria-label="조건 ${i + 1} 빼기">×</button></div>`;
-    }).join('');
-    const roles = ROLES.map(
-      (r) => `<div class="rrow"><span>${ROLE_KO[r === 'impl' ? 'impl' : r]}</span><div>${select(`roles.${r}.kind`, ['claude', 'codex'])}</div><div>${input(`roles.${r}.model`, ' placeholder="모델" aria-label="모델" class="m"')}</div><div>${input(`roles.${r}.effort`, ' placeholder="effort(선택)" aria-label="effort" class="m"')}</div></div>`,
-    ).join('');
-    const limits = LIMITS.map(([k, label, ph]) => field(label, input(`limits.${k}`, ` inputmode="decimal" placeholder="${ph}"`))).join('');
-    body = `${field('제목', input('title'))}
-${field('저장소 경로', input('repo', ' class="m" placeholder="/home/dev/api-server"'))}
-${field('목적', area('purpose', 2))}
-<fieldset><legend>완료 조건</legend>${conds}<button type="button" class="ghost" data-act="cond-add">조건 추가</button></fieldset>
-${field('소유 경로 (한 줄에 하나)', area('owned', 3, ' class="m" placeholder="src/**"'))}
-${field('비범위 (한 줄에 하나, 선택)', area('nonScope', 2))}
-${field('검사 명령', input('check', ' class="m" placeholder="npm test"'))}
-<fieldset><legend>역할 (작업마다 확인한 에이전트)</legend>${roles}</fieldset>
-<fieldset class="limits"><legend>한도</legend>${limits}</fieldset>`;
-  }
-  const general = errors.filter((e) => !used.has(e.field));
-  return `<div class="ph"><h2>새 작업</h2></div>
-<div class="tabs" role="tablist"><button type="button" role="tab" aria-selected="${mode === 'form'}" class="${mode === 'form' ? 'on' : ''}" data-act="form-mode" data-mode="form">폼</button><button type="button" role="tab" aria-selected="${mode === 'json'}" class="${mode === 'json' ? 'on' : ''}" data-act="form-mode" data-mode="json">JSON 붙여 넣기</button></div>
-${general.length ? `<ul class="errs">${general.map((e) => `<li>${esc(e.field)}: ${esc(e.message)}</li>`).join('')}</ul>` : ''}
-<form id="newtask" data-mode="${esc(mode)}" novalidate>${body}<div class="actions"><button type="submit" class="primary">만들고 실행</button></div></form>`;
-}
-
-/** 폼 값(이름 → 문자열) → 작업 파일 객체. 숫자가 아닌 한도 값은 그대로 넘겨 서버가 오류로 알려 준다 */
-export function taskFromForm(fields) {
-  const lines = (s) =>
-    String(s ?? '')
-      .split('\n')
-      .map((x) => x.trim())
-      .filter(Boolean);
-  const idx = [...new Set(Object.keys(fields).map((k) => /^conditions\[(\d+)\]\./.exec(k)?.[1]).filter((x) => x !== undefined))].map(Number).sort((a, b) => a - b);
-  const roles = {};
-  for (const r of ROLES) {
-    roles[r] = { kind: fields[`roles.${r}.kind`] ?? '', model: fields[`roles.${r}.model`] ?? '' };
-    const e = String(fields[`roles.${r}.effort`] ?? '').trim();
-    if (e) roles[r].effort = e;
-  }
-  const limits = {};
-  for (const [k] of LIMITS) {
-    const s = String(fields[`limits.${k}`] ?? '').trim();
-    if (!s) continue;
-    const n = Number(s);
-    limits[k] = Number.isFinite(n) ? n : s;
-  }
-  return {
-    title: fields.title ?? '',
-    repo: fields.repo ?? '',
-    purpose: fields.purpose ?? '',
-    check: fields.check ?? '',
-    owned: lines(fields.owned),
-    nonScope: lines(fields.nonScope),
-    conditions: idx.map((i) => ({ id: fields[`conditions[${i}].id`] ?? '', text: fields[`conditions[${i}].text`] ?? '', verify: fields[`conditions[${i}].verify`] ?? '' })),
-    roles,
-    limits,
-  };
 }

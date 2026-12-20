@@ -56,8 +56,9 @@ test('4: 완료 조건 표 — 지금 상태·증거, 지금 회차 검사·검�
   assert.match(c2, /검증2 지적 R2-1-1 \(차단\): C2 누락/);
   assert.match(c2, /수정 지시 F1: c2.txt를 만든다/);
   assert.match(c2, /지금 · 검증1 판정 대기/);
-  assert.match(rows[1], /data-diff-for="C2"/);
-  assert.match(rows[1], /data-files="c2.txt"/);
+  // 연결 파일은 diff 패널을 여는 링크
+  assert.match(rows[1], /<a href="#" data-act="file" data-path="c2\.txt">c2\.txt<\/a>/);
+  assert.doesNotMatch(html, /<pre/);
   const c4 = text(rows[3]);
   assert.match(c4, /C4 검사 통과 충족 1\/1 통과 해당 없음 해당 없음/);
   assert.match(html, /2회차 기준/);
@@ -65,9 +66,6 @@ test('4: 완료 조건 표 — 지금 상태·증거, 지금 회차 검사·검�
   const o = R.conditionTable(live, { open: new Set(['cond:C2']) });
   assert.match(o, /<details class="cond" data-key="cond:C2" open>/);
   assert.match(o, /<details class="cond" data-key="cond:C1">/);
-  // diff 조각이 오면 그 조건 칸에 그린다
-  const withDiff = R.conditionTable(live, { open: new Set(['cond:C2']), diffs: { 'c2.txt': '@@ -0,0 +1 @@\n+2\n' } });
-  assert.match(withDiff, /<span class="add">\+2<\/span>/);
   assert.match(text(R.conditionTable(detail(limit.st)).split(COND)[1]), /C1 c1 파일 충족 3\/3 통과 충족 충족/);
 });
 
@@ -143,13 +141,21 @@ test('수정 1차 #4: 회차 — 막힘·중단된 마지막 회차는 강조하
   assert.match(text(r2), /진행 중/);
 });
 
-test('수정 1차 #3: 변경 키 — +/− 집계가 같아도 비교 tree가 바뀌면 다른 키(펼친 diff를 다시 받는다)', () => {
-  const a = { files: [{ path: 'c1.txt', status: 'A', add: 1, del: 0 }], add: 1, del: 0, tree: 'aaa' };
-  const b = { ...a, tree: 'bbb' };
-  assert.notEqual(R.changesKey(a), R.changesKey(b));
-  assert.equal(R.changesKey(a), R.changesKey(structuredClone(a)));
-  const app = fs.readFileSync(path.join(UI, 'app.js'), 'utf8');
-  assert.match(app, /R\.changesKey\(S\.detail\.changes\)/, 'app.js가 이 키로 diff 캐시를 비운다');
+test('예전에 저장된 BLOCKED(origin) 작업 — 없어진 라벨·사유를 목록·상세에 보이지 않고 일반 막힘과 다시 시도만', () => {
+  const st = structuredClone(rewind(ready.st, { drop: ['med'] }));
+  st.status = 'BLOCKED';
+  st.blocked = { code: 'origin', label: '원본 변경 감지', reason: '원본 저장소가 바뀜 (rev2): 작업 트리가 바뀜: M README.md', round: 2, role: 'rev2', files: ['M README.md'] };
+  const item = V.listItem(st);
+  const d = detail(st);
+  assert.doesNotMatch(JSON.stringify([item, d]), /원본 변경 감지|원본 저장소가 바뀜/);
+  assert.equal(item.blocked, null);
+  assert.match(text(R.taskList([item])), /시험 작업 막힘 · 2회차/);
+  const page = R.dashboard(d, { open: new Set() });
+  assert.doesNotMatch(page, /원본 변경 감지|원본 저장소가 바뀜|undefined/);
+  assert.match(text(R.nowBox(d)), /막힘: 사유 미상 다음 단계 다시 시도하면 막힌 단계\(2회차 검증2\)부터/);
+  assert.match(text(R.roundList(d)), /막힘 · 사유 미상/);
+  assert.match(R.remainingLists(d), /<li>막힘 해결 뒤 다시 시도<\/li>/);
+  assert.match(page, /data-op="retry"/);
 });
 
 test('수정 1차 #7: 변경 파일 — 파일마다 한 덩어리(경로 줄 + 조건·+/− 줄), 숫자는 줄바꿈 가능한 흐름 안', () => {
@@ -202,58 +208,20 @@ test('6: 상세 패널 — 호출(지시문·반환 JSON·출력 줄·토큰·�
   assert.match(text(d), /c2.txt/);
 });
 
-test('7: 새 작업 — JSON 붙여 넣기와 폼, 필드 옆 오류, taskFromForm', () => {
-  const html = R.newTaskForm({ mode: 'form', conditions: 2, errors: [{ field: 'roles.impl.model', message: '필수 필드가 없음 (모델 이름)' }, { field: 'conditions[1].text', message: '필수 필드가 없음' }, { field: 'limits', message: '객체여야 함' }] });
-  for (const f of ['title', 'repo', 'purpose', 'check', 'owned', 'nonScope', 'conditions[0].id', 'conditions[1].verify', 'roles.impl.kind', 'roles.rev2.model', 'roles.med.effort', 'limits.maxRounds', 'limits.maxUsd', 'limits.callTimeoutMin']) {
-    assert.match(html, new RegExp(`name="${f.replace(/[[\].]/g, '\\$&')}"`), f);
-  }
-  // 오류는 그 필드 바로 옆
-  assert.match(html, /name="roles\.impl\.model"[^>]*>\s*<div class="ferr" data-err-for="roles\.impl\.model">필수 필드가 없음 \(모델 이름\)<\/div>/);
-  assert.match(html, /name="conditions\[1\]\.text"[^>]*>\s*<div class="ferr" data-err-for="conditions\[1\]\.text">필수 필드가 없음<\/div>/);
-  assert.match(text(html), /limits: 객체여야 함/, '폼에 칸이 없는 필드 오류는 위에 목록');
-  const js = R.newTaskForm({ mode: 'json', json: '{"a":1}', errors: [{ field: 'check', message: '필수 필드가 없음' }] });
-  assert.match(js, /<textarea name="json"[^>]*>\{&quot;a&quot;:1\}<\/textarea>/);
-  assert.match(text(js), /check: 필수 필드가 없음/);
-
-  const t = R.taskFromForm({
-    title: '제목', repo: '/r', purpose: '목적', check: 'npm test', owned: 'src/**\n\ntest/**\n', nonScope: '',
-    'conditions[0].id': 'C1', 'conditions[0].text': '하나', 'conditions[0].verify': 'review',
-    'conditions[1].id': 'C2', 'conditions[1].text': '둘', 'conditions[1].verify': 'check',
-    'roles.impl.kind': 'claude', 'roles.impl.model': 'claude-opus-5-5', 'roles.impl.effort': 'high',
-    'roles.rev1.kind': 'claude', 'roles.rev1.model': 'claude-opus-5-5', 'roles.rev1.effort': '',
-    'roles.rev2.kind': 'codex', 'roles.rev2.model': 'sol', 'roles.rev2.effort': '',
-    'roles.med.kind': 'codex', 'roles.med.model': 'sol', 'roles.med.effort': '',
-    'limits.maxRounds': '3', 'limits.maxUsd': '', 'limits.callTimeoutMin': 'x',
-  });
-  assert.deepEqual(t, {
-    title: '제목', repo: '/r', purpose: '목적', check: 'npm test', owned: ['src/**', 'test/**'], nonScope: [],
-    conditions: [{ id: 'C1', text: '하나', verify: 'review' }, { id: 'C2', text: '둘', verify: 'check' }],
-    roles: {
-      impl: { kind: 'claude', model: 'claude-opus-5-5', effort: 'high' },
-      rev1: { kind: 'claude', model: 'claude-opus-5-5' },
-      rev2: { kind: 'codex', model: 'sol' },
-      med: { kind: 'codex', model: 'sol' },
-    },
-    limits: { maxRounds: 3, callTimeoutMin: 'x' },
-  });
-});
-
 test('8: 목록 — 제목·상태 글자·조건 충족 a / n, 반응형 CSS, 모든 표는 가로 스크롤 칸 안', () => {
   const list = R.taskList([V.listItem(ready.st), V.listItem({ ...limit.st, id: 'T-0009' })], 'T-0009');
   assert.match(text(list), /시험 작업 통합 준비됨 · 2회차 T-0001 · 조건 충족 4 \/ 4/);
   assert.match(text(list), /한도 도달 · 1회차 T-0009 · 조건 충족 2 \/ 4/);
   assert.match(list, /<a class="on" href="#\/T-0009"/);
-  assert.match(text(R.taskList([])), /작업 없음/);
+  assert.match(text(R.taskList([])), /작업 없음.*lp create/);
   // 저장소별 묶음: 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위, 끝 폴더 이름이 겹치면 상위 폴더를 붙인다
   const it = (id, repo, status = 'READY') => ({ ...V.listItem(ready.st), id, repo, status });
-  const g = R.taskList([it('T-0001', '/w/a/app'), it('T-0002', '/w/b/app', 'RUNNING'), it('T-0003', '/w/a/app', 'BLOCKED'), it('T-0004', '/w/lib')], 'T-0001', new Set(['/w/a/app', '/w/lib']));
+  const g = R.taskList([it('T-0001', '/w/a/app'), it('T-0002', '/w/b/app', 'RUNNING'), it('T-0003', '/w/a/app', 'BLOCKED'), it('T-0004', '/w/lib')], 'T-0001');
   const order = [...g.matchAll(/data-ws="([^"]+)"|href="#\/(T-\d+)"/g)].map((m) => m[1] || m[2]);
   assert.deepEqual(order, ['/w/lib', 'T-0004', '/w/a/app', 'T-0003', 'T-0001', '/w/b/app', 'T-0002']);
-  assert.match(text(g), /a\/app 작업 2 막힘 1 가져오기 대기 1/);
-  assert.match(text(g), /b\/app 작업 1 진행 1/);
-  assert.match(g, /<details class="ws" data-ws="\/w\/a\/app" open>/, '고른 작업이 든 묶음은 접어 둬도 펼침');
-  assert.match(g, /<details class="ws" data-ws="\/w\/lib"><summary title="\/w\/lib">/, '접은 묶음, 제목에 경로');
-  assert.match(g, /<details class="ws" data-ws="\/w\/b\/app" open>/, '기본은 펼침');
+  const heads = [...g.matchAll(/<div class="wn" data-ws="([^"]+)" title="([^"]+)">([^<]*)<\/div>/g)].map((m) => m.slice(1));
+  assert.deepEqual(heads, [['/w/lib', '/w/lib', 'lib'], ['/w/a/app', '/w/a/app', 'a/app'], ['/w/b/app', '/w/b/app', 'b/app']], '제목은 이름만, 호버에 경로');
+  assert.doesNotMatch(g, /<details/, '늘 펼쳐 있다');
   assert.equal(V.listItem(ready.st).repo, ready.st.task.repo);
   const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8');
   assert.match(css, /@media \(max-width: ?1000px\)/);
@@ -268,5 +236,6 @@ test('8: 목록 — 제목·상태 글자·조건 충족 a / n, 반응형 CSS, �
   assert.match(page, /<div class="scroll"><div class="ct">/);
   const html = fs.readFileSync(path.join(UI, 'index.html'), 'utf8');
   assert.match(html, /<meta name="viewport"/);
+  assert.doesNotMatch(html, /새 작업/);
   assert.doesNotMatch(html, /https?:\/\//);
 });

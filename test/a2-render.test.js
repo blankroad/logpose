@@ -82,7 +82,7 @@ test('3·5: 메인에 기본으로 보이는 것 — 직전 회차 열·조건 �
   assert.ok(page.includes(`<div class="full">${R.esc(f.text)}</div>`));
 });
 
-test('3: 완료 조건 — 조건마다 한 줄(호버 원문), 펼치면 조건 원문과 brief 타임라인·diff', () => {
+test('3: 완료 조건 — 조건마다 한 줄(호버 원문), 펼치면 조건 원문과 brief 타임라인·연결 파일', () => {
   const html = R.conditionTable(live);
   const rows = html.split('<details class="cond"').slice(1);
   assert.equal(rows.length, 4);
@@ -91,12 +91,12 @@ test('3: 완료 조건 — 조건마다 한 줄(호버 원문), 펼치면 조건
   const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8');
   assert.match(css, /\.row \.title\s*\{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/, '한 줄로 자름');
   // 펼친 줄: 과정은 요약 불릿, 원문은 각 불릿의 펼치기
-  const o = R.conditionTable(live, { open: new Set(['cond:C3']), diffs: { 'src/auth/lockout.js': '@@ -0,0 +1 @@\n+x\n' } });
+  const o = R.conditionTable(live, { open: new Set(['cond:C3']) });
   const v = visible(o);
   assert.match(v, /1회차 · 호출 #\d 검증1: 미충족 — 풀린 뒤에도 이전 실패 횟수를 이어서 센다/);
   assert.doesNotMatch(v, /곧바로 다시 잠긴다/);
   assert.match(o, /<summary title="검증1: 미충족 — src\/auth\/lockout\.js:12 [^"]*곧바로 다시 잠긴다\.">/);
-  assert.match(o, /<span class="add">\+x<\/span>/);
+  assert.match(v, /src\/auth\/lockout\.js/);
   // 과정의 불릿마다 다른 키 (열림 유지)
   const keys = [...o.matchAll(/data-key="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(keys).size, keys.length);

@@ -7,11 +7,11 @@ import path from 'node:path';
 import { createTunnel, reconnectDelay, sshCommand } from '../desktop/tunnel.js';
 import { probe } from '../src/probe.js';
 import { startServer } from '../src/server.js';
-import { appEnv, freePort, MAIN, readJson, start } from './app-helpers.js';
+import { appEnv, asPlatform, freePort, MAIN, readJson, start } from './app-helpers.js';
 import { alive, BIN, waitFor } from './helpers.js';
 
 let seq = 0;
-const host = () => `fake-${process.pid}-${(seq += 1)}`; // 단일 실행 표시가 시험끼리 겹치지 않게
+const host = () => `fake-${process.pid}-${(seq += 1)}`;
 
 async function remoteServer(t, s) {
   const srv = await startServer({ dataDir: path.join(s.dir, 'remote'), port: 0 });
@@ -134,7 +134,25 @@ test('4: ssh 실행 파일 고르기', () => {
   assert.equal(sshCommand({ ...win, exists: () => false }), 'ssh.exe');
 });
 
-test('5·6: --save 뒤에는 인수 없이 같은 원격으로 열고, 같은 대상의 두 번째 실행은 터널을 만들지 않는다', async (t) => {
+test('두 번 켜면 창도 터널도 둘이고, 각자 자기 것만 닫는다', async (t) => {
+  const [a, b] = [appEnv(t), appEnv(t)];
+  const srv = await remoteServer(t, a);
+  const args = ['--remote', host(), '--remote-port', String(srv.port)];
+  const apps = [a, b].map((s) => start(t, MAIN, args, { env: s.env }));
+  const [wa, wb] = await Promise.all([a.opened(), b.opened()]);
+  assert.deepEqual([wa.status, wb.status], [200, 200]);
+  assert.notEqual(wa.url, wb.url);
+  process.kill(wa.pid, 'SIGTERM');
+  assert.equal((await apps[0].done).code, 0);
+  assert.equal(alive(a.sshRuns()[0].pid), false);
+  assert.ok(alive(wb.pid) && alive(b.sshRuns()[0].pid), '다른 앱의 창과 터널은 그대로');
+  assert.equal((await probe(Number(new URL(wb.url).port))).state, 'logpose');
+  process.kill(wb.pid, 'SIGTERM');
+  assert.equal((await apps[1].done).code, 0);
+  assert.equal(alive(b.sshRuns()[0].pid), false);
+});
+
+test('5: --save 뒤에는 인수 없이 같은 원격으로 연다', async (t) => {
   const s = appEnv(t);
   const srv = await remoteServer(t, s);
   const target = host();
@@ -148,13 +166,41 @@ test('5·6: --save 뒤에는 인수 없이 같은 원격으로 열고, 같은 �
   app = start(t, MAIN, [], { env: s.env });
   w = await s.opened();
   assert.equal(w.status, 200);
-  const second = await start(t, MAIN, ['--port', String(await freePort())], { env: s.env }).done;
-  assert.equal(second.code, 0, second.err);
-  assert.match(second.out, /이미 실행 중/);
-  await waitFor(() => s.window()?.focus === 1);
-  assert.equal(s.sshRuns().length, 2, '실행마다 ssh 하나, 두 번째 실행은 없음');
+  assert.equal(s.sshRuns().at(-1).args.at(-1), target);
   process.kill(w.pid, 'SIGTERM');
   assert.equal((await app.done).code, 0);
+});
+
+test('4: ssh 실패 대화 상자가 열린 동안 다시 켜면 새 터널과 창으로 시작한다 (Windows 대역)', async (t) => {
+  const s = appEnv(t);
+  const srv = await remoteServer(t, s);
+  // 대화 상자 대역: PATH 앞의 powershell.exe가 시험이 풀어 줄 때까지 끝나지 않는다
+  const bins = path.join(s.dir, 'dialogs');
+  const shown = path.join(s.dir, 'dialog.txt');
+  const release = path.join(s.dir, 'release');
+  fs.mkdirSync(bins);
+  fs.writeFileSync(path.join(bins, 'powershell.exe'), `#!/bin/sh\necho "$LOGPOSE_DIALOG_TEXT" > "${shown}"\nwhile [ ! -e "${release}" ] && [ -d "${s.dir}" ]; do sleep 0.05; done\n`, { mode: 0o755 });
+  t.after(() => fs.writeFileSync(release, ''));
+  const env = { ...s.env, PATH: `${bins}:${process.env.PATH}` };
+  delete env.LOGPOSE_DESKTOP_DIALOG;
+  const [flag, preload] = asPlatform('win32');
+  const run = () => start(t, flag, [preload, MAIN, '--remote', 'fake-retry', '--remote-port', String(srv.port)], { env });
+
+  fs.writeFileSync(s.env.FAKE_SSH_FAIL, 'Permission denied (publickey).\n');
+  const first = run();
+  await waitFor(() => fs.existsSync(shown) && /Permission denied/.test(fs.readFileSync(shown, 'utf8')));
+  fs.rmSync(s.env.FAKE_SSH_FAIL);
+  const second = run();
+  const w = await Promise.race([s.opened(), second.done]);
+  assert.equal(w.status, 200, JSON.stringify(w));
+  assert.equal(s.sshRuns().length, 2);
+  assert.equal(first.proc.exitCode, null, '첫 앱의 대화 상자는 아직 열려 있다');
+  process.kill(w.pid, 'SIGTERM');
+  assert.equal((await second.done).code, 0);
+  fs.writeFileSync(release, '');
+  const r = await first.done;
+  assert.equal(r.code, 1);
+  assert.match(r.err, /Permission denied/);
 });
 
 test('4: logpose가 아닌 응답은 준비로 보지 않는다', async (t) => {

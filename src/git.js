@@ -61,44 +61,13 @@ function withIndexCopy(root, fn) {
  */
 export function snapshot(root, { exclude = [] } = {}) {
   return withIndexCopy(root, (env) => {
-    clearAssumeUnchanged(root, env);
+    // 임시 index에서만 assume-unchanged 표시(소문자 태그)를 지운다: add -A가 그 파일의 실제 작업 트리 내용을 보게
+    const assumed = git(root, ['ls-files', '-v', '-z'], { env }).stdout.split('\0').filter((l) => /^[a-z] /.test(l));
+    if (assumed.length) git(root, ['update-index', '--no-assume-unchanged', '-z', '--stdin'], { env, input: assumed.map((l) => `${l.slice(2)}\0`).join('') });
     git(root, ['add', '-A', '--', '.', ...exclude.map((p) => `:(exclude,literal)${p}`)], { env });
     return git(root, ['write-tree'], { env }).stdout.trim();
   });
 }
-
-const zsplit = (s) => String(s).split('\0').filter(Boolean);
-const zinput = (paths) => `${paths.join('\0')}\0`;
-
-/** 임시 index에서 assume-unchanged 표시를 지운다: add -A가 그 파일의 실제 작업 트리 내용을 보게 (저장소 index의 표시는 그대로) */
-function clearAssumeUnchanged(root, env) {
-  const paths = zsplit(git(root, ['ls-files', '-v', '-z'], { env }).stdout)
-    .filter((l) => /^[a-z] /.test(l)) // 소문자 태그 = assume-unchanged
-    .map((l) => l.slice(2));
-  if (paths.length) git(root, ['update-index', '--no-assume-unchanged', '-z', '--stdin'], { env, input: zinput(paths) });
-}
-
-/**
- * 지금 index 내용: { tree, unmerged }. 충돌(단계 1~3) 항목은 unmerged [[경로, "모드 sha 단계 …"], …](경로순)로 따로 두고,
- * 나머지(단계 0)로 tree를 만든다. 경로를 객체 키로 쓰지 않는다(__proto__ 같은 이름이 사라지지 않게).
- */
-export function indexInfo(root) {
-  return withIndexCopy(root, (env) => {
-    const m = new Map();
-    for (const line of zsplit(git(root, ['ls-files', '-u', '-z'], { env }).stdout)) {
-      const tab = line.indexOf('\t');
-      const p = line.slice(tab + 1);
-      m.set(p, m.has(p) ? `${m.get(p)} ${line.slice(0, tab)}` : line.slice(0, tab));
-    }
-    const unmerged = [...m.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    if (unmerged.length) git(root, ['update-index', '--force-remove', '-z', '--stdin'], { env, input: zinput(unmerged.map((e) => e[0])) });
-    const r = git(root, ['write-tree'], { env, allowFail: true });
-    return { tree: r.status === 0 ? r.stdout.trim() : null, unmerged };
-  });
-}
-
-/** 지문의 충돌 항목 → Map(경로 → 내용). 배열 형식, 없으면 빈 Map */
-const unmergedMap = (u) => new Map(Array.isArray(u) ? u : []);
 
 /** 두 tree 사이에 바뀐 파일: [{ status, path }] */
 export function changes(root, a, b) {
@@ -127,59 +96,26 @@ export function treeOf(root, commit) {
   return git(root, ['rev-parse', `${commit}^{tree}`]).stdout.trim();
 }
 
-/** 사용자 index의 서명 (index 파일을 다시 쓰지 않는 읽기 전용 명령) */
-export function indexSig(root) {
-  const out = git(root, ['ls-files', '-s', '-z'], { env: { GIT_OPTIONAL_LOCKS: '0' } }).stdout;
-  return crypto.createHash('sha256').update(out).digest('hex');
-}
-
-/** 원본 지문: HEAD·브랜치·index 서명·index tree(충돌 항목 제외)·충돌 항목·작업 트리 tree */
+/** 원본 지문: HEAD·브랜치·index 항목의 해시·작업 트리 tree */
 export function state(root, { exclude = [] } = {}) {
-  const ix = indexInfo(root);
-  return { head: head(root), branch: branch(root), index: indexSig(root), indexTree: ix.tree, indexUnmerged: ix.unmerged, tree: snapshot(root, { exclude }) };
+  const index = git(root, ['ls-files', '-s', '-z'], { env: { GIT_OPTIONAL_LOCKS: '0' } }).stdout;
+  return { head: head(root), branch: branch(root), index: crypto.createHash('sha256').update(index).digest('hex'), tree: snapshot(root, { exclude }) };
 }
 
-/**
- * 지문 차이 → { reasons: [문장], files } (같으면 reasons 빈 배열).
- * files: 작업 트리 변경은 'M path', index 변경은 'M path (index)'(충돌 항목이 바뀐 경로는 'U path (index)'), HEAD 변경은 'M path (HEAD)'.
- */
+/** 지문 차이 → [문장] (같으면 빈 배열). 작업 트리가 바뀌었으면 바뀐 파일도 적는다 */
 export function stateDiff(root, a, b) {
-  const reasons = [];
-  const files = [];
-  const short = (s) => (s ? s.slice(0, 10) : '없음');
-  const list = (x, y) => {
-    if (!x || !y || x === y) return [];
-    try {
-      return changes(root, x, y);
-    } catch {
-      return [];
-    }
-  };
-  const fmt = (cs, tag) => cs.map((c) => `${c.status} ${c.path}${tag}`);
-  const say = (what, fs) => reasons.push(`${what}${fs.length ? `: ${fs.slice(0, 20).join(', ')}` : ''}`);
-  if (a.head !== b.head) {
-    const fs = fmt(list(a.head, b.head), ' (HEAD)');
-    files.push(...fs);
-    say(`HEAD가 바뀜 (${short(a.head)} → ${short(b.head)})`, fs);
-  }
-  if (a.branch !== b.branch) reasons.push(`브랜치가 바뀜 (${a.branch || '분리된 HEAD'} → ${b.branch || '분리된 HEAD'})`);
-  if (a.index !== b.index) {
-    const ua = unmergedMap(a.indexUnmerged);
-    const ub = unmergedMap(b.indexUnmerged);
-    const conflicted = [...new Set([...ua.keys(), ...ub.keys()])].filter((p) => ua.get(p) !== ub.get(p));
-    const fs = [
-      ...fmt(list(a.indexTree, b.indexTree).filter((c) => !conflicted.includes(c.path)), ' (index)'),
-      ...conflicted.map((p) => `U ${p} (index)`),
-    ].sort((x, y) => x.slice(2).localeCompare(y.slice(2)));
-    files.push(...fs);
-    say('index가 바뀜', fs);
-  }
+  const out = [];
+  if (a.head !== b.head) out.push(`HEAD가 바뀜 (${a.head?.slice(0, 10) ?? '없음'} → ${b.head?.slice(0, 10) ?? '없음'})`);
+  if (a.branch !== b.branch) out.push(`브랜치가 바뀜 (${a.branch || '분리된 HEAD'} → ${b.branch || '분리된 HEAD'})`);
+  if (a.index !== b.index) out.push('index가 바뀜');
   if (a.tree !== b.tree) {
-    const fs = fmt(list(a.tree, b.tree), '');
-    files.push(...fs);
-    say('작업 트리가 바뀜', fs);
+    let files = '';
+    try {
+      files = `: ${changes(root, a.tree, b.tree).slice(0, 20).map((c) => `${c.status} ${c.path}`).join(', ')}`;
+    } catch {} // 시작 tree 객체가 원본에서 정리됐으면 파일 목록 없이
+    out.push(`작업 트리가 바뀜${files}`);
   }
-  return { reasons, files };
+  return out;
 }
 
 export function commonDir(root) {

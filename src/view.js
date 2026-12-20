@@ -106,8 +106,12 @@ function actionsFor(status) {
   }
 }
 
+/** 예전에 저장된 작업의 없어진 막힘 사유(origin)는 라벨·사유 없이 막힌 단계만 남긴다 (저장 상태는 그대로) */
+const withoutOldBlock = (st) => (st.blocked?.code === 'origin' ? { ...st, blocked: { round: st.blocked.round, role: st.blocked.role } } : st);
+
 /** 목록 한 줄 */
-export function listItem(st, now = Date.now()) {
+export function listItem(saved, now = Date.now()) {
+  const st = withoutOldBlock(saved);
   const o = D.overview(st);
   const c = counts(st);
   return {
@@ -116,7 +120,7 @@ export function listItem(st, now = Date.now()) {
     repo: st.task.repo,
     status: st.status,
     statusText: statusText(st),
-    blocked: st.blocked ? { label: st.blocked.label, reason: st.blocked.reason } : null,
+    blocked: st.blocked?.label ? { label: st.blocked.label, reason: st.blocked.reason } : null,
     round: o.round,
     maxRounds: st.task.limits.maxRounds,
     met: c.met,
@@ -436,7 +440,6 @@ function callRow(st, c) {
     usd: c.usd,
     sessionId: c.sessionId,
     error: c.error,
-    originChanged: c.originChanged ?? null,
     brief: callBrief(c),
   };
 }
@@ -474,7 +477,8 @@ export function roundRows(st) {
 }
 
 /** 상세: 목록 한 줄 + 작업 파일·호출·조건·지적·회차·남은 것·지금 남은 것·변경 파일 */
-export function taskDetail(st, { changes = null, now = Date.now() } = {}) {
+export function taskDetail(saved, { changes = null, now = Date.now() } = {}) {
+  const st = withoutOldBlock(saved);
   const fc = fileConditions(st);
   const files = (changes?.files || []).map((f) => ({ ...f, conditions: [...(fc.get(f.path) || [])].sort() }));
   const left = D.remaining(st);
@@ -493,6 +497,6 @@ export function taskDetail(st, { changes = null, now = Date.now() } = {}) {
     rounds: roundRows(st),
     remaining: { ...left, toReady: { ...left.toReady, openFixes: left.toReady.openFixes.map(withSay) }, outside: left.outside.map(withSay) },
     headline: headline(st),
-    changes: { files, add: changes?.add ?? 0, del: changes?.del ?? 0, tree: changes?.tree ?? null },
+    changes: { files, add: changes?.add ?? 0, del: changes?.del ?? 0 },
   };
 }

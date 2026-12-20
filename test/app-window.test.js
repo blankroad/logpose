@@ -6,7 +6,6 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { confirmPreload } from '../desktop/confirm.js';
 import { showError, wantsDialog } from '../desktop/dialog.js';
-import { mergePath, parseMarkedPath } from '../desktop/login-path.js';
 import { appOrigin, externalOpenCommand, navigationDecision } from '../desktop/policy.js';
 import { createWithRetry, webviewDataDir } from '../desktop/webview2.js';
 import { tmpdir } from './helpers.js';
@@ -81,31 +80,27 @@ test('2: confirm 대역 — 확인을 누르면 같은 버튼을 다시 눌러 �
   assert.equal(ran, 2);
 });
 
-test('4: 시작 오류 — 터미널이 없을 때만 대화 상자, LOGPOSE_DESKTOP_DIALOG=0이면 표준 오류만', async () => {
+test('4: 시작 오류 — Windows에서 터미널이 없을 때만 대화 상자, LOGPOSE_DESKTOP_DIALOG=0이면 표준 오류만', async () => {
   const tty = { isTTY: true };
   const no = {};
   assert.equal(wantsDialog({}, [no, no, no]), true);
   assert.equal(wantsDialog({}, [no, tty, no]), false);
   assert.equal(wantsDialog({ LOGPOSE_DESKTOP_DIALOG: '0' }, [no, no, no]), false);
-  // 대역 osascript·zenity로 실제 호출 인수 확인: 문장은 스크립트가 아니라 인수로 간다
+  // 대역 powershell.exe로 실제 호출 확인: 문장은 스크립트가 아니라 환경 변수로 간다
   const dir = tmpdir();
   const log = path.join(dir, 'log');
-  for (const n of ['osascript', 'zenity']) fs.writeFileSync(path.join(dir, n), `#!/bin/sh\nprintf '%s\\n' "${n}" "$@" >> "${log}"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'powershell.exe'), `#!/bin/sh\nprintf '%s\\n' "args:$*" "text:$LOGPOSE_DIALOG_TEXT" >> "${log}"\n`, { mode: 0o755 });
+  const message = '메시지 "따옴표" $X';
   const said = [];
-  for (const platform of ['darwin', 'linux']) {
-    await showError('메시지 "따옴표" $X', { env: { PATH: dir }, platform, streams: [no, no, no], write: (s) => said.push(s) });
-  }
-  const text = fs.readFileSync(log, 'utf8');
-  assert.match(text, /osascript/);
-  assert.match(text, /zenity/);
-  assert.equal(text.split('메시지 "따옴표" $X').length, 3);
-  assert.equal(said.length, 2);
-});
-
-test('3: 로그인 셸 PATH 읽기 — 표시 사이만, 앞에 두고 중복 제거', () => {
-  assert.equal(parseMarkedPath('motd\n__LOGPOSE_PATH_BEGIN__/a:/b__LOGPOSE_PATH_END__\nbye'), '/a:/b');
-  assert.equal(parseMarkedPath('nothing'), null);
-  assert.equal(mergePath('/a:/b', '/b:/c'), '/a:/b:/c');
+  const show = (platform) => showError(message, { env: { PATH: dir }, platform, streams: [no, no, no], write: (s) => said.push(s) });
+  for (const platform of ['darwin', 'linux']) await show(platform);
+  assert.equal(fs.existsSync(log), false, '다른 OS는 표준 오류만');
+  await show('win32');
+  const [args, text] = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.match(args, /MessageBox/);
+  assert.ok(!args.includes('메시지'), args);
+  assert.equal(text, `text:${message}`);
+  assert.deepEqual(said, Array(3).fill(`logpose: ${message}\n`));
 });
 
 test('2: WebView2 — 자기 데이터 폴더로 몇 번 다시 시도, 마지막은 임시 폴더. 다른 OS는 한 번', async () => {

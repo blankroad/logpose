@@ -59,7 +59,6 @@ export function createTask(raw, { dataDir, cwd } = {}) {
 
 export const BLOCK_LABELS = {
   format: '형식 오류',
-  origin: '원본 변경 감지',
   budget: '비용 한도',
   timeout: '시간 초과',
   restart: '재시작으로 끊김',
@@ -78,26 +77,6 @@ class Stop extends Error {
   }
 }
 const blockErr = (code, reason, extra = {}) => new Stop('BLOCKED', { code, label: BLOCK_LABELS[code], reason, ...extra });
-
-/** 숫자의 가장 짧은 십진 표기(String) 그대로의 값 → { n: BigInt, exp }  (값 = n × 10^exp) */
-function decimal(x) {
-  const m = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(x));
-  if (!m) throw new Error(`비용 값이 유한한 숫자가 아님: ${x}`);
-  const frac = m[3] || '';
-  return { n: BigInt(`${m[1]}${m[2]}${frac}`), exp: Number(m[4] || 0) - frac.length };
-}
-
-/**
- * 알려진 비용 합이 한도를 넘는가. 입력의 십진 표기 그대로 정확히 더해 비교한다(부동소수점 덧셈 오차도, 호출별 반올림도 없음).
- * 예: 0.1 + 0.2는 0.3과 같다(넘지 않음), 0.1000001 + 0.2000001은 0.3을 넘는다.
- */
-export function overBudget(usds, max) {
-  const ds = [...usds, max].map(decimal);
-  const exp = Math.min(...ds.map((d) => d.exp));
-  const scaled = ds.map((d) => d.n * 10n ** BigInt(d.exp - exp));
-  const limit = scaled.pop();
-  return scaled.reduce((s, v) => s + v, 0n) > limit;
-}
 
 const WORK = (role) => role === 'impl' || role === 'fix';
 const slot = (role) => (WORK(role) ? 'work' : role);
@@ -225,15 +204,13 @@ class Runner {
     let formatErrors = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       this.checkAbort();
-      const usds = this.st.calls.map((x) => x.usd).filter((u) => typeof u === 'number');
-      if (overBudget(usds, st.task.limits.maxUsd)) {
-        const spent = usds.reduce((s, u) => s + u, 0);
+      const spent = st.calls.reduce((s, x) => s + (x.usd ?? 0), 0);
+      if (spent > st.task.limits.maxUsd) {
         throw blockErr('budget', `알려진 비용 합 $${Number(spent.toFixed(7))}가 한도 $${st.task.limits.maxUsd}를 넘음 (${role} 호출 전)`, { round: round.n, role });
       }
       const prompt = buildPrompt(role, { ...base, attempt, formatErrors });
       const c = this.newCall(round.n, role, cfg.kind, cfg.model, attempt);
       fs.writeFileSync(this.file(c.n, 'prompt.txt'), prompt);
-      const before = this.originState();
       const r = await runAgent({
         kind: cfg.kind,
         role,
@@ -250,17 +227,8 @@ class Runner {
       Object.assign(c, { endedAt: now(), exit: r.exit, tokens: r.tokens, usd: r.usd, sessionId: r.sessionId });
       if (r.timedOut && r.reaped === false) c.error = `프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못함`;
       fs.writeFileSync(this.file(c.n, 'json'), r.output !== undefined ? JSON.stringify(r.output, null, 2) : r.raw);
-      const moved = this.originMoved(before, c, r);
-      const v = r.output === undefined ? { ok: false, errors: [`반환을 JSON으로 해석할 수 없음: ${String(r.raw).slice(0, 300)}`] } : validateResult(role, r.output, vctx);
-      if (moved) {
-        // 원본이 바뀌었다: 반환이 맞으면 채택은 하되(다시 시도 때 이 호출을 되풀이하지 않게) 다음 단계로 가지 않는다.
-        // 진행 불가 반환은 채택하지 않는다(다시 시도 때 같은 역할을 다시 부름)
-        if (v.ok && !r.timedOut && !r.failed) this.settle(round, role, c, v.value);
-        else Object.assign(c, { status: r.timedOut ? 'timeout' : r.failed ? 'failed' : 'invalid', error: r.failed || v.errors?.join('; ') || null });
-        this.save();
-        throw this.originErr(moved, round, role);
-      }
       this.afterProcess(c, r, round, role);
+      const v = r.output === undefined ? { ok: false, errors: [`반환을 JSON으로 해석할 수 없음: ${String(r.raw).slice(0, 300)}`] } : validateResult(role, r.output, vctx);
       if (!v.ok) {
         c.status = 'invalid';
         c.error = v.errors.join('; ');
@@ -269,23 +237,16 @@ class Runner {
         if (attempt === 2) throw blockErr('format', `형식 오류 2회 연속 (${role}): ${c.error}`, { round: round.n, role });
         continue;
       }
-      const adopted = this.settle(round, role, c, v.value);
+      // 구현·수정의 진행 불가(blocked)는 기록만 하고 채택하지 않는다(다시 시도 때 같은 역할을 다시 부름)
+      if (WORK(role) && v.value.blocked) {
+        Object.assign(c, { status: 'blocked', result: v.value, error: v.value.blockedReason });
+        this.save();
+        throw blockErr('agent', `에이전트가 진행할 수 없다고 반환: ${v.value.blockedReason}`, { round: round.n, role });
+      }
+      this.accept(round, role, c, v.value);
       this.save();
-      if (!adopted) throw blockErr('agent', `에이전트가 진행할 수 없다고 반환: ${v.value.blockedReason}`, { round: round.n, role });
       return;
     }
-  }
-
-  /** 맞는 반환을 정리한다: 구현·수정의 진행 불가(blocked)는 기록만(status 'blocked') 하고 채택하지 않는다. 채택했으면 true */
-  settle(round, role, c, value) {
-    if (WORK(role) && value.blocked) {
-      c.status = 'blocked';
-      c.result = value;
-      c.error = value.blockedReason;
-      return false;
-    }
-    this.accept(round, role, c, value);
-    return true;
   }
 
   accept(round, role, c, value) {
@@ -294,22 +255,6 @@ class Runner {
     round[slot(role)] = c.n;
     if (WORK(role)) round.tree = G.snapshot(this.st.workspace);
     if (role === 'med') this.endRound(round);
-  }
-
-  originState() {
-    return G.state(this.st.origin, { exclude: this.st.exclude });
-  }
-
-  /** 호출 뒤 원본 지문 비교. 중단이면 중단을 먼저 처리한다. 바뀌었으면 { reasons, files } */
-  originMoved(before, c, r) {
-    const d = G.stateDiff(this.st.origin, before, this.originState());
-    if (d.reasons.length) c.originChanged = d;
-    if (r.aborted) this.afterProcess(c, { aborted: true, reaped: r.reaped });
-    return d.reasons.length ? d : null;
-  }
-
-  originErr(d, round, role) {
-    return blockErr('origin', `원본 저장소가 바뀜 (${role}): ${d.reasons.join('; ')}`, { round: round.n, role, files: d.files });
   }
 
   spawned(c, pgid) {
@@ -349,7 +294,6 @@ class Runner {
     const c = this.newCall(round.n, 'check', 'shell', null, 1);
     c.usd = 0;
     fs.writeFileSync(this.file(c.n, 'prompt.txt'), st.task.check);
-    const before = this.originState();
     const p = await runProcess({
       bin: '/bin/sh',
       args: ['-c', st.task.check],
@@ -360,12 +304,6 @@ class Runner {
       onSpawn: (pgid) => this.spawned(c, pgid),
     });
     Object.assign(c, { endedAt: now(), exit: p.code });
-    const moved = this.originMoved(before, c, p);
-    if (moved) {
-      c.status = 'failed';
-      this.save();
-      throw this.originErr(moved, round, 'check');
-    }
     const cant = p.spawnError ? `검사 명령을 띄울 수 없음: ${p.spawnError}` : p.code === 126 || p.code === 127 ? `검사 명령을 실행할 수 없음 (exit ${p.code}): ${p.tail.slice(-500)}` : null;
     this.afterProcess(c, { aborted: p.aborted, reaped: p.reaped, timedOut: p.timedOut, failed: cant }, round, 'check');
     c.status = 'ok';
@@ -422,7 +360,7 @@ export class ImportError extends Error {}
 /**
  * READY·LIMIT 작업의 변경을 원본에 가져온다. → 상태(DONE)
  * patch: 원본 지문이 시작 때와 같을 때만, 시작 트리 → 마지막 회차 트리의 패치를 원본 작업 트리에 적용 (index·HEAD 불변).
- * branch: 기준 커밋 ← (시작 상태 커밋) ← 회차별 커밋을 원본의 logpose/<id> 브랜치로 (원본 작업 트리·HEAD·index 불변).
+ * branch: 기준 커밋 ← (시작 상태 커밋) ← 최종 결과 커밋을 원본의 logpose/<id> 브랜치로 (원본 작업 트리·HEAD·index 불변).
  */
 export async function importTask(id, mode, { dataDir } = {}) {
   const dir = S.dataDir(dataDir);
@@ -431,11 +369,10 @@ export async function importTask(id, mode, { dataDir } = {}) {
   if (mode !== 'patch' && mode !== 'branch') throw new UserError(`가져오기 방식은 patch | branch (${mode})`);
   if (st.status !== 'READY' && st.status !== 'LIMIT') throw new UserError(`${id}는 ${st.status} 상태라 가져올 수 없음 (READY·LIMIT만)`);
   const { origin, workspace: ws, base } = st;
-  const rounds = st.rounds.filter((r) => r.tree);
-  const final = rounds.at(-1)?.tree || base.startTree;
+  const final = st.rounds.filter((r) => r.tree).at(-1)?.tree || base.startTree;
   if (mode === 'patch') {
-    const d = G.stateDiff(origin, base.origin, G.state(origin, { exclude: st.exclude }));
-    if (d.reasons.length) throw new ImportError(`원본이 작업 시작 때와 달라 patch를 적용하지 않음 (원본은 그대로): ${d.reasons.join('; ')}`);
+    const diff = G.stateDiff(origin, base.origin, G.state(origin, { exclude: st.exclude }));
+    if (diff.length) throw new ImportError(`원본이 작업 시작 때와 달라 patch를 적용하지 않음 (원본은 그대로): ${diff.join('; ')}`);
     const patch = G.diffPatch(ws, base.startTree, final);
     const chk = G.applyPatch(origin, patch, { check: true });
     if (!chk.ok) throw new ImportError(`패치가 원본에 맞지 않음 (원본은 그대로): ${chk.error}`);
@@ -446,14 +383,8 @@ export async function importTask(id, mode, { dataDir } = {}) {
     const name = `logpose/${id}`;
     if (G.refSha(origin, `refs/heads/${name}`)) throw new ImportError(`원본에 ${name} 브랜치가 이미 있음`);
     let parent = base.commit;
-    let prev = base.startTree;
     if (base.startTree !== base.baseTree) parent = G.commitTree(ws, base.startTree, [parent], `logpose ${id} 시작 상태`);
-    for (const r of rounds) {
-      if (r.tree === prev) continue;
-      const summary = String(st.calls.find((c) => c.n === r.work)?.result?.summary || '').split('\n')[0].slice(0, 72);
-      parent = G.commitTree(ws, r.tree, [parent], `logpose ${id} ${r.n}회차: ${summary}`);
-      prev = r.tree;
-    }
+    if (final !== base.startTree) parent = G.commitTree(ws, final, [parent], `logpose ${id}: ${st.title}`);
     G.updateRef(ws, 'refs/logpose/import', parent);
     G.fetchBranch(origin, ws, 'refs/logpose/import', `refs/heads/${name}`);
     st.imported = { mode, at: now(), branch: name, commit: parent };

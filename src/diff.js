@@ -1,6 +1,5 @@
-// 현황판용 diff: 격리 사본에서 시작 tree 대 비교 tree(진행 중이면 지금 스냅숏, 아니면 마지막 회차 tree). 원본은 건드리지 않는다.
+// 현황판용 diff: 격리 사본에서 시작 tree 대 마지막 회차 tree. 원본은 건드리지 않는다.
 import { spawnSync } from 'node:child_process';
-import * as G from './git.js';
 
 export const PATCH_MAX = 400 * 1024;
 
@@ -11,13 +10,8 @@ function git(cwd, args) {
   return r.stdout;
 }
 
-/** 비교할 tree: RUNNING이면 지금 격리 사본 스냅숏(실패하면 아래로), 아니면 마지막 회차 tree, 없으면 시작 tree */
+/** 비교할 tree: 마지막으로 저장된 회차 tree, 없으면 시작 tree(변경 없음) */
 export function targetTree(st) {
-  if (st.status === 'RUNNING') {
-    try {
-      return G.snapshot(st.workspace);
-    } catch {}
-  }
   return st.rounds.filter((r) => r.tree).at(-1)?.tree || st.base.startTree;
 }
 

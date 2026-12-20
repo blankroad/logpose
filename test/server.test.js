@@ -1,15 +1,15 @@
-// V2 완료 조건 1·2·9: API 모양(404·403·400 포함), 백그라운드 실행, abort·retry·import, 로그 이어 받기, diff, serve 명령과 재시작 처리.
+// V2 완료 조건 1·2·9: API 모양(404·403·400 포함), 백그라운드 실행, abort·retry·import, 진행 중 출력, diff, serve 명령과 재시작 처리.
 // 서버는 127.0.0.1의 빈 포트(0). 에이전트는 가짜(test/fake-agent.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import * as E from '../src/engine.js';
 import { load } from '../src/store.js';
 import { startServer } from '../src/server.js';
 import { alive, allMet, BIN, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir, waitFor } from './helpers.js';
 import { twoRounds } from './v2-fixture.js';
-import * as R from '../ui/render.js';
 
 const H = { 'x-todo-client': '1', 'content-type': 'application/json' };
 
@@ -79,27 +79,11 @@ test('1: POST /api/tasks → 201 id, 백그라운드 실행 → READY. 목록·�
   assert.ok(r.json.call.tokens.output > 0);
   assert.equal(typeof r.json.call.usd, 'number');
   assert.ok(r.json.call.ms >= 0);
-  assert.ok(r.json.lines.some((l) => l.kind === 'end'), '출력 끝에 result 이벤트 줄');
-  assert.ok(r.json.logSize > 0);
+  assert.deepEqual(r.json.lines.map((l) => l.kind), ['start', 'message', 'end']);
   // 검사 호출의 출력(원문 줄)도 읽는다
   r = await api(s.base, `/api/tasks/${id}/calls/2`);
   assert.equal(r.json.call.role, 'check');
   assert.deepEqual(r.json.result, { exit: 0, pass: true, tail: '' });
-
-  // 로그 이어 받기
-  r = await api(s.base, `/api/tasks/${id}/calls/1/log?from=0`);
-  assert.equal(r.status, 200);
-  assert.equal(r.json.from, 0);
-  assert.equal(r.json.running, false);
-  assert.deepEqual(r.json.lines.map((l) => l.kind), ['start', 'message', 'end']);
-  assert.equal(r.json.next, r.json.size);
-  const half = (await api(s.base, `/api/tasks/${id}/calls/1/log`)).json; // from 생략 = 0
-  assert.equal(half.from, 0);
-  const firstLen = Buffer.byteLength(fs.readFileSync(path.join(s.data, 'tasks', id, 'calls', '1.log'), 'utf8').split('\n')[0]) + 1;
-  r = await api(s.base, `/api/tasks/${id}/calls/1/log?from=${firstLen}`);
-  assert.deepEqual(r.json.lines.map((l) => l.kind), ['message', 'end']);
-  assert.equal((await api(s.base, `/api/tasks/${id}/calls/1/log?from=-1`)).status, 400);
-  assert.equal((await api(s.base, `/api/tasks/${id}/calls/1/log?from=abc`)).status, 400);
 
   // diff
   r = await api(s.base, `/api/tasks/${id}/diff`);
@@ -115,7 +99,7 @@ test('1: POST /api/tasks → 201 id, 백그라운드 실행 → READY. 목록·�
   // 404
   assert.equal((await api(s.base, '/api/tasks/T-0099')).status, 404);
   assert.equal((await api(s.base, `/api/tasks/${id}/calls/99`)).status, 404);
-  assert.equal((await api(s.base, `/api/tasks/${id}/calls/99/log?from=0`)).status, 404);
+  assert.equal((await api(s.base, `/api/tasks/${id}/calls/1/log?from=0`)).status, 404, '이어 받기 경로는 없다');
   assert.equal((await api(s.base, '/api/tasks/T-0099/diff')).status, 404);
   assert.equal((await api(s.base, '/api/nothing')).status, 404);
   assert.equal((await api(s.base, '/api/tasks/T-0099/abort', { method: 'POST', body: {} })).status, 404);
@@ -211,73 +195,35 @@ test('1: abort(실행 중) · retry(BLOCKED → READY) · import(patch·branch, 
   assert.match(r.json.error, /원본/);
 });
 
-test('6: 진행 중 호출의 로그를 from으로 이어 받는다 (running=true, 반쪽 줄은 다음 차례)', async (t) => {
-  const s = await setup({ ...twoRounds(), impl: { result: implOk(), sleepMs: 1500 } });
-  t.after(() => s.srv.close());
-  const { json } = await api(s.base, '/api/tasks', { method: 'POST', body: taskFile(s.repo) });
-  const log = path.join(s.data, 'tasks', json.id, 'calls', '1.log');
-  await waitFor(() => fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('작업 중'));
-  let r = await api(s.base, `/api/tasks/${json.id}/calls/1/log?from=0`);
-  assert.equal(r.json.running, true);
-  assert.deepEqual(r.json.lines.map((l) => l.text), ['시작 · 세션 fake-impl-1-1', '작업 중']);
-  const next = r.json.next;
-  await until(s.base, json.id, (j) => j.status === 'READY');
-  r = await api(s.base, `/api/tasks/${json.id}/calls/1/log?from=${next}`);
-  assert.equal(r.json.running, false);
-  assert.deepEqual(r.json.lines.map((l) => l.kind), ['end']);
-});
-
-test('수정 1차 #5·#3: 진행 중 호출 상세는 반쪽 줄을 빼고 logNext부터 이어 받으면 한 줄로 / 같은 +/−로 내용이 바뀌면 변경 키가 바뀐다', async (t) => {
+test('6: 진행 중 호출의 출력은 호출 상세를 다시 읽으면 늘어나고, 변경 파일은 회차 tree가 저장되기 전에는 없다', async (t) => {
   const s = await setup({ ...twoRounds(), impl: { result: implOk(), write: { 'c1.txt': '1\n' }, sleepMs: 30000 } });
   t.after(() => s.srv.close());
-  const { json } = await api(s.base, '/api/tasks', { method: 'POST', body: taskFile(s.repo) });
-  const id = json.id;
+  const { id } = (await api(s.base, '/api/tasks', { method: 'POST', body: taskFile(s.repo) })).json;
   const log = path.join(s.data, 'tasks', id, 'calls', '1.log');
   await waitFor(() => fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('작업 중'));
-  // #5: 상세를 처음 열기 전에 반쪽 이벤트가 이미 있다
-  const before = fs.statSync(log).size;
-  const ev = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '반쪽 메시지' }] } });
-  fs.appendFileSync(log, ev.slice(0, 25));
   let r = await api(s.base, `/api/tasks/${id}/calls/1`);
   assert.equal(r.json.call.status, 'running');
   assert.deepEqual(r.json.lines.map((l) => l.text), ['시작 · 세션 fake-impl-1-1', '작업 중']);
-  assert.equal(r.json.logNext, before, '완성된 줄 경계');
-  assert.equal(r.json.logSize, before + 25);
-  fs.appendFileSync(log, `${ev.slice(25)}\n`);
-  r = await api(s.base, `/api/tasks/${id}/calls/1/log?from=${r.json.logNext}`);
-  assert.deepEqual(r.json.lines.map((l) => [l.kind, l.text]), [['message', '반쪽 메시지']]);
+  fs.appendFileSync(log, `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '다음 메시지' }] } })}\n`);
+  r = await api(s.base, `/api/tasks/${id}/calls/1`);
+  assert.deepEqual(r.json.lines.map((l) => l.text), ['시작 · 세션 fake-impl-1-1', '작업 중', '다음 메시지']);
 
-  // #3: 같은 +1 −0이지만 내용이 다르다
-  const d1 = (await api(s.base, `/api/tasks/${id}`)).json;
-  assert.deepEqual(d1.changes.files.map((f) => [f.path, f.add, f.del]), [['c1.txt', 1, 0]]);
-  fs.writeFileSync(path.join(d1.workspace, 'c1.txt'), '9\n');
-  const d2 = (await api(s.base, `/api/tasks/${id}`)).json;
-  assert.deepEqual(d2.changes.files.map((f) => [f.path, f.add, f.del]), [['c1.txt', 1, 0]]);
-  assert.notEqual(R.changesKey(d1.changes), R.changesKey(d2.changes));
-  r = await api(s.base, `/api/tasks/${id}/diff?file=c1.txt`);
-  assert.match(r.json.patch, /^\+9$/m);
+  const d = (await api(s.base, `/api/tasks/${id}`)).json;
+  assert.ok(fs.existsSync(path.join(d.workspace, 'c1.txt')));
+  assert.deepEqual(d.changes.files, []);
+  r = await api(s.base, `/api/tasks/${id}/diff`);
+  assert.deepEqual([r.json.files, r.json.patch], [[], '']);
   assert.equal((await api(s.base, `/api/tasks/${id}/abort`, { method: 'POST', body: {} })).json.status, 'ABORTED');
 });
 
-test('수정 2차 #1: 64KiB보다 긴 미완성 이벤트가 있는 채 진행 중 호출 상세를 열고, 완성 뒤 logNext부터 받으면 그 이벤트가 한 줄로 한 번', async (t) => {
-  const s = await setup({ ...twoRounds(), impl: { result: implOk(), sleepMs: 30000 } });
+test('6: 진행 중 변경 파일과 diff는 마지막으로 저장된 회차 tree 기준 (격리 사본을 다시 스냅숏하지 않음)', async (t) => {
+  const s = await setup({ ...twoRounds(), fix: { result: implOk(), write: { 'c2.txt': '2\n' }, sleepMs: 30000 } });
   t.after(() => s.srv.close());
-  const { json } = await api(s.base, '/api/tasks', { method: 'POST', body: taskFile(s.repo) });
-  const id = json.id;
-  const log = path.join(s.data, 'tasks', id, 'calls', '1.log');
-  await waitFor(() => fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('작업 중'));
-  const before = fs.statSync(log).size;
-  const ev = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `긴 메시지 ${'y'.repeat(70 * 1024)}` }] } });
-  fs.appendFileSync(log, ev.slice(0, ev.length - 10));
-  let r = await api(s.base, `/api/tasks/${id}/calls/1`);
-  assert.equal(r.json.call.status, 'running');
-  assert.equal(r.json.logNext, before, '완성된 줄 경계(창 밖)');
-  assert.ok(!r.json.lines.some((l) => l.text.includes('yyy')), '반쪽 이벤트를 원문 줄로 보이지 않음');
-  fs.appendFileSync(log, `${ev.slice(-10)}\n`);
-  r = await api(s.base, `/api/tasks/${id}/calls/1/log?from=${r.json.logNext}`);
-  assert.equal(r.json.lines.length, 1);
-  assert.equal(r.json.lines[0].kind, 'message');
-  assert.match(r.json.lines[0].text, /^긴 메시지 y+/);
+  const { id } = (await api(s.base, '/api/tasks', { method: 'POST', body: taskFile(s.repo) })).json;
+  const d = await until(s.base, id, (j) => j.running.includes('fix') && fs.existsSync(path.join(j.workspace, 'c2.txt')));
+  assert.deepEqual(d.changes.files.map((f) => f.path), ['c1.txt']);
+  const r = await api(s.base, `/api/tasks/${id}/diff`);
+  assert.deepEqual(r.json.files.map((f) => f.path), ['c1.txt']);
   assert.equal((await api(s.base, `/api/tasks/${id}/abort`, { method: 'POST', body: {} })).json.status, 'ABORTED');
 });
 
@@ -323,7 +269,7 @@ function cli(args, env) {
   });
 }
 
-test('2: serve --port 0 → 주소 한 줄, 서버를 띄운 채 CLI create로 만든 작업도 목록에 보임, 잘못된 포트는 2', async (t) => {
+test('2: serve --port 0 → 주소 한 줄, 같은 데이터 폴더에 다른 프로세스가 만든 작업도 목록에 보임, 잘못된 포트는 2', async (t) => {
   const root = tmpdir();
   const repo = makeRepo(path.join(root, 'repo'));
   const env = setupFake(root, twoRounds());
@@ -335,10 +281,8 @@ test('2: serve --port 0 → 주소 한 줄, 서버를 띄운 채 CLI create로 �
   assert.notEqual(m[2], '0');
   const base = m[1];
   assert.deepEqual((await api(base, '/api/tasks')).json.tasks, []);
-  const file = path.join(root, 'task.json');
-  fs.writeFileSync(file, JSON.stringify(taskFile(repo)));
-  const c = await cli(['create', file], env);
-  assert.equal(c.code, 0, c.out);
+  const { id } = E.createTask(taskFile(repo), { dataDir: env.LOGPOSE_DATA });
+  await E.runTask(id, { dataDir: env.LOGPOSE_DATA });
   const { tasks } = (await api(base, '/api/tasks')).json;
   assert.deepEqual(tasks.map((x) => [x.id, x.status]), [['T-0001', 'READY']]);
   // SIGTERM이면 닫고 0
@@ -356,9 +300,9 @@ test('2: 재시작 처리 — 실행하던 프로세스가 죽은 작업은 serv
   const repo = makeRepo(path.join(root, 'repo'));
   const pidFile = path.join(root, 'p.json');
   const env = setupFake(root, { ...twoRounds(), impl: { result: implOk(), sleepMs: 30000, child: pidFile } });
-  const file = path.join(root, 'task.json');
-  fs.writeFileSync(file, JSON.stringify(taskFile(repo)));
-  const run = spawn(process.execPath, [BIN, 'create', file], { env: { ...process.env, ...env }, stdio: 'ignore' });
+  const { id } = E.createTask(taskFile(repo), { dataDir: env.LOGPOSE_DATA });
+  const engineUrl = new URL('../src/engine.js', import.meta.url).href;
+  const run = spawn(process.execPath, ['--input-type=module', '-e', `const E = await import(${JSON.stringify(engineUrl)}); await E.runTask(${JSON.stringify(id)});`], { env: { ...process.env, ...env }, stdio: 'ignore' });
   await waitFor(() => fs.existsSync(pidFile) && load(env.LOGPOSE_DATA, 'T-0001')?.calls[0]?.leaderStart);
   const pids = JSON.parse(fs.readFileSync(pidFile, 'utf8'));
   await new Promise((resolve) => {

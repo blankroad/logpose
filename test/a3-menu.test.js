@@ -31,19 +31,8 @@ test('상태별 동작 — 목록 한 줄의 actions가 모든 상태에서 head
   assert.deepEqual(ops, { RUNNING: ['abort'], READY: ['import:patch', 'import:branch'], LIMIT: ['import:patch', 'import:branch'], BLOCKED: ['retry', 'abort'], ABORTED: [], DONE: [] });
 });
 
-test('2: 저장소 묶음 — 지금 상태의 반대 하나, 모두 접기·펼치기, 경로 복사, 이 저장소로 새 작업', () => {
-  const ctx = { area: 'ws', repo: '/r/api', open: true, pinned: false };
-  assert.deepEqual(labels(ctx), ['접기', '모두 접기', '모두 펼치기', '-', '저장소 경로 복사', '-', '이 저장소로 새 작업']);
-  assert.deepEqual(pick(ctx, '접기'), { label: '접기', act: 'ws', repo: '/r/api', open: false, disabled: false });
-  assert.deepEqual(labels({ ...ctx, open: false })[0], '펼치기');
-  assert.equal(pick({ ...ctx, open: false }, '펼치기').open, true);
-  assert.deepEqual(pick(ctx, '모두 접기'), { label: '모두 접기', act: 'ws-all', open: false });
-  assert.deepEqual(pick(ctx, '모두 펼치기'), { label: '모두 펼치기', act: 'ws-all', open: true });
-  assert.deepEqual(pick(ctx, '저장소 경로 복사'), { label: '저장소 경로 복사', act: 'copy', text: '/r/api' });
-  assert.deepEqual(pick(ctx, '이 저장소로 새 작업'), { label: '이 저장소로 새 작업', act: 'new', repo: '/r/api' });
-  // 보고 있는 작업이 든 묶음은 늘 펼쳐 둔다: 접기는 누를 수 없다
-  assert.equal(pick({ ...ctx, pinned: true }, '접기').disabled, true);
-  assert.equal(pick({ ...ctx, pinned: true, open: false }, '펼치기').disabled, false);
+test('2: 저장소 묶음 — 경로 복사', () => {
+  assert.deepEqual(menuItems({ area: 'ws', repo: '/r/api' }), [{ label: '저장소 경로 복사', act: 'copy', text: '/r/api' }]);
 });
 
 test('3: 작업 — 열기·ID 복사 뒤에 그 상태의 동작, 되돌리기 어려운 것은 구분선 아래, 그 작업 ID로', () => {
@@ -115,7 +104,7 @@ test('5: 변경 파일과 작업 정보', () => {
   ]);
   assert.deepEqual(menuItems({ area: 'info', label: '검사 명령', value: 'npm test' }), [{ label: '검사 명령 복사', act: 'copy', text: 'npm test' }]);
   // 값이 없으면 빈 곳과 같다
-  assert.deepEqual(labels({ area: 'info', label: '비범위', value: '' }), ['새 작업', '새로고침']);
+  assert.deepEqual(labels({ area: 'info', label: '비범위', value: '' }), ['새로고침']);
 });
 
 test('5: 작업 정보 칸의 줄마다 복사할 값이 실려 있다', () => {
@@ -154,8 +143,8 @@ test('6: 패널에서 복사하는 원문 — 호출 결과와 지적의 내용�
 });
 
 test('7: 빈 곳과 선택한 글자', () => {
-  assert.deepEqual(menuItems({ area: 'blank' }), [{ label: '새 작업', act: 'new' }, { label: '새로고침', act: 'refresh' }]);
-  const areas = [{ area: 'blank' }, { area: 'ws', repo: '/r', open: true }, { area: 'task', id: 'T-1', actions: [] }, { area: 'head', id: 'T-1', actions: [] }, { area: 'item', brief: 'x' }, { area: 'call', n: 1 }, { area: 'file', path: 'a' }, { area: 'info', label: 'a', value: 'b' }, { area: 'panel', kind: 'diff', patch: 'p' }];
+  assert.deepEqual(menuItems({ area: 'blank' }), [{ label: '새로고침', act: 'refresh' }]);
+  const areas = [{ area: 'blank' }, { area: 'ws', repo: '/r' }, { area: 'task', id: 'T-1', actions: [] }, { area: 'head', id: 'T-1', actions: [] }, { area: 'item', brief: 'x' }, { area: 'call', n: 1 }, { area: 'file', path: 'a' }, { area: 'info', label: 'a', value: 'b' }, { area: 'panel', kind: 'diff', patch: 'p' }];
   for (const a of areas) {
     const items = menuItems({ ...a, selection: '고른 글자' });
     assert.deepEqual(items.slice(0, 2), [{ label: '선택한 글자 복사', act: 'copy', text: '고른 글자' }, 'sep'], a.area);
@@ -164,13 +153,12 @@ test('7: 빈 곳과 선택한 글자', () => {
   }
 });
 
-test('8: HTML — role, 구분선, 이스케이프, 누를 수 없는 항목', () => {
-  const html = menuHtml([{ label: '<b>', act: 'x' }, 'sep', { label: '중단', act: 'action', op: 'abort' }, { label: '접기', act: 'ws', disabled: true }]);
-  assert.equal((html.match(/role="menuitem"/g) || []).length, 3);
+test('8: HTML — role, 구분선, 이스케이프', () => {
+  const html = menuHtml([{ label: '<b>', act: 'x' }, 'sep', { label: '중단', act: 'action', op: 'abort' }]);
+  assert.equal((html.match(/role="menuitem"/g) || []).length, 2);
   assert.equal((html.match(/role="separator"/g) || []).length, 1);
   assert.match(html, /data-i="0"[^>]*>&lt;b&gt;</);
   assert.match(html, /class="danger"[^>]*data-i="2"|data-i="2"[^>]*class="danger"/);
-  assert.match(html, /data-i="3"[^>]* disabled>접기/);
   assert.doesNotMatch(html, /data-act=/, '문서의 클릭 처리와 겹치지 않음');
   const page = fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8');
   assert.match(page, /<div id="menu" role="menu"[^>]* hidden><\/div>/);
@@ -186,11 +174,10 @@ test('1: 위치 — 누른 자리, 가장자리에서는 창 안으로', () => {
 });
 
 test('수정 1차 #1: Shift+우클릭은 열린 메뉴 위에서도 브라우저 기본 메뉴, 일반 우클릭은 계속 가로챈다', () => {
-  const on = (x) => M.rightClick({ shift: false, inMenu: false, inField: false, ...x });
+  const on = (x) => M.rightClick({ shift: false, inMenu: false, ...x });
   assert.equal(on({ shift: true, inMenu: true }), 'native', '열린 메뉴 위 Shift');
   assert.equal(on({ inMenu: true }), 'keep', '열린 메뉴 위 일반 우클릭은 메뉴를 그대로 둔다');
   assert.equal(on({ shift: true }), 'native');
-  assert.equal(on({ inField: true }), 'native');
   assert.equal(on({}), 'open');
 });
 
