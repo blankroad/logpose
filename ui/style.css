@@ -59,6 +59,11 @@ header.top .brand img { width: 22px; height: 22px; }
 #list .ws { margin-bottom: 10px; }
 #list .wn { padding: 6px 8px; font-weight: 600; word-break: keep-all; overflow-wrap: break-word; }
 #list .ws > a { margin-left: 10px; }
+/* 정리한 작업: 묶음 맨 아래 한 줄로 접힘 */
+#list details.cleaned { margin-left: 10px; }
+#list details.cleaned > summary { padding: 4px 10px; cursor: pointer; }
+#list details.cleaned > a { opacity: .75; }
+.head .cleaned { margin-top: 4px; overflow-wrap: anywhere; }
 
 /* 맨 위 */
 .now { border: 1px solid var(--line); border-left: 3px solid var(--faint); background: var(--panel); padding: 10px 16px; display: flex; flex-direction: column; gap: 6px; }

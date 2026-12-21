@@ -18,6 +18,27 @@ export function clock(iso) {
   return `${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
 }
 const short = (sha) => (sha ? String(sha).slice(0, 7) : '—');
+/** 바이트 수 → 1.2 GB · 340 MB · 12 KB (모르면 null) */
+export function bytesText(n) {
+  if (n == null || !Number.isFinite(n)) return null;
+  const units = [['GB', 1024 ** 3], ['MB', 1024 ** 2], ['KB', 1024]];
+  for (const [u, v] of units) if (n >= v) return `${(n / v).toFixed(n >= v * 10 ? 0 : 1)} ${u}`;
+  return `${n} B`;
+}
+/** 끝난 작업(DONE·ABORTED) 중 아직 정리하지 않은 것 */
+export const cleanable = (t) => (t.status === 'DONE' || t.status === 'ABORTED') && !t.cleaned;
+/** 정리 확인 창 글: 미리 보기(GET …/cleanup) → 지울 것(경로·크기, 브랜치)·남길 것(이유) */
+export function cleanupAsk(id, pv) {
+  const rm = pv.remove.map((x) => `- ${x.what}${bytesText(x.bytes) ? ` (${bytesText(x.bytes)})` : ''}`);
+  const keep = pv.keep.map((x) => `- ${x.what} — ${x.reason}`);
+  return [`${id}를 정리할까?`, '', '지울 것:', ...(rm.length ? rm : ['- 없음']), ...(keep.length ? ['', '남길 것:', ...keep] : []), '', '작업 기록(상태·호출 로그)은 남는다. 원본의 다른 브랜치·작업 트리는 건드리지 않는다.'].join('\n');
+}
+/** 날짜와 시각: 2026-12-22 14:03 */
+export function stamp(iso) {
+  const t = iso ? new Date(iso) : null;
+  if (!t || Number.isNaN(t.getTime())) return '—';
+  return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())} ${pad(t.getHours())}:${pad(t.getMinutes())}`;
+}
 /** 지금 늘어나는 경과(초 단위, 소수 없이): 42s · 3m05s · 1h02m */
 export function since(ms) {
   if (ms == null || !Number.isFinite(ms)) return '—';
@@ -110,8 +131,9 @@ function repoNames(repos) {
 
 /**
  * 왼쪽 목록: 저장소(작업 파일의 repo)마다 묶음 하나, 그 밑에 작업. 묶음은 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위.
+ * 정리한 작업은 묶음 맨 아래 `정리한 작업 n개` 한 줄로 접힌다.
  */
-export function taskList(list, selected) {
+export function taskList(list, selected, open) {
   const tasks = [...(list || [])].sort((x, y) => (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
   if (!tasks.length) return '<div class="navh small sub">작업</div><div class="small sub empty">작업 없음 — 에이전트가 lp create로 만든다</div>';
   const groups = new Map();
@@ -123,9 +145,18 @@ export function taskList(list, selected) {
   const names = repoNames([...groups.keys()]);
   const item = (o) => {
     const round = o.round ? `${o.round}회차` : '시작 전';
-    return `<a class="${o.id === selected ? 'on' : ''}" href="#/${esc(o.id)}"><span class="tt">${esc(o.title)}</span><span class="small">${tag(`${o.statusText} · ${round}`, STATUS_TONE[o.status] || 'none')}</span><span class="small sub">${esc(o.id)} · 조건 충족 ${o.met} / ${o.total}</span></a>`;
+    return `<a class="${o.id === selected ? 'on' : ''}" href="#/${esc(o.id)}"><span class="tt">${esc(o.title)}</span><span class="small">${tag(`${o.statusText} · ${round}`, STATUS_TONE[o.status] || 'none')}${o.cleaned ? ' <span class="sub">정리함</span>' : ''}</span><span class="small sub">${esc(o.id)} · 조건 충족 ${o.met} / ${o.total}</span></a>`;
   };
-  const html = [...groups].map(([repo, ts]) => `<div class="ws"><div class="wn" data-ws="${esc(repo)}" title="${esc(repo)}">${esc(names.get(repo))}</div>${ts.map(item).join('')}</div>`);
+  // 정리한 작업은 묶음 맨 아래 한 줄로 접는다. 사용자가 요약을 눌러 펼친 것(open: 펼친 칸 키)만 펼친 채 — 고른 작업이 그 안에 있어도 접는다
+  const folded = (repo, ts) => {
+    if (!ts.length) return '';
+    const key = `cleaned:${repo}`;
+    const on = !!open?.has(key);
+    return `<details class="cleaned" data-key="${esc(key)}"${on ? ' open' : ''}><summary class="small sub">정리한 작업 ${ts.length}개</summary>${ts.map(item).join('')}</details>`;
+  };
+  const html = [...groups].map(
+    ([repo, ts]) => `<div class="ws"><div class="wn" data-ws="${esc(repo)}" title="${esc(repo)}">${esc(names.get(repo))}</div>${ts.filter((o) => !o.cleaned).map(item).join('')}${folded(repo, ts.filter((o) => o.cleaned))}</div>`,
+  );
   return `<div class="navh small sub">저장소 · 작업</div>${html.join('')}`;
 }
 
@@ -134,7 +165,18 @@ export function header(d) {
   // 진행 중에는 상태·회차를 단계 띠가 보인다
   const where = d.status === 'RUNNING' ? [] : [tag(d.statusText, STATUS_TONE[d.status] || 'none'), `${d.round}/${d.maxRounds}회차`];
   const meta = [esc(d.id), ...where, `경과 ${esc(dur(d.elapsedMs))}`, esc(money(d.usd, d.usdUnknown))].join(' · ');
-  return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div></div>`;
+  const cleaned = d.cleaned ? `<div class="cleaned small"><span class="s none">정리함 · ${esc(stamp(d.cleaned.at))}</span> <span class="sub">${esc(cleanedText(d.cleaned))}</span></div>` : '';
+  return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div>${cleaned}</div>`;
+}
+
+/** 줄바꿈(과 그 앞뒤 공백)을 공백 하나로: 여러 줄 오류 메시지도 한 줄에 */
+const oneLine = (s) => String(s ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+/** 정리 기록 한 줄: '지움: 격리 사본 …, 브랜치 … · 남김: 브랜치 … (이유)'. 항목명·이유의 줄바꿈은 공백으로 */
+export function cleanedText(c) {
+  if (!c) return '';
+  const removed = c.removed?.length ? `지움: ${c.removed.map(oneLine).join(', ')}` : '지운 것 없음';
+  const kept = c.kept?.length ? ` · 남김: ${c.kept.map((k) => `${oneLine(k.what)} (${oneLine(k.reason)})`).join(', ')}` : '';
+  return removed + kept;
 }
 
 /** 마지막 린트 결과 한 줄: "새 위반 n · 기존 위반 m · k회차". 새 위반 줄 원문은 펼치기 안에. 린트가 없는 작업이면 '' */
@@ -162,7 +204,7 @@ export function nowBox(d, { open } = {}) {
   if (d.status === 'RUNNING') return nowCalls(d);
   const h = d.headline;
   const buttons = h.actions
-    .map((a) => `<button type="button" class="${a.op === 'abort' ? 'quiet' : a.op === 'import' ? 'primary' : ''}" data-act="action" data-op="${esc(a.op)}"${a.mode ? ` data-mode="${esc(a.mode)}"` : ''}>${esc(a.label)}</button>`)
+    .map((a) => `<button type="button" class="${a.op === 'abort' || a.op === 'cleanup' ? 'quiet' : a.op === 'import' ? 'primary' : ''}" data-act="action" data-op="${esc(a.op)}"${a.mode ? ` data-mode="${esc(a.mode)}"` : ''}>${esc(a.label)}</button>`)
     .join('');
   const keep = h.actions.some((a) => a.op === 'import') ? '<div class="keep small sub">가져오지 않으면 결과는 격리 사본에 남는다</div>' : '';
   const lead = `<div class="big end">${h.end ? more(h.end, 'end', open) : esc(d.statusText)}</div>`;
@@ -734,7 +776,9 @@ export function aside(d, { open } = {}) {
   // 파일마다 한 줄: 경로 +n −m. 경로는 줄바꿈하지 않고, 좁으면 폴더 부분부터 말줄임(파일 이름은 끝까지 남긴다), 전체 경로는 호버(title).
   // 증감 수·바이너리 표시는 같은 행에 한 덩어리. 관련 조건은 있을 때만 다음 줄에
   const files = fileRows(ch);
-  return `${ch.files.length ? `<section><h2>변경 파일 <span class="small sub">${ch.files.length} · +${ch.add} −${ch.del}</span></h2><div class="files m">${files}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div></section>` : '<div class="small sub">변경 파일 없음</div>'}
+  // 정리로 격리 사본을 지운 작업: 변경 파일 자리에 안내
+  const none = ch.unavailable ? `<section class="gone"><h2>변경 파일</h2><div class="small sub">${esc(ch.unavailable)}</div></section>` : '<div class="small sub">변경 파일 없음</div>';
+  return `${ch.files.length ? `<section><h2>변경 파일 <span class="small sub">${ch.files.length} · +${ch.add} −${ch.del}</span></h2><div class="files m">${files}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div></section>` : none}
 ${infoFold(d, { open })}`;
 }
 
@@ -772,7 +816,7 @@ ${row('호출 제한', `${t.limits.callTimeoutMin}분`)}
 <section><h2>위치</h2><dl>
 ${row('원본', d.origin, { cls: 'm' })}
 ${row('기준', short(d.base?.commit), { value: d.base?.commit ?? '', cls: 'm' })}
-${row('격리 사본', d.workspace, { cls: 'm' })}
+${row('격리 사본', d.cleaned ? `${d.workspace} (정리함)` : d.workspace, { value: d.workspace, cls: 'm' })}
 ${d.imported ? row('가져옴', [d.imported.mode, d.imported.branch].filter(Boolean).join(' → '), { value: d.imported.branch || d.imported.mode }) : ''}
 </dl></section>`;
   return fold('info', open, '작업 정보', `<div class="info">${info}</div>`);

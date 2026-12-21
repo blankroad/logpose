@@ -28,7 +28,9 @@ test('상태별 동작 — 목록 한 줄의 actions가 모든 상태에서 head
     assert.deepEqual(V.listItem(st).actions, V.headline(st).actions, s);
     ops[s] = V.listItem(st).actions.map((a) => [a.op, a.mode].filter(Boolean).join(':'));
   }
-  assert.deepEqual(ops, { RUNNING: ['abort'], READY: ['import:patch', 'import:branch'], LIMIT: ['import:patch', 'import:branch'], BLOCKED: ['retry', 'abort'], ABORTED: [], DONE: [] });
+  assert.deepEqual(ops, { RUNNING: ['abort'], READY: ['import:patch', 'import:branch'], LIMIT: ['import:patch', 'import:branch'], BLOCKED: ['retry', 'abort'], ABORTED: ['cleanup'], DONE: ['cleanup'] });
+  // 정리한 끝난 작업은 동작 없음
+  for (const s of ['ABORTED', 'DONE']) assert.deepEqual(V.listItem({ ...at(s), cleaned: { at: 'x', removed: [], kept: [] } }).actions, [], s);
 });
 
 test('2: 저장소 묶음 — 경로 복사', () => {
@@ -41,8 +43,8 @@ test('3: 작업 — 열기·ID 복사 뒤에 그 상태의 동작, 되돌리기 
     READY: ['열기', '작업 ID 복사', '-', '원본에 적용(patch)', '별도 브랜치로(branch)'],
     LIMIT: ['열기', '작업 ID 복사', '-', '원본에 적용(patch)', '별도 브랜치로(branch)'],
     BLOCKED: ['열기', '작업 ID 복사', '다시 시도', '-', '중단'],
-    ABORTED: ['열기', '작업 ID 복사'],
-    DONE: ['열기', '작업 ID 복사'],
+    ABORTED: ['열기', '작업 ID 복사', '-', '정리'],
+    DONE: ['열기', '작업 ID 복사', '-', '정리'],
   };
   for (const s of STATUSES) assert.deepEqual(labels({ area: 'task', id: 'T-0007', actions: V.listItem(at(s)).actions }), want[s], s);
   const ctx = { area: 'task', id: 'T-0007', actions: V.listItem(at('READY')).actions };

@@ -61,12 +61,26 @@ async function readJson(req, empty) {
   }
 }
 
-function changesOf(st) {
+export const CLEANED_DIFF = '정리한 작업이라 diff를 볼 수 없습니다(격리 사본을 지움)';
+
+/**
+ * 변경 목록. 상세와 diff가 같은 기준을 쓴다: 정리 기록이 있고 격리 사본에서 변경 목록을 만들 수 없으면 gone(사본을 지워 diff를 볼 수 없음).
+ * 사본이 없는지는 변경 목록을 계산하기 전에 본다(저장된 회차 트리가 없으면 변경 목록은 사본을 읽지 않고 비어 나오므로).
+ * 정리했어도 사본을 읽을 수 있으면 그대로 변경 목록을 준다. → { changes } | { gone: true } | { error }
+ */
+function changesState(st) {
+  if (st.cleaned && !(st.workspace && fs.existsSync(st.workspace))) return { gone: true };
   try {
-    return changeList(st.workspace, st.base.startTree, targetTree(st));
-  } catch {
-    return null; // 격리 사본이 없거나 git 실패: 변경 목록 없이 보여 준다
+    return { changes: changeList(st.workspace, st.base.startTree, targetTree(st)) };
+  } catch (e) {
+    return st.cleaned ? { gone: true } : { error: e };
   }
+}
+
+/** 상세용: 변경 목록 | 사본을 지웠다는 안내 { unavailable } | null(격리 사본이 없거나 git 실패: 변경 목록 없이 보여 준다) */
+function changesOf(st) {
+  const c = changesState(st);
+  return c.gone ? { unavailable: CLEANED_DIFF } : (c.changes ?? null);
 }
 
 const noTask = (id) => new HttpError(404, { error: `작업 없음: ${id}` });
@@ -137,8 +151,11 @@ export function createHandler({ dataDir } = {}) {
     // /api/tasks/:id/diff
     if (parts.length === 3 && parts[2] === 'diff' && method === 'GET') {
       const st = load(id);
+      const c = changesState(st);
+      if (c.gone) throw new HttpError(410, { error: CLEANED_DIFF, cleaned: st.cleaned });
+      if (c.error) throw c.error;
       const b = targetTree(st);
-      const ch = changeList(st.workspace, st.base.startTree, b);
+      const ch = c.changes;
       const fc = V.fileConditions(st);
       const files = ch.files.map((f) => ({ ...f, conditions: [...(fc.get(f.path) || [])].sort() }));
       const file = url.searchParams.get('file');
@@ -172,6 +189,19 @@ export function createHandler({ dataDir } = {}) {
         }
       }
       return [200, { call: V.callSummary(st, c), prompt: read('prompt.txt') ?? '', result, raw, lines: tailLog(file('log')) }];
+    }
+    // /api/tasks/:id/cleanup: GET 미리 보기(지울 것·크기·남길 것), POST 정리
+    if (parts.length === 3 && parts[2] === 'cleanup' && (method === 'GET' || method === 'POST')) {
+      load(id);
+      try {
+        if (method === 'GET') return [200, await E.cleanupPreview(id, { dataDir: dir })];
+        await readBody(req);
+        const st = await E.cleanupTask(id, { dataDir: dir });
+        return [200, V.listItem(st)];
+      } catch (e) {
+        if (e instanceof E.UserError) throw new HttpError(409, { error: e.message });
+        throw e;
+      }
     }
     // POST /api/tasks/:id/{abort|retry|import}
     if (parts.length === 3 && method === 'POST' && ['abort', 'retry', 'import'].includes(parts[2])) {

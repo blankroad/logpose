@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
@@ -167,4 +168,76 @@ test('4: lp — 작업 파일 오류는 필드별로, wait 시간 초과는 2, �
   r = await lp(1, 'status');
   assert.equal(r.code, 1);
   assert.match(r.err, /서버에 연결할 수 없음: http:\/\/127\.0\.0\.1:1/);
+});
+
+test('L8 C4: lp cleanup <id>·cleanup --done <저장소> — 작업마다 지운 것·남긴 것(이유) 한 줄, status 목록에 정리함', async (t) => {
+  const s = await setup(twoRounds());
+  t.after(() => s.srv.close());
+  for (const id of ['T-0001', 'T-0002']) {
+    assert.equal((await lp(s.port, 'create', s.file)).code, 0);
+    const w = await lp(s.port, 'wait', id, '--interval', '0.05', '--timeout', '30');
+    assert.match(w.out, /통합 준비됨/);
+  }
+  // 정리는 끝난 작업만: READY는 서버가 거부하고 메시지를 그대로
+  let r = await lp(s.port, 'cleanup', 'T-0001');
+  assert.equal(r.code, 1);
+  assert.match(r.err, /거부됨 \(409\)[\s\S]*READY 상태라 정리할 수 없음 \(DONE·ABORTED만/);
+  for (const id of ['T-0001', 'T-0002']) assert.equal((await lp(s.port, 'import', id, 'branch')).code, 0);
+  r = await lp(s.port, 'status', 'T-0001');
+  assert.match(r.out, /할 수 있는 동작 \(사용자 확인 뒤\): lp cleanup T-0001/);
+  const head = git(s.repo, 'rev-parse', 'HEAD');
+  git(s.repo, 'merge', '-q', '--ff-only', 'logpose/T-0001');
+  const after = { head: git(s.repo, 'rev-parse', 'HEAD'), branch: git(s.repo, 'symbolic-ref', 'HEAD') };
+  assert.notEqual(after.head, head);
+
+  r = await lp(s.port, 'cleanup', 'T-0001');
+  assert.equal(r.code, 0, r.err);
+  const ws1 = path.join(s.root, 'data', 'work', 'T-0001');
+  assert.equal(r.out.trim(), `T-0001 정리함 — 지움: 격리 사본 ${ws1}, 브랜치 logpose/T-0001`);
+  assert.equal(fs.existsSync(ws1), false);
+
+  r = await lp(s.port, 'cleanup', '--done', s.repo);
+  assert.equal(r.code, 0, r.err);
+  const ws2 = path.join(s.root, 'data', 'work', 'T-0002');
+  assert.equal(r.out.trim(), `T-0002 정리함 — 지움: 격리 사본 ${ws2} · 남김: 브랜치 logpose/T-0002 (원본의 현재 HEAD(main)에 합쳐지지 않음)`);
+  assert.match(git(s.repo, 'branch', '--list', 'logpose/T-0002'), /logpose\/T-0002/);
+  assert.deepEqual({ head: git(s.repo, 'rev-parse', 'HEAD'), branch: git(s.repo, 'symbolic-ref', 'HEAD') }, after, '원본 HEAD·브랜치 그대로');
+  // 다 정리했으면 할 일 없음
+  r = await lp(s.port, 'cleanup', '--done', s.repo);
+  assert.equal(r.code, 0);
+  assert.match(r.out, /정리할 끝난 작업 없음/);
+
+  r = await lp(s.port, 'status');
+  assert.match(r.out, /T-0001\s+가져옴 · 정리함\s+2\/3/);
+  assert.match(r.out, /T-0002\s+가져옴 · 정리함\s+2\/3/);
+  r = await lp(s.port, 'status', 'T-0002');
+  assert.match(r.out, /^정리함: \S+ — 지움: 격리 사본 .* · 남김: 브랜치 logpose\/T-0002 \(원본의 현재 HEAD\(main\)에 합쳐지지 않음\)$/m);
+  assert.match(r.out, /할 수 있는 동작: 없음/);
+  // 정리한 작업의 diff는 안내 메시지
+  r = await lp(s.port, 'diff', 'T-0002');
+  assert.equal(r.code, 1);
+  assert.match(r.err, /정리한 작업이라 diff를 볼 수 없습니다\(격리 사본을 지움\)/);
+});
+
+test('F6: lp cleanup — 남긴 이유에 줄바꿈이 있어도 작업마다 결과 한 줄', async (t) => {
+  // 여러 줄 이유를 돌려주는 서버 (git 오류 메시지 모양)
+  const cleaned = (id) => ({ at: '2026-12-22T05:03:00.000Z', removed: [`격리 사본 /d/work/${id}`], kept: [{ what: `브랜치 logpose/${id}`, reason: '지울 수 없음: error: cannot lock ref\nfatal: unable to update\r\n  끝' }] });
+  const srv = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET' && req.url === '/api/tasks') return res.end(JSON.stringify({ tasks: ['T-0002', 'T-0001'].map((id) => ({ id, repo: '/w/app', status: 'DONE', cleaned: null })) }));
+    const m = /^\/api\/tasks\/(T-\d+)\/cleanup$/.exec(req.url);
+    if (req.method === 'POST' && m) return res.end(JSON.stringify({ id: m[1], status: 'DONE', cleaned: cleaned(m[1]) }));
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const port = srv.address().port;
+  const want = (id) => `${id} 정리함 — 지움: 격리 사본 /d/work/${id} · 남김: 브랜치 logpose/${id} (지울 수 없음: error: cannot lock ref fatal: unable to update 끝)`;
+  let r = await lp(port, 'cleanup', 'T-0001');
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, `${want('T-0001')}\n`, '한 줄');
+  r = await lp(port, 'cleanup', '--done', '/w/app');
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, `${want('T-0001')}\n${want('T-0002')}\n`, '작업마다 한 줄');
 });

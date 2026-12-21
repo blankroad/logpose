@@ -7,7 +7,7 @@ const copy = (label, text) => (String(text ?? '').trim() ? [{ label, act: 'copy'
 /** 상태별 동작(서버가 준 actions) → [바로 해도 되는 것, 되돌리기 어려운 것] */
 function stateItems(id, actions = []) {
   const items = actions.map((a) => ({ label: a.label, act: 'action', op: a.op, ...(a.mode ? { mode: a.mode } : {}), id }));
-  const hard = (x) => x.op === 'abort' || x.op === 'import';
+  const hard = (x) => x.op === 'abort' || x.op === 'import' || x.op === 'cleanup';
   return [items.filter((x) => !hard(x)), items.filter(hard)];
 }
 
@@ -18,7 +18,8 @@ function detailItem({ finding, call }) {
 
 // 영역 → 항목 묶음들. 묶음 사이에 구분선이 들어간다
 const AREA = {
-  ws: ({ repo }) => [copy('저장소 경로 복사', repo)],
+  // cleanable: 그 저장소의 정리 안 한 끝난 작업(DONE·ABORTED) 수
+  ws: ({ repo, cleanable = 0 }) => [copy('저장소 경로 복사', repo), cleanable ? [{ label: '끝난 작업 모두 정리', act: 'cleanup-repo', repo }] : []],
   task: ({ id, actions }) => {
     const [soft, hard] = stateItems(id, actions);
     return [[{ label: '열기', act: 'open-task', id }, ...copy('작업 ID 복사', id), ...soft], hard];

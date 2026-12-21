@@ -65,11 +65,12 @@ test('3: READY·LIMIT·BLOCKED·ABORTED·DONE 문장과 버튼', () => {
 
   h = V.headline({ ...ready.st, status: 'ABORTED' });
   assert.equal(h.waiting, '중단됨 — 더 기다리는 것 없음');
-  assert.deepEqual(ops(h), []);
+  assert.deepEqual(ops(h), ['cleanup'], 'L8: 끝난 작업은 정리');
+  assert.deepEqual(ops(V.headline({ ...ready.st, status: 'ABORTED', cleaned: { at: 'x', removed: [], kept: [] } })), [], '정리했으면 없음');
 
   h = V.headline({ ...ready.st, status: 'DONE', imported: { mode: 'branch', at: 'x', branch: 'logpose/T-0001', commit: 'abc' } });
   assert.equal(h.waiting, '가져옴 — 브랜치 logpose/T-0001');
-  assert.deepEqual(ops(h), []);
+  assert.deepEqual(ops(h), ['cleanup']);
   h = V.headline({ ...ready.st, status: 'DONE', imported: { mode: 'patch', at: 'x', files: ['A c1.txt', 'A c2.txt'] } });
   assert.equal(h.waiting, '가져옴 — 원본 작업 트리에 적용 (2파일)');
 });

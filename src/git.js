@@ -371,3 +371,60 @@ export function checkoutCopy(src, dir, ref, headCommit = null) {
   }
   git(dir, ['update-ref', '--no-deref', 'HEAD', headCommit]);
 }
+
+/**
+ * dir이 저장소의 최상위 폴더 자체인지 (정규화한 실제 경로로 비교). 사라진 원본 자리에 빈 폴더가 남아 상위 저장소가 잡히는 경우를 거른다.
+ * 경로를 확인할 수 없으면 false
+ */
+export function isRepoRoot(dir) {
+  if (!dir) return false;
+  try {
+    const top = toplevel(dir);
+    return !!top && fs.realpathSync(top) === fs.realpathSync(dir);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 정리할 때 원본의 가져오기 브랜치를 지워도 되는지. 기준은 원본의 현재 HEAD 하나다(브랜치의 upstream 설정과 관계없이 HEAD의 조상이면 합쳐짐).
+ * 원본은 읽기만 한다. 미리 보기와 삭제 직전 검사가 같은 이 판정을 쓴다.
+ * → null(브랜치 없음) | { ok: true, sha, head } | { ok: false, reason }
+ * 심볼릭 참조면(다른 브랜치를 가리키면), 어느 작업 트리에든 체크아웃돼 있으면, 작업 트리를 확인할 수 없으면, 또는 HEAD에 합쳐지지 않았거나 확인할 수 없으면 지우지 않는다.
+ */
+export function branchDeletable(root, name) {
+  const ref = `refs/heads/${name}`;
+  // 커밋을 조회하기 전에: 심볼릭 참조면 rev-parse가 대상 브랜치의 커밋을 주므로 그 판정으로 지우면 안 된다
+  const sym = git(root, ['symbolic-ref', '-q', ref], { ...NOLOCK, allowFail: true });
+  if (sym.status === 0) return { ok: false, reason: `심볼릭 참조라 지우지 않음 (${ref} → ${sym.stdout.trim()})` };
+  if (sym.status !== 1) return { ok: false, reason: `심볼릭 참조인지 확인할 수 없음: ${String(sym.stderr).trim()}` };
+  const sha = refSha(root, ref);
+  if (!sha) return null;
+  if (branch(root) === ref) return { ok: false, reason: '원본에서 지금 체크아웃된 브랜치' };
+  const wt = git(root, ['worktree', 'list', '--porcelain'], { ...NOLOCK, allowFail: true });
+  if (wt.status !== 0) return { ok: false, reason: `작업 트리를 확인할 수 없음: ${String(wt.stderr).trim()}` };
+  for (const block of wt.stdout.split('\n\n')) {
+    const lines = block.split('\n');
+    if (lines.includes(`branch ${ref}`)) return { ok: false, reason: `다른 작업 트리(${lines[0].replace(/^worktree /, '')})에 체크아웃된 브랜치` };
+  }
+  const h = head(root);
+  const cur = branch(root)?.replace(/^refs\/heads\//, '') || '분리된 HEAD';
+  if (!h) return { ok: false, reason: `원본의 현재 HEAD(${cur})에 커밋이 없어 합쳐졌는지 알 수 없음` };
+  const r = git(root, ['merge-base', '--is-ancestor', sha, h], { ...NOLOCK, allowFail: true });
+  if (r.status === 1) return { ok: false, reason: `원본의 현재 HEAD(${cur})에 합쳐지지 않음` };
+  if (r.status !== 0) return { ok: false, reason: `합쳐졌는지 확인할 수 없음: ${String(r.stderr).trim()}` };
+  return { ok: true, sha, head: h };
+}
+
+/**
+ * 원본의 브랜치 하나를 끝 커밋이 아직 sha일 때만 지운다(`update-ref -d`의 이전 값 확인: 그새 바뀌었으면 git이 거부하고 브랜치는 남는다).
+ * 합쳐졌는지는 부르는 쪽이 branchDeletable로 바로 앞에서 확인한다(`git branch -d`는 upstream이 있으면 HEAD 대신 upstream을 보므로 쓰지 않는다).
+ * --no-deref: 검사 뒤 그 이름이 심볼릭 참조로 바뀌었어도 가리키는 다른 브랜치를 따라가 지우지 않는다.
+ * 지운 뒤 그 브랜치의 설정(branch.<name>.*)도 지운다(`git branch -d`와 같게). 현재 브랜치·작업 트리·index·HEAD는 그대로 → { ok, error? }
+ */
+export function deleteBranchAt(root, name, sha) {
+  const r = git(root, ['update-ref', '--no-deref', '-d', `refs/heads/${name}`, sha], { allowFail: true, env: { LC_ALL: 'C' } });
+  if (r.status !== 0) return { ok: false, error: String(r.stderr || r.stdout).trim() };
+  git(root, ['config', '--remove-section', `branch.${name}`], { allowFail: true });
+  return { ok: true };
+}

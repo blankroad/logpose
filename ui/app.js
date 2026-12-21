@@ -10,6 +10,7 @@ const S = {
   id: null,
   detail: null,
   open: new Set(),
+  listOpen: new Set(), // 왼쪽 목록에서 사용자가 펼친 '정리한 작업' 줄 (작업을 바꿔도 유지, 새로 고치면 잊음)
   logs: {}, // 호출 번호 → 줄 (지금 실행 중 칸)
   panel: null, // { type: 'call'|'finding'|'diff', ... } call은 cd(호출 상세), diff는 patch를 받은 뒤 더한다
   menu: null, // 열린 우클릭 메뉴 { items, back(초점을 돌려줄 요소 찾기) }
@@ -91,7 +92,7 @@ setInterval(() => {
 
 function draw() {
   drawnAt = Date.now();
-  setHtml($('#list'), 'list', R.taskList(S.list, S.id));
+  setHtml($('#list'), 'list', R.taskList(S.list, S.id, S.listOpen));
   const running = S.list.filter((t) => t.status === 'RUNNING').length;
   $('#sum').textContent = `작업 ${S.list.length} · 진행 중 ${running}`;
   $('#upd').textContent = `${location.host} · 갱신 ${R.clock(new Date().toISOString())}`;
@@ -212,7 +213,9 @@ async function openDiff(file) {
     S.panel.patch = r.patch;
     drawPanel(R.diffPanel(file, r.patch, r.truncated));
   } catch (e) {
-    if (loop === panelLoop) drawPanel(`<p class="s bad">불러오지 못함: ${R.esc(e.message)}</p>`);
+    if (loop !== panelLoop) return;
+    // 410: 정리한 작업 (격리 사본을 지움) — 오류가 아니라 안내
+    drawPanel(e.status === 410 ? `<p class="sub">${R.esc(e.message)}</p>` : `<p class="s bad">불러오지 못함: ${R.esc(e.message)}</p>`);
   }
 }
 
@@ -220,6 +223,7 @@ async function openDiff(file) {
 /** id: 대상 작업. 버튼은 보고 있는 작업, 왼쪽 목록의 메뉴는 누른 작업 */
 async function action(op, mode, id = S.detail?.id) {
   if (!id) return;
+  if (op === 'cleanup') return cleanup(id);
   const ask = { abort: `${id}를 중단할까? 진행 중 호출의 프로세스를 정리한다.`, retry: `${id}를 막힌 단계부터 다시 시도할까?`, import: `${id}의 변경을 원본에 가져올까? (${mode})` }[op];
   if (!confirm(ask)) return;
   try {
@@ -228,6 +232,42 @@ async function action(op, mode, id = S.detail?.id) {
   } catch (e) {
     toast(e.message, true);
   }
+  refresh();
+}
+
+/** 정리: 미리 보기로 지울 것(격리 사본 경로·크기, 브랜치)을 확인 창에 보이고, 확인 뒤 실행해 결과를 알림으로 */
+async function cleanup(id) {
+  try {
+    const pv = await req(`/api/tasks/${id}/cleanup`);
+    if (!confirm(R.cleanupAsk(id, pv))) return;
+    const r = await req(`/api/tasks/${id}/cleanup`, { method: 'POST', body: {} });
+    toast(`${id} 정리함 — ${R.cleanedText(r.cleaned)}`, !!r.cleaned?.kept?.length);
+  } catch (e) {
+    toast(e.message, true);
+  }
+  refresh();
+}
+
+/** 저장소 묶음의 끝난 작업 모두 정리: 대상 n개를 확인 창에 보이고 하나씩 */
+async function cleanupRepo(repo) {
+  const ts = S.list.filter((t) => t.repo === repo && R.cleanable(t));
+  if (!ts.length) return toast('정리할 끝난 작업이 없음');
+  const ask = [`${repo}의 끝난 작업 ${ts.length}개를 정리할까?`, ...ts.map((t) => `- ${t.id} ${t.statusText} · ${t.title}`), '', '각 작업의 격리 사본을 지우고, 원본의 현재 HEAD에 합쳐진 가져오기 브랜치를 지운다. 작업 기록은 남는다.'];
+  if (!confirm(ask.join('\n'))) return;
+  let ok = 0;
+  const kept = [];
+  const failed = [];
+  for (const t of ts) {
+    try {
+      const r = await req(`/api/tasks/${t.id}/cleanup`, { method: 'POST', body: {} });
+      ok++;
+      for (const k of r.cleaned?.kept || []) kept.push(`${t.id} ${k.what} (${k.reason})`);
+    } catch (e) {
+      failed.push(`${t.id}: ${e.message}`);
+    }
+  }
+  const msg = [`정리함 ${ok}개`, kept.length && `남김: ${kept.join(', ')}`, failed.length && `실패: ${failed.join(', ')}`].filter(Boolean).join(' · ');
+  toast(msg, !!(kept.length || failed.length));
   refresh();
 }
 
@@ -275,7 +315,7 @@ function areaAt(el) {
     return { area: 'panel', kind: p.type, prompt: p.cd?.prompt, result: p.cd && R.resultText(p.cd), text: p.type === 'finding' ? R.findingText(S.detail, p.id) : null, patch: p.patch };
   }
   const ws = el.closest('#list .wn');
-  if (ws) return { area: 'ws', repo: ws.dataset.ws };
+  if (ws) return { area: 'ws', repo: ws.dataset.ws, cleanable: S.list.filter((t) => t.repo === ws.dataset.ws && R.cleanable(t)).length };
   const link = el.closest('#list a[href^="#/"]');
   if (link) {
     const id = link.getAttribute('href').slice(2);
@@ -462,6 +502,8 @@ function run(act, v) {
     }
     case 'action':
       return action(v.op, v.mode, v.id);
+    case 'cleanup-repo':
+      return cleanupRepo(v.repo);
     case 'close':
       return closePanel();
     default:
@@ -474,6 +516,12 @@ document.addEventListener(
   (ev) => {
     const key = ev.target?.dataset?.key;
     const { open } = ev.target;
+    // 왼쪽 목록의 정리한 작업 줄: 사용자가 눌러 펼친 것만 기억
+    if (key?.startsWith('cleaned:') && ev.target.closest('#list')) {
+      if (open) S.listOpen.add(key);
+      else S.listOpen.delete(key);
+      return;
+    }
     if (key && open !== S.open.has(key)) rememberOpen(key, open);
   },
   true,

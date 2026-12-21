@@ -101,10 +101,10 @@ function elapsedMs(st, now) {
   return Number.isFinite(end) ? Math.max(0, end - start) : null;
 }
 
-/** 상태별로 할 수 있는 동작 [{op, mode?, label}]. 지금 상자(headline)와 목록 한 줄이 같은 것을 쓴다 */
-function actionsFor(status) {
+/** 상태별로 할 수 있는 동작 [{op, mode?, label}]. 지금 상자(headline)와 목록 한 줄이 같은 것을 쓴다. 끝난 작업(DONE·ABORTED)은 정리 전까지 정리 */
+function actionsFor(st) {
   const abort = { op: 'abort', label: '중단' };
-  switch (status) {
+  switch (st.status) {
     case 'RUNNING':
       return [abort];
     case 'BLOCKED':
@@ -115,6 +115,9 @@ function actionsFor(status) {
         { op: 'import', mode: 'patch', label: '원본에 적용(patch)' },
         { op: 'import', mode: 'branch', label: '별도 브랜치로(branch)' },
       ];
+    case 'DONE':
+    case 'ABORTED':
+      return st.cleaned ? [] : [{ op: 'cleanup', label: '정리' }];
     default:
       return [];
   }
@@ -145,7 +148,9 @@ export function listItem(saved, now = Date.now()) {
     usd: o.usd,
     usdUnknown: o.usdUnknown,
     callCount: st.calls.length,
-    actions: actionsFor(st.status),
+    actions: actionsFor(st),
+    // 정리 기록 { at, removed:[what], kept:[{ what, reason }] } | null
+    cleaned: st.cleaned ?? null,
     createdAt: st.createdAt,
     updatedAt: st.updatedAt,
   };
@@ -162,7 +167,7 @@ const runningCalls = (st) => st.calls.filter((c) => c.status === 'running').sort
  * opts: { now(경과 계산 시각), live:{ 호출 번호: { activity } | { lines, seenAt } }(서버가 이어 읽은 활동 요약, 또는 출력 줄과 그 줄을 처음 본 시각) }
  */
 export function headline(st, opts = {}) {
-  const h = { ...headlineText(st), actions: actionsFor(st.status), live: st.status === 'RUNNING' ? liveLines(st, opts) : [], end: endText(st) };
+  const h = { ...headlineText(st), actions: actionsFor(st), live: st.status === 'RUNNING' ? liveLines(st, opts) : [], end: endText(st) };
   if (st.status === 'BLOCKED') {
     const b = st.blocked || {};
     return { ...h, waits: [labeled(`막힘: ${b.label || '사유 미상'}`, ' — ', null, b.reason)] };
@@ -651,8 +656,11 @@ export function roundRows(st) {
 }
 
 /** 상세: 목록 한 줄 + 작업 파일·호출·조건·지적·회차·남은 것·지금 남은 것·변경 파일 */
-export function taskDetail(saved, { changes = null, now = Date.now(), live = {} } = {}) {
+export function taskDetail(saved, { changes: given = null, now = Date.now(), live = {} } = {}) {
   const st = withoutOldBlock(saved);
+  // { unavailable: 안내 }: 정리로 격리 사본을 지워 변경 목록을 볼 수 없음 (바뀐 파일을 모르는 것과 같게 다룬다)
+  const unavailable = given?.unavailable ?? null;
+  const changes = unavailable ? null : given;
   const fc = fileConditions(st);
   const files = (changes?.files || []).map((f) => ({ ...f, conditions: [...(fc.get(f.path) || [])].sort() }));
   const left = D.remaining(st);
@@ -676,6 +684,6 @@ export function taskDetail(saved, { changes = null, now = Date.now(), live = {} 
     headline: headline(st, { now, live }),
     tally: tally(st, conditions),
     checkHead: checkHead(st),
-    changes: { files, add: changes?.add ?? 0, del: changes?.del ?? 0 },
+    changes: { files, add: changes?.add ?? 0, del: changes?.del ?? 0, ...(unavailable ? { unavailable } : {}) },
   };
 }

@@ -755,3 +755,146 @@ export async function recover({ dataDir } = {}) {
   }
   return changed;
 }
+
+// ───────────── 정리 ─────────────
+
+const CLEANABLE = new Set(['DONE', 'ABORTED']);
+const cleaning = new Map(); // 작업 id → 진행 중인 정리 (같은 작업을 겹쳐 정리하지 않게)
+
+function mustCleanable(st) {
+  if (!CLEANABLE.has(st.status)) {
+    const why = st.status === 'RUNNING' ? '진행 중' : st.status === 'BLOCKED' ? '다시 시도할 수 있음' : '가져오기 전 결과가 격리 사본에 있음';
+    throw new UserError(`${st.id}는 ${st.status} 상태라 정리할 수 없음 (DONE·ABORTED만 — ${why})`);
+  }
+}
+
+/** 폴더 크기(바이트, 링크는 따라가지 않음). 시간 안에 다 걷지 못하거나 읽을 수 없으면 null */
+async function dirBytes(dir, ms = 3000) {
+  const end = Date.now() + ms;
+  let total = 0;
+  const walk = async (d) => {
+    if (Date.now() > end) throw new Error('시간 초과');
+    const ents = await fs.promises.readdir(d, { withFileTypes: true });
+    for (let i = 0; i < ents.length; i += 64) {
+      const part = ents.slice(i, i + 64);
+      const sizes = await Promise.all(part.map((e) => (e.isDirectory() ? walk(path.join(d, e.name)).then(() => 0) : fs.promises.lstat(path.join(d, e.name)).then((s) => s.size, () => 0))));
+      for (const s of sizes) total += s;
+    }
+  };
+  try {
+    await walk(dir);
+    return total;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 원본의 가져오기 브랜치를 지워도 되는지: 원본 경로가 저장소 최상위 그 자체인지 확인한 뒤 G.branchDeletable(현재 HEAD 기준).
+ * 미리 보기·실행 계획·삭제 직전 검사가 모두 이것을 쓴다. → null(브랜치 없음) | { ok: true, sha } | { ok: false, reason }
+ */
+function importBranchCheck(origin, name) {
+  if (!origin || !G.isRepoRoot(origin)) return { ok: false, reason: `원본 저장소를 찾을 수 없음 (${origin})` };
+  try {
+    return G.branchDeletable(origin, name);
+  } catch (e) {
+    return { ok: false, reason: `확인할 수 없음: ${e.message}` };
+  }
+}
+
+/**
+ * 정리 계획: 지울 사본 폴더와 가져오기 브랜치의 처리. 아무것도 바꾸지 않는다. 미리 보기와 실행이 같은 계획을 쓴다.
+ * → { dirs: [{ what, path }](있는 것만), keep: [{ what, reason }], branch: null | { what, name, sha } (지울 브랜치와 검사한 끝 커밋) }
+ * 격리 사본은 데이터 폴더의 work/<id>일 때만 지운다(상태 파일의 경로가 다른 곳을 가리키면 남기고 이유를 적는다).
+ * 이전 정리에서 이미 지운 것(cleaned.removed)은 다시 보지 않는다(같은 이름의 브랜치·폴더가 새로 생겼어도 건드리지 않는다).
+ */
+function cleanupPlanOf(dir, st) {
+  const dirs = [];
+  const keep = [];
+  const done = new Set(st.cleaned?.removed || []);
+  const exists = (p) => !!fs.lstatSync(p, { throwIfNoEntry: false });
+  const ws = path.resolve(st.workspace || S.workDir(dir, st.id));
+  const wsWhat = `격리 사본 ${ws}`;
+  if (!done.has(wsWhat) && exists(ws)) {
+    if (ws === S.workDir(dir, st.id)) dirs.push({ what: wsWhat, path: ws });
+    else keep.push({ what: wsWhat, reason: `데이터 폴더의 격리 사본 경로(${S.workDir(dir, st.id)})가 아니라 지우지 않음` });
+  }
+  const ls = S.lintStartDir(dir, st.id);
+  const lsWhat = `시작 상태 사본 ${ls}`;
+  if (!done.has(lsWhat) && exists(ls)) dirs.push({ what: lsWhat, path: ls });
+  let branch = null;
+  const name = st.imported?.mode === 'branch' ? st.imported.branch : null;
+  const what = name ? `브랜치 ${name}` : null;
+  if (name && !done.has(what)) {
+    const d = importBranchCheck(st.origin, name);
+    if (d?.ok) branch = { what, name, sha: d.sha };
+    else if (d) keep.push({ what, reason: d.reason });
+    // null: 이미 없음(사용자가 지움) — 할 일 없음
+  }
+  return { dirs, keep, branch };
+}
+
+/**
+ * 정리 미리 보기 (확인 창용): DONE·ABORTED만. 그 밖은 UserError.
+ * → { id, status, cleaned, remove: [{ what, path?, bytes? , branch? }], keep: [{ what, reason }] } (bytes: 알 수 없으면 null)
+ */
+export async function cleanupPreview(id, { dataDir, sizeMs = 3000 } = {}) {
+  const dir = S.dataDir(dataDir);
+  const st = mustLoad(dir, id);
+  mustCleanable(st);
+  const p = cleanupPlanOf(dir, st);
+  const remove = [];
+  for (const d of p.dirs) remove.push({ what: d.what, path: d.path, bytes: await dirBytes(d.path, sizeMs) });
+  if (p.branch) remove.push({ what: p.branch.what, branch: p.branch.name });
+  return { id, status: st.status, cleaned: st.cleaned ?? null, remove, keep: p.keep };
+}
+
+/**
+ * 끝난 작업(DONE·ABORTED) 정리: 격리 사본·시작 상태 사본을 지우고, branch로 가져온 원본의 logpose/<id> 브랜치가 원본의 현재 HEAD에
+ * 합쳐졌으면(HEAD의 조상이면, upstream 설정과 관계없이) 지운다. 합쳐지지 않았거나 체크아웃된 브랜치는 남기고 이유를 적는다. 원본의 다른 브랜치·작업 트리·index·HEAD,
+ * 작업 기록(상태·호출 로그)은 건드리지 않는다. 결과는 st.cleaned = { at, removed:[what], kept:[{ what, reason }] }.
+ * 다시 부르면 남은 것만 다시 시도한다(이미 지운 것은 오류가 아니고 removed에 그대로 남는다). → 상태
+ */
+export async function cleanupTask(id, { dataDir } = {}) {
+  const dir = S.dataDir(dataDir);
+  const key = `${dir}\0${id}`;
+  if (cleaning.has(key)) return cleaning.get(key);
+  const p = (async () => {
+    const st = mustLoad(dir, id);
+    mustCleanable(st);
+    const plan = cleanupPlanOf(dir, st);
+    const removed = [...(st.cleaned?.removed || [])];
+    const kept = [...plan.keep];
+    for (const d of plan.dirs) {
+      try {
+        await fs.promises.rm(d.path, { recursive: true, force: true });
+        removed.push(d.what);
+      } catch (e) {
+        kept.push({ what: d.what, reason: `지울 수 없음: ${e.message}` });
+      }
+    }
+    if (plan.branch) {
+      // 사본을 지우는 사이 원본이 바뀌었을 수 있다: 원본 위치·체크아웃·현재 HEAD·끝 커밋을 다시 확인하고, 검사한 끝 커밋일 때만 지운다
+      const { what, name, sha } = plan.branch;
+      const d = importBranchCheck(st.origin, name);
+      if (!d) {
+        // 그새 사용자가 지움 — 할 일 없음
+      } else if (!d.ok) kept.push({ what, reason: d.reason });
+      else if (d.sha !== sha) kept.push({ what, reason: `검사 뒤 브랜치 끝 커밋이 바뀜 (${sha.slice(0, 10)} → ${d.sha.slice(0, 10)})` });
+      else {
+        const r = G.deleteBranchAt(st.origin, name, sha);
+        if (r.ok) removed.push(what);
+        else kept.push({ what, reason: `지울 수 없음 (끝 커밋이 바뀌었을 수 있음): ${r.error}` });
+      }
+    }
+    st.cleaned = { at: now(), removed: [...new Set(removed)], kept };
+    S.save(dir, st);
+    return st;
+  })();
+  cleaning.set(key, p);
+  try {
+    return await p;
+  } finally {
+    cleaning.delete(key);
+  }
+}

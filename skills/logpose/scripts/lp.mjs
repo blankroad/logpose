@@ -8,11 +8,14 @@
 //   abort <id>                   중단 (RUNNING·BLOCKED)
 //   retry <id>                   BLOCKED 작업을 막힌 단계부터 다시
 //   import <id> patch|branch     READY·LIMIT 작업을 원본에 가져오기
+//   cleanup <id>                 끝난 작업(DONE·ABORTED) 정리: 격리 사본과 원본에 합쳐진 가져오기 브랜치를 지운다(기록은 남김)
+//   cleanup --done <저장소 경로>  그 저장소의 DONE·ABORTED 중 정리 안 한 것 전부 정리
 //   diff <id> [파일]              시작 상태 대비 바뀐 파일(조건 표시), 파일을 주면 그 파일의 diff
 //   call <id> <n>                호출 n의 역할·모델·시간·비용·토큰·오류·구조화 반환·출력 끝
 //   url [id]                     화면 주소
 // 종료 코드: 0 성공, 1 서버 거부·연결 실패·사용법 오류, 2 wait 시간 초과
 import fs from 'node:fs';
+import path from 'node:path';
 
 const args = process.argv.slice(2);
 const take = (name, def) => {
@@ -33,7 +36,8 @@ function die(msg, code = 1) {
   process.exit(code);
 }
 
-async function api(method, path, body) {
+/** quiet: 거부돼도 끝내지 않고 { error }를 돌려준다 (여러 작업을 차례로 다룰 때) */
+async function api(method, path, body, { quiet = false } = {}) {
   let res;
   try {
     res = await fetch(base + path, {
@@ -52,6 +56,7 @@ async function api(method, path, body) {
     j = { error: text };
   }
   if (!res.ok) {
+    if (quiet) return { error: `거부됨 (${res.status}) ${j.error || text}` };
     const errs = (j.errors || []).map((e) => `- ${e.field}: ${e.message}`).join('\n');
     die(`거부됨 (${res.status}) ${method} ${path}\n${j.error || text}${errs ? `\n${errs}` : ''}`);
   }
@@ -81,6 +86,11 @@ const judge = (v) => (v == null ? '·' : JUDGE[v] || v);
 const ROLE = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
 const screen = (id) => (id ? `${base}/#/${id}` : base);
 
+/** 줄바꿈(과 그 앞뒤 공백)을 공백 하나로: 여러 줄 오류 메시지도 한 줄에 */
+const oneLine = (s) => String(s ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+/** 정리 기록 한 줄: '지움: … · 남김: what (이유)'. 항목명·이유의 줄바꿈은 공백으로 */
+const cleanedText = (c) => `${c.removed?.length ? `지움: ${c.removed.map(oneLine).join(', ')}` : '지운 것 없음'}${c.kept?.length ? ` · 남김: ${c.kept.map((k) => `${oneLine(k.what)} (${oneLine(k.reason)})`).join(', ')}` : ''}`;
+
 function actionLine(id, a) {
   if (a.op === 'import') return `lp import ${id} ${a.mode}`;
   return `lp ${a.op} ${id}`;
@@ -95,6 +105,7 @@ function show(d) {
   out.push(`저장소: ${d.origin} · ${d.round}/${d.maxRounds}회차 · 비용 ${money(d.usd, d.usdUnknown)} / 한도 $${d.task.limits.maxUsd} · 경과 ${dur(d.elapsedMs)}`);
   out.push(`화면: ${screen(d.id)}`);
   if (d.blocked) out.push(`막힌 사유: [${d.blocked.label}] ${d.blocked.reason}${d.blocked.files?.length ? ` (${d.blocked.files.join(', ')})` : ''}`);
+  if (d.cleaned) out.push(`정리함: ${d.cleaned.at} — ${cleanedText(d.cleaned)}`);
   if (d.imported) out.push(`가져옴: ${d.imported.mode === 'branch' ? `브랜치 ${d.imported.branch}` : `작업 트리에 적용 (${(d.imported.files || []).join(', ') || '변경 없음'})`}`);
   out.push(`지금: ${h.waiting || '-'}`);
   if (h.next) out.push(`다음: ${h.next}`);
@@ -176,7 +187,7 @@ switch (cmd) {
     console.log(`서버: ${base} (응답함)`);
     console.log(
       tasks.length
-        ? table(['작업', '상태', '회차', '조건 충족', '비용', '경과', '제목'], tasks.map((t) => [t.id, t.statusText, `${t.round}/${t.maxRounds}`, `${t.met}/${t.total}`, money(t.usd, t.usdUnknown), dur(t.elapsedMs), t.title]))
+        ? table(['작업', '상태', '회차', '조건 충족', '비용', '경과', '제목'], tasks.map((t) => [t.id, t.cleaned ? `${t.statusText} · 정리함` : t.statusText, `${t.round}/${t.maxRounds}`, `${t.met}/${t.total}`, money(t.usd, t.usdUnknown), dur(t.elapsedMs), t.title]))
         : '(작업 없음)',
     );
     break;
@@ -223,6 +234,32 @@ switch (cmd) {
     console.log(`${id} ${r.statusText} — ${im.mode === 'branch' ? `원본에 브랜치 ${im.branch} (${String(im.commit).slice(0, 10)})` : `원본 작업 트리에 적용: ${(im.files || []).join(', ') || '변경 없음'}`}`);
     break;
   }
+  case 'cleanup': {
+    let ids;
+    if (rest[0] === '--done') {
+      const repo = need(rest[1], '저장소 경로');
+      const want = new Set([path.resolve(repo)]);
+      try {
+        want.add(fs.realpathSync(repo));
+      } catch {}
+      const { tasks } = await api('GET', '/api/tasks');
+      ids = tasks.filter((t) => want.has(t.repo) && (t.status === 'DONE' || t.status === 'ABORTED') && !t.cleaned).map((t) => t.id).reverse();
+      if (!ids.length) {
+        console.log(`정리할 끝난 작업 없음: ${repo}`);
+        break;
+      }
+    } else ids = [need(rest[0], '작업 id')];
+    let failed = 0;
+    for (const id of ids) {
+      const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/cleanup`, undefined, { quiet: ids.length > 1 });
+      if (r.error) {
+        failed++;
+        console.log(`${id} 정리 실패 — ${oneLine(r.error)}`);
+      } else console.log(`${id} 정리함 — ${cleanedText(r.cleaned)}`);
+    }
+    if (failed) process.exit(1);
+    break;
+  }
   case 'diff': {
     const id = need(rest[0], '작업 id');
     const q = rest[1] ? `?file=${encodeURIComponent(rest[1])}` : '';
@@ -248,5 +285,5 @@ switch (cmd) {
     console.log(screen(rest[0]));
     break;
   default:
-    die(`알 수 없는 명령: ${cmd ?? '(없음)'}\n명령: status [id] | create <파일|-> | wait <id> | abort <id> | retry <id> | import <id> patch|branch | diff <id> [파일] | call <id> <n> | url [id]`);
+    die(`알 수 없는 명령: ${cmd ?? '(없음)'}\n명령: status [id] | create <파일|-> | wait <id> | abort <id> | retry <id> | import <id> patch|branch | cleanup <id> | cleanup --done <저장소> | diff <id> [파일] | call <id> <n> | url [id]`);
 }

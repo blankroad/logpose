@@ -108,6 +108,7 @@ create → 회차 r:
 오류·시간 초과·진행 불가·비용 한도 → BLOCKED (사유, 다시 시도 또는 중단)
 중단 → ABORTED (프로세스 그룹이 사라진 것을 확인한 뒤)
 READY·LIMIT → 가져오기 (patch | branch) → DONE
+DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브랜치를 지움, 상태는 그대로, 기록은 남김)
 ```
 
 | 상태 | 뜻 |
@@ -116,9 +117,10 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 | `READY` | 통합 준비됨: 마지막 중재가 fix 판정도 수정 항목도 내지 않음 |
 | `LIMIT` | 한도 도달: `maxRounds`회차 중재 뒤에도 수정 항목이나 린트 새 위반이 남음 |
 | `BLOCKED` | 막힘. 사유 코드: `format` 형식 오류 2회 연속, `budget` 비용 한도, `timeout` 시간 초과, `restart` 재시작으로 끊김, `agent` 에이전트 진행 불가(반환의 `blocked` 또는 CLI 실패), `check` 검사 명령 실행 불가(띄울 수 없음, exit 126·127), `lint` 린트 명령 실행 불가(시작 상태 사본을 만들 수 없음, 띄울 수 없음, exit 126·127, 신호로 끝남, 린트가 기존 파일을 바꿈, 린트 전에 격리 사본이 회차 결과와 다름), `reap` 중단 정리 실패, `error` 그 밖의 오류 |
-| `ABORTED` | 중단됨 (격리 사본은 남음) |
+| `ABORTED` | 중단됨 (격리 사본은 정리할 때까지 남음) |
 | `DONE` | 가져옴 |
 
+- **정리**: 끝난 작업(DONE·ABORTED)만 사용자가 정리한다(자동 정리는 없다). 격리 사본(`work/<id>`)과 남은 시작 상태 사본을 지우고, `branch`로 가져온 작업이면 원본의 `logpose/<id>` 브랜치가 원본의 현재 HEAD에 이미 합쳐졌을 때만(HEAD의 조상인지로 판단하고 upstream 설정은 보지 않는다. 지우기 직전에 다시 확인하고 그 사이 끝 커밋이 바뀌었으면 남긴다) 지운다. 합쳐지지 않았거나 체크아웃된 브랜치, 원본이 없어진 경우는 남기고 이유를 적는다. 원본의 다른 브랜치·작업 트리·index·HEAD와 작업 기록(상태 파일·호출 로그)은 그대로다. 결과는 상태 파일의 `cleaned: {at, removed: [...], kept: [{what, reason}]}`이고, 다시 정리하면 남은 것만 다시 시도한다. 정리한 작업은 상세·호출·지적은 그대로 보이고 diff는 볼 수 없다. READY·LIMIT·BLOCKED는 가져오기 전 결과가 격리 사본에 있어 정리할 수 없다(409).
 - **호출**: 단계마다 호출 하나. 번호·회차·역할·종류·모델·시도·시각·종료 코드·토큰·비용·세션 id·상태(`ok`·`invalid`·`failed`·`timeout`·`aborted`·`interrupted`·`blocked`)·구조화 반환을 남긴다.
 - **구조화 반환**: 구현·수정 `{brief, summary, changedFiles, tests[{condition, file, name}], outOfScope, blocked, blockedReason}`, 검증 `{verdict, conditions[{id, status: met|unmet|unknown, brief, evidence}], findings[{id, condition, severity: blocking|nonblocking|outOfScope, criterion, file, line, brief, text, reason, repro}], rechecks[{fix, status: fixed|unfixed|unknown, evidence}]}`(`rechecks`: 2회차부터 지시문에 보인 지난 회차 수정 id마다 정확히 한 항목, 빠진 id·없는 id·중복은 형식 오류. 1회차와 지난 회차 수정 항목이 없으면 빈 배열), 중재 `{brief, decisions[{finding, decision: fix|hold|record, criterion, brief, reason}], fixes[{id, findings, condition, brief, instruction}], summary}`. `brief`는 현황판이 원문 대신 보이는 한 줄 요약(60자 안팎, 길이는 검사하지 않음)이다. 스키마(`src/prompts.js`)는 claude `--json-schema`와 codex `--output-schema`에 그대로 넘긴다.
 - **형식 검사**: 스키마(필수·타입·추가 필드)와 참조(작업 파일에 있는 조건 id, review 조건마다 판정, 그 회차의 지적 id, fix 판정 지적은 모두 수정 항목에)를 본다. 틀리면 오류 목록을 붙여 같은 호출을 한 번 더 부르고, 또 틀리면 BLOCKED(`format`). 검증 지적 id는 앱이 `R<검증자>-<회차>-<순번>`으로 다시 매긴다.
@@ -162,9 +164,9 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 
 `http://127.0.0.1:4777/#/<작업 id>`. 진행 중인 작업이 있으면 2초마다, 없으면 10초마다 다시 읽는다.
 
-- **왼쪽**: 저장소(작업 파일의 `repo`)마다 묶음 하나와 그 밑의 작업(상태·회차·작업 id·조건 충족 수). 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위. 묶음 제목은 저장소 이름(겹치면 상위 폴더까지), 마우스를 올리면 저장소 경로.
+- **왼쪽**: 저장소(작업 파일의 `repo`)마다 묶음 하나와 그 밑의 작업(상태·회차·작업 id·조건 충족 수). 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위. 묶음 제목은 저장소 이름(겹치면 상위 폴더까지), 마우스를 올리면 저장소 경로. 정리한 작업은 묶음 맨 아래 "정리한 작업 n개" 한 줄로 접힌다(누르면 펼침).
 - **요약과 원문**: 판정 근거·지적·중재 이유·수정 지시는 에이전트가 쓴 한 줄 요약(`brief`)으로 보인다. 글 끝에 ▸가 있으면 원문이 따로 있다: 마우스를 올리면 툴팁으로, 누르거나 키보드(Tab → Enter·Space)로 펼치면 그 아래에 전체가 보인다. `brief`가 없는 예전 작업은 원문 첫 줄을 60자에서 잘라 보인다. 펼친 칸은 다시 읽어도 열려 있다.
-- **맨 위**: 제목과 메타 한 줄(작업 id·상태·회차 n/최대·경과·비용), **지금** 칸 — 조건 충족 수, 지금 실행 중인 역할과 경과, 그 아래 최근 활동과 "마지막 활동 n초 전"(에이전트는 도구 호출·명령 같은 최근 단계, 검사·린트 명령은 출력 마지막 1~2줄. 격리 사본·시작 상태 사본 경로는 상대 경로로), 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch). `lint`가 있는 작업은 **린트** 한 줄(마지막 린트 결과 "새 위반 n · 기존 위반 m · k회차" 또는 "아직 안 돎")이 더 보이고, 새 위반이 있으면 펼쳐서 줄 원문을 본다.
+- **맨 위**: 제목과 메타 한 줄(작업 id·상태·회차 n/최대·경과·비용), **지금** 칸 — 조건 충족 수, 지금 실행 중인 역할과 경과, 그 아래 최근 활동과 "마지막 활동 n초 전"(에이전트는 도구 호출·명령 같은 최근 단계, 검사·린트 명령은 출력 마지막 1~2줄. 격리 사본·시작 상태 사본 경로는 상대 경로로), 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch / 끝난 작업의 정리 — 확인 창에 지울 격리 사본 경로·크기와 브랜치 이름). 정리한 작업은 제목 아래에 "정리함 · 시각"과 지운 것·남긴 것(이유) 한 줄. `lint`가 있는 작업은 **린트** 한 줄(마지막 린트 결과 "새 위반 n · 기존 위반 m · k회차" 또는 "아직 안 돎")이 더 보이고, 새 위반이 있으면 펼쳐서 줄 원문을 본다.
 - **완료 조건**: 조건마다 한 줄 — 지금 상태, 증거 n/m, 지금 회차의 검사·검증1·검증2. 줄을 펼치면 조건 원문, 그 조건의 과정(시각순: 구현의 시험, 검사, 검증 판정·지적, 중재, 수정 지시)과 연결된 파일(누르면 diff).
 - **통합 준비됨까지 남은 것**: 기다리는 판정과 아직 풀리지 않은 수정 항목, 린트 새 위반(줄 원문). "조건 밖으로 남는 것 n건"(보류·기록·비차단·범위 밖)은 접힌 칸.
 - **지적**: 지금 손이 가는 것(중재 전·수정 대기·재확인 중·해결 안 됨)만. 전체 표(조건·위치·출처·중재 판정·지금)는 "지적 전체 n건" 접힌 칸. 요약을 누르면 원문이 펼쳐지고, 번호를 누르면 상세 패널이 열린다.
@@ -173,8 +175,8 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 - **오른쪽**: 변경 파일(관련 조건·+/−, 누르면 diff). 마지막으로 구현·수정이 끝난 회차 기준이라 도는 중인 변경은 보이지 않는다. 목적·비범위·소유 경로·검사 명령·역할·한도·위치(원본·기준 커밋·격리 사본)는 "작업 정보" 접힌 칸.
 - 상세 패널: 호출(위에 상태·모델·시간·비용·토큰과 반환 요약, 접힌 칸에 보낸 지시·구조화 반환 원문·출력·실행 정보. 진행 중이면 출력을 펼친 채 1초마다 끝부분을 다시 읽음), 지적의 과정(내용·이유·재현 원문은 펼치기), 파일 diff. 출력은 claude stream-json·codex JSONL 이벤트를 사람이 읽는 줄(시작·메시지·도구 호출·도구 결과·권한 거부·끝)로 바꿔 보인다.
 - **우클릭 메뉴**: 누른 자리에 맞는 메뉴가 뜬다. 키보드는 메뉴 키나 Shift+F10으로 열고 화살표·Enter·Esc로 쓴다. 글자를 선택해 두었으면 맨 위에 "선택한 글자 복사". Shift+우클릭은 브라우저 기본 메뉴.
-  - 저장소 묶음: 경로 복사.
-  - 작업 줄: 열기, ID 복사, 그 작업의 상태별 동작(중단 / 다시 시도 / 가져오기, 확인창을 거침). 본문 제목 줄도 같다(열기 빼고).
+  - 저장소 묶음: 경로 복사, 끝난 작업 모두 정리(정리 안 한 DONE·ABORTED가 있을 때, 확인 창에 대상 n개).
+  - 작업 줄: 열기, ID 복사, 그 작업의 상태별 동작(중단 / 다시 시도 / 가져오기 / 정리, 확인창을 거침). 본문 제목 줄도 같다(열기 빼고).
   - 본문 항목(조건·기다리는 것·남은 것·지적·회차): 펼치기·접기, 상세 열기, 연결 파일 diff, 요약·원문 복사. 기록 행은 호출 상세.
   - 변경 파일: diff 보기, 경로 복사, 전체 diff. 작업 정보의 줄은 그 값 복사(목록은 한 줄에 하나, 기준 커밋은 전체).
   - 상세 패널: 지시문·결과·지적 원문·패치 복사, 닫기.
@@ -186,14 +188,16 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 
 | 요청 | 응답 |
 | --- | --- |
-| `GET /api/tasks` | `{tasks: [{id, title, repo, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, usdUnknown, callCount, createdAt, updatedAt, actions}]}` (`actions`: 그 상태에서 할 수 있는 동작 `[{op, mode?, label}]`, `headline.actions`와 같음) |
+| `GET /api/tasks` | `{tasks: [{id, title, repo, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, usdUnknown, callCount, cleaned, createdAt, updatedAt, actions}]}` (`actions`: 그 상태에서 할 수 있는 동작 `[{op, mode?, label}]`, `headline.actions`와 같음. `cleaned`: 정리 기록 또는 `null`) |
 | `POST /api/tasks` (작업 파일) | 201 `{id, status: "RUNNING"}`. 작업 파일 오류는 400 `{error, errors: [{field, message}]}` |
 | `GET /api/tasks/:id` | 목록 한 줄 + `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작), `changes`, `imported`, `lint`(`lint`가 없는 작업은 `null`, 있으면 `{command, ran, round, call, new, existing, text, lines}`: 마지막 린트 결과와 새 위반 줄 원문) |
 | `GET /api/tasks/:id/calls/:n` | `{call, prompt, result, raw, lines}` (`lines`: 로그 끝 64KiB) |
-| `GET /api/tasks/:id/diff[?file=]` | `{files: [{path, status, add, del, conditions}], add, del, tree, file, patch, truncated}` (시작 상태 대비, 마지막으로 저장된 회차까지) |
+| `GET /api/tasks/:id/diff[?file=]` | `{files: [{path, status, add, del, conditions}], add, del, tree, file, patch, truncated}` (시작 상태 대비, 마지막으로 저장된 회차까지). 정리한 작업은 410 `{error: "정리한 작업이라 diff를 볼 수 없습니다(격리 사본을 지움)", cleaned}` |
 | `POST /api/tasks/:id/abort` | RUNNING·BLOCKED → 200 목록 한 줄. `status`는 중단 처리 뒤의 실제 상태: BLOCKED는 바로 ABORTED, RUNNING은 엔진이 멈춘 뒤의 상태(보통 ABORTED, 프로세스 정리를 확인하지 못하면 BLOCKED(`reap`), 그 사이 끝났으면 그 상태) |
 | `POST /api/tasks/:id/retry` | BLOCKED → 202 `{id, status: "RUNNING"}` |
 | `POST /api/tasks/:id/import` `{mode: "patch" \| "branch"}` | READY·LIMIT → 200 목록 한 줄 + `imported` |
+| `GET /api/tasks/:id/cleanup` | 정리 미리 보기(아무것도 바꾸지 않음): DONE·ABORTED → 200 `{id, status, cleaned, remove: [{what, path?, bytes?, branch?}], keep: [{what, reason}]}` (`bytes`: 격리 사본 크기, 3초 안에 못 재면 `null`) |
+| `POST /api/tasks/:id/cleanup` | 정리: DONE·ABORTED → 200 목록 한 줄(`cleaned: {at, removed, kept}`). 다시 부르면 남은 것만 다시 시도. 그 밖의 상태는 409와 이유 |
 
 405는 `/api/tasks`에 GET·POST 밖의 메서드, 화면 경로에 GET·HEAD 밖의 메서드를 보냈을 때뿐이다. 없는 작업과, `/api/tasks/:id` 아래의 다른 메서드·경로는 404(예: `DELETE /api/tasks/T-0001`, `GET …/abort`). 잘못된 JSON·`import`의 `mode`는 400, 그 상태에서 할 수 없는 동작·가져오기 거부는 409.
 
@@ -206,7 +210,7 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
   tasks/<id>/calls/<n>.log        실시간 출력 원문 (claude stream-json · codex JSONL · 검사 출력)
   tasks/<id>/calls/<n>.json       구조화 반환 (해석 실패면 원문)
   tasks/<id>/calls/<n>.schema.json, <n>.out.txt   codex의 --output-schema 파일과 -o 마지막 메시지
-  work/<id>/                      격리 사본 (git 저장소)
+  work/<id>/                      격리 사본 (git 저장소, 정리하면 지움)
   work/<id>.lint-start/           린트 관문의 시작 상태 사본 (시작 상태 린트를 돌리는 동안만)
 ```
 

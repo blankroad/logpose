@@ -41,11 +41,15 @@ test('3·L3 C1·C5·L7 C1·C2: 맨 위 — 제목 아래 메타 한 줄(진행 �
   assert.match(b, /class="quiet" data-act="action" data-op="abort"/);
   assert.match(text(b), /^2회차 중재에서 막힘 · 형식 오류 — 형식 오류 2회 연속 \(med\)/);
   assert.match(text(b), /다음 단계 다시 시도하면 막힌 단계\(2회차 중재\)부터/);
+  // 끝난 상태: 정리(약한 버튼) 하나뿐, 정리했으면 버튼 없음 (L8)
+  const only = (html) => [...html.matchAll(/data-act="action" data-op="(\w+)"/g)].map((m) => m[1]);
   const ab = R.nowBox(detail({ ...ready.st, status: 'ABORTED' }));
-  assert.doesNotMatch(ab, /data-act="action"/);
+  assert.deepEqual(only(ab), ['cleanup']);
+  assert.match(ab, /class="quiet" data-act="action" data-op="cleanup"/);
   assert.match(text(ab), /중단됨/);
+  assert.deepEqual(only(R.nowBox(detail({ ...ready.st, status: 'ABORTED', cleaned: { at: 'x', removed: [], kept: [] } }))), []);
   const dn = R.nowBox(detail({ ...ready.st, status: 'DONE', imported: { mode: 'branch', branch: 'logpose/T-0001' } }));
-  assert.doesNotMatch(dn, /data-act="action"/);
+  assert.deepEqual(only(dn), ['cleanup']);
   assert.match(text(dn), /가져옴 — 브랜치 logpose\/T-0001/);
 });
 const COND = '<details class="cond"';
