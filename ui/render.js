@@ -26,6 +26,8 @@ export function since(ms) {
   if (s < 3600) return `${Math.floor(s / 60)}m${pad(s % 60)}s`;
   return `${Math.floor(s / 3600)}h${pad(Math.floor((s % 3600) / 60))}m`;
 }
+/** 실행 중 경과: 화면이 그린 뒤 1초마다 app.js가 data-ms 기준으로 다시 쓴다(갱신 주기 2초와 무관하게 1초씩) */
+const tick = (ms) => `<span class="el"${Number.isFinite(ms) ? ` data-ms="${Math.floor(ms)}"` : ''}>${esc(since(ms))}</span>`;
 /** 마지막 활동 n초 전 */
 const ago = (ms) => (ms == null || !Number.isFinite(ms) ? '' : ms < 60_000 ? `${Math.floor(ms / 1000)}초 전` : `${Math.floor(ms / 60_000)}분 전`);
 
@@ -137,8 +139,8 @@ function liveBlock(l) {
   // 호출이 여럿(검증1·2)이면 역할마다 그 호출의 경과: '검증1 5m00s · 검증2 5s 판정 중'
   const head =
     l.calls.length > 1
-      ? `${l.calls.map((c) => `${esc(ROLE_KO[c.role] || c.role)} <span class="el">${esc(since(c.elapsedMs))}</span>`).join(' · ')} ${esc(l.doing ?? '')}`
-      : `${esc(l.text)} <span class="el">· ${esc(since(l.elapsedMs ?? l.calls[0]?.elapsedMs))}</span>`;
+      ? `${l.calls.map((c) => `${esc(ROLE_KO[c.role] || c.role)} ${tick(c.elapsedMs)}`).join(' · ')} ${esc(l.doing ?? '')}`
+      : `${esc(l.text)} · ${tick(l.elapsedMs ?? l.calls[0]?.elapsedMs)}`;
   return `<div class="live"><div class="big">${head}</div>${acts.length ? `<ul class="act">${acts.join('')}</ul>` : ''}</div>`;
 }
 

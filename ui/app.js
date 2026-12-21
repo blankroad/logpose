@@ -83,7 +83,14 @@ function setParts(el, parts) {
 }
 
 // ───────────── 그리기 ─────────────
+// 실행 중 경과(.el[data-ms])는 그린 시각부터 1초마다 다시 쓴다
+let drawnAt = Date.now();
+setInterval(() => {
+  for (const el of document.querySelectorAll('.el[data-ms]')) el.textContent = R.since(Number(el.dataset.ms) + Date.now() - drawnAt);
+}, 1000);
+
 function draw() {
+  drawnAt = Date.now();
   setHtml($('#list'), 'list', R.taskList(S.list, S.id));
   const running = S.list.filter((t) => t.status === 'RUNNING').length;
   $('#sum').textContent = `작업 ${S.list.length} · 진행 중 ${running}`;

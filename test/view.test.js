@@ -352,7 +352,7 @@ test('L3 F1: 검증1·2를 한 줄에 묶어도 경과는 호출마다 그 호�
   one.calls.find((c) => c.n === runningN(one, 'rev2')).startedAt = new Date(now - 5_000).toISOString();
   const [o] = V.headline(one, { now }).live;
   assert.deepEqual([o.text, o.elapsedMs, o.calls.map((c) => c.role)], ['검증2 판정 중', 5_000, ['rev2']]);
-  assert.match(R.nowBox(V.taskDetail(one, { now })), /<div class="big">검증2 판정 중 <span class="el">· 5s<\/span><\/div>/);
+  assert.match(R.nowBox(V.taskDetail(one, { now })), /<div class="big">검증2 판정 중 · <span class="el" data-ms="5000">5s<\/span><\/div>/);
 });
 
 test('L3 F2: 검사 실패가 중재 전 review 조건의 대기·판정 갈림을 덮지 않는다 — 표와 상단 집계가 같은 판정, 검사 결과는 머리와 check 조건 줄에', () => {
