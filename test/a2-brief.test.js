@@ -3,10 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as E from '../src/engine.js';
-import { buildPrompt, schemaFor, validateResult } from '../src/prompts.js';
+import { buildPrompt, schemaFor } from '../src/prompts.js';
 import { load, save } from '../src/store.js';
 import * as V from '../src/view.js';
-import { allMet, finding, implOk, medNone, taskFile } from './helpers.js';
+import { allMet, finding, implOk, medNone, taskFile, validateResult } from './helpers.js';
 import { rewind, richRounds, richTask, runScenario, withoutBrief } from './v2-fixture.js';
 
 const ROLES = ['impl', 'fix', 'rev1', 'rev2', 'med'];
@@ -124,7 +124,9 @@ test('2: 지적·남은 것·회차·지금 칸의 짝. 원문 문자열 필드(
   assert.equal(f.fix.say.brief, '만료 비교를 잠금 판정과 같게 맞춘다');
   assert.equal(f.fix.say.full, f.fix.instruction);
   assert.equal(f.followUp.evidence.rev1, null, '아직 안 온 판정');
-  assert.equal(f.followUp.evidence.rev2.brief, '시간이 지나면 풀리고 1회부터 다시 세는 것을 확인함');
+  // 재검증 근거는 그 검증의 수정 재확인(rechecks): 'F1 고쳐짐 — 근거'
+  assert.equal(f.followUp.evidence.rev2.brief, 'F1 고쳐짐 — 시험 "정확히 15분"이 경계 시각의 실패를 1회로 센다');
+  assert.equal(f.now, 'resolved');
 
   const [l] = d.remaining.toReady.openFixes;
   assert.deepEqual([l.id, l.say, l.fix.say], ['R2-2-1', f.say, f.fix.say]);

@@ -155,12 +155,12 @@ export function eventLines(ev, { root = '' } = {}) {
   return out ?? [line('event', `(${ev.type ?? '이벤트'})`)];
 }
 
-/** 로그 한 줄 → 줄 배열 (JSON 객체 줄은 이벤트로, 그 밖은 원문 줄, 빈 줄은 없음) */
-function lineOf(raw, opts) {
+/** 로그 한 줄 → 줄 배열 (JSON 객체 줄은 이벤트로, 그 밖은 원문 줄, 빈 줄은 없음). opts.raw면 JSON 줄도 원문 줄로(셸 명령 출력) */
+function lineOf(raw, opts = {}) {
   const l = raw.replace(/\r$/, '');
   if (!l.trim()) return [];
   let ev;
-  if (l.trimStart().startsWith('{')) {
+  if (!opts.raw && l.trimStart().startsWith('{')) {
     try {
       ev = JSON.parse(l);
     } catch {}
@@ -219,21 +219,200 @@ const cutTo = (s, max) => {
   return cs.length > max ? `${cs.slice(0, max - 1).join('')}…` : cs.join('');
 };
 
-/** 격리 사본 안 절대 경로 → 저장소 상대 경로 (root 자체는 '.') */
+const PATH_CH = '[\\p{L}\\p{N}_.~-]'; // 경로 이름 글자 (이 앞뒤에 붙은 일치는 다른 경로의 일부)
+const reEscape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * 격리 사본 안 절대 경로 → 저장소 상대 경로 (root 자체는 '.').
+ * root: 경로 하나 또는 여럿(설정 경로와 심볼릭 링크를 푼 물리 경로). 완전한 경로 접두사만(앞뒤가 경로 이름 글자가 아님),
+ * 한 자리에 여러 경로가 맞으면 더 긴 것을 먼저 적용한다
+ */
 export function relPath(s, root) {
-  let out = String(s ?? '');
-  const r = String(root || '').replace(/[\\/]+$/, '');
-  if (!r) return out;
-  for (const base of new Set([r, r.replace(/^\/private(?=\/)/, '')])) {
-    out = out.split(`${base}/`).join('').split(base).join('.');
+  const out = String(s ?? '');
+  const bases = [...new Set([root].flat().flatMap((r) => {
+    const b = String(r || '').replace(/[\\/]+$/, '');
+    return b ? [b, b.replace(/^\/private(?=\/)/, '')] : [];
+  }))].sort((a, b) => b.length - a.length);
+  if (!bases.length) return out;
+  const key = bases.join('\0');
+  if (relRe.key !== key) Object.assign(relRe, { key, re: new RegExp(`(?<!${PATH_CH}|/)(?:${bases.map(reEscape).join('|')})(?:/|(?!${PATH_CH}))`, 'gu') });
+  return out.replace(relRe.re, (m) => (m.endsWith('/') ? '' : '.'));
+}
+const relRe = { key: null, re: null }; // 마지막에 만든 정규식 (같은 사본의 줄마다 다시 만들지 않는다)
+
+/**
+ * 셸 감싸기(bash -lc '…' · "…")를 벗긴 명령: -c 인자(셸 단어 하나)의 인용을 셸처럼 푼다 — '…'\''…' 같은 이어 붙인 인용도.
+ * 한 단어가 아니거나(인용 밖 공백·연산자) 인용 밖 치환이 있으면 감싼 그대로
+ */
+function bareCommand(cmd) {
+  const s = String(cmd ?? '');
+  const m = /^\s*(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+([\s\S]*?)\s*$/.exec(s);
+  if (!m) return s;
+  const w = m[1];
+  let out = '';
+  for (let i = 0; i < w.length; ) {
+    const c = w[i];
+    if (c === "'") {
+      const e = w.indexOf("'", i + 1);
+      if (e < 0) return s;
+      out += w.slice(i + 1, e);
+      i = e + 1;
+    } else if (c === '"') {
+      let j = i + 1;
+      for (; j < w.length && w[j] !== '"'; j++) {
+        if (w[j] === '\\' && '$`"\\\n'.includes(w[j + 1] ?? '') && w[++j] === '\n') continue; // 줄 잇기는 빠진다
+        out += w[j];
+      }
+      if (j >= w.length) return s;
+      i = j + 1;
+    } else if (c === '\\') {
+      if (w[i + 1] !== '\n') out += w[i + 1] ?? '';
+      i += 2;
+    } else if (/[\s;&|<>()$`]/.test(c)) return s;
+    else out += w[i++];
   }
   return out;
 }
 
-/** 셸 감싸기(bash -lc "…")를 벗긴 명령 */
-function bareCommand(cmd) {
-  const m = /^\s*(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1\s*$/.exec(String(cmd ?? ''));
-  return m ? m[2] : String(cmd ?? '');
+/**
+ * s[i]에서 시작하는 인용·치환 하나의 끝(다음 위치). 닫히지 않으면 s.length.
+ * '…' · $'…' · "…"(안의 치환 포함) · `…` · $(…)·$((…)) · ${…}(안의 인용·치환 포함). 해당 없으면 -1
+ */
+function skipQuoted(s, i) {
+  const c = s[i];
+  if (c === "'") {
+    const e = s.indexOf("'", i + 1);
+    return e < 0 ? s.length : e + 1;
+  }
+  if (c === '$' && s[i + 1] === "'") {
+    for (let j = i + 2; j < s.length; j++) {
+      if (s[j] === '\\') j++;
+      else if (s[j] === "'") return j + 1;
+    }
+    return s.length;
+  }
+  if (c === '`') {
+    for (let j = i + 1; j < s.length; j++) {
+      if (s[j] === '\\') j++;
+      else if (s[j] === '`') return j + 1;
+    }
+    return s.length;
+  }
+  if (c === '"') {
+    for (let j = i + 1; j < s.length; ) {
+      if (s[j] === '\\') j += 2;
+      else if (s[j] === '"') return j + 1;
+      else if (s[j] === '`' || (s[j] === '$' && (s[j + 1] === '(' || s[j + 1] === '{'))) j = skipQuoted(s, j);
+      else j++;
+    }
+    return s.length;
+  }
+  if (c === '$' && s[i + 1] === '(') return skipParen(s, i);
+  if (c === '$' && s[i + 1] === '{') {
+    // 치환 안: 여는 괄호 깊이를 세고, 인용·이스케이프·안쪽 치환은 통째로 건너뛴다 (공백·따옴표는 바깥 단어의 끝이 아니다)
+    let depth = 1;
+    for (let j = i + 2; j < s.length; ) {
+      const d = s[j];
+      if (d === '\\') j += 2;
+      else if (isQuote(s, j)) j = skipQuoted(s, j);
+      else {
+        if (d === '{') depth++;
+        else if (d === '}' && --depth === 0) return j + 1;
+        j++;
+      }
+    }
+    return s.length;
+  }
+  return -1;
+}
+
+const isQuote = (s, j) => s[j] === "'" || s[j] === '"' || s[j] === '`' || (s[j] === '$' && (s[j + 1] === "'" || s[j + 1] === '(' || s[j + 1] === '{'));
+const KEEP_CMD = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time']); // 뒤 단어가 여전히 명령 자리인 예약어
+const WORD = /[^\s;&|()<>'"`\\$]+/y;
+
+/**
+ * s[i]의 $( … ) (또는 $(( … ))) 끝. 괄호 깊이를 세고 인용·이스케이프·안쪽 치환은 통째로 건너뛴다.
+ * case … in의 패턴을 닫는 ')'(와 패턴 앞의 선택적 '(')는 치환의 괄호가 아니다: 명령 자리의 case부터 esac까지
+ * 대상 단어 → in → 패턴 → 몸(;; ;& ;;& 뒤 다시 패턴)을 따라간다. 닫히지 않으면 s.length
+ */
+function skipParen(s, i) {
+  let depth = 1;
+  const cases = []; // 열린 case: { depth, at: 'subj' | 'head' | 'pat' | 'body' }
+  let cmd = true; // 다음 단어가 명령 자리인가 (예약어로 읽힌다)
+  for (let j = i + 2; j < s.length; ) {
+    const d = s[j];
+    const c = cases.at(-1)?.depth === depth ? cases.at(-1) : null;
+    const subj = c?.at === 'subj' && !/[\s;&|()<>]/.test(d); // 대상 단어 (인용·치환이어도) — 예약어로 읽지 않는다
+    if (subj) c.at = 'head';
+    if (/\s/.test(d)) {
+      if (d === '\n') cmd = true;
+      j++;
+    } else if (d === ';') {
+      const n = s[j + 1] === ';' ? (s[j + 2] === '&' ? 3 : 2) : s[j + 1] === '&' ? 2 : 1;
+      if (n > 1 && c?.at === 'body') c.at = 'pat';
+      j += n;
+      cmd = true;
+    } else if (d === '&' || d === '|') {
+      j++;
+      cmd = true;
+    } else if (d === '(' || d === ')') {
+      if (c?.at === 'pat') {
+        if (d === ')') c.at = 'body'; // 패턴 끝
+      } else if (d === '(') depth++;
+      else if (--depth === 0) return j + 1;
+      j++;
+      cmd = true;
+    } else if (d === '\\' || isQuote(s, j)) {
+      j = d === '\\' ? j + 2 : skipQuoted(s, j);
+      cmd = false;
+    } else if (d === '<' || d === '>' || d === '$') {
+      j++;
+      cmd = false;
+    } else {
+      WORD.lastIndex = j;
+      const w = WORD.exec(s)[0];
+      const e = j + w.length;
+      const bare = (j === i + 2 || /[\s;&|()]/.test(s[j - 1])) && (e >= s.length || /[\s;&|()<>]/.test(s[e])); // 단어 전체
+      const at = subj ? 'subj' : c?.at;
+      if (bare && w === 'case' && cmd && at !== 'pat') cases.push({ depth, at: 'subj' });
+      else if (bare && w === 'in' && at === 'head') c.at = 'pat';
+      else if (bare && w === 'esac' && (at === 'pat' || (at === 'body' && cmd))) cases.pop();
+      cmd = bare && cmd && KEEP_CMD.has(w);
+      j = e;
+    }
+  }
+  return s.length;
+}
+
+/** here-string 인자(셸 단어 하나)의 끝: 인용 안 된 글자·인용·이스케이프·치환을 이어 붙인 것. 공백·; & | < > ( )에서 끝난다 */
+function wordEnd(s, i) {
+  while (i < s.length) {
+    if (s[i] === '\\') i += 2;
+    else if (/[\s;&|<>()]/.test(s[i])) break;
+    else {
+      const e = skipQuoted(s, i);
+      i = e < 0 ? i + 1 : e;
+    }
+  }
+  return Math.min(i, s.length);
+}
+
+/** here-string(<<<) 인자 단어를 통째로 '<<< …'로 */
+function maskHereStrings(s) {
+  let out = '';
+  let from = 0;
+  for (let at = s.indexOf('<<<'); at >= 0; at = s.indexOf('<<<', from)) {
+    const w = at + 3 + /^\s*/.exec(s.slice(at + 3))[0].length;
+    const end = wordEnd(s, w);
+    if (end === w) {
+      out += s.slice(from, w);
+      from = w;
+      continue;
+    }
+    out += `${s.slice(from, at)}<<< …`;
+    from = end;
+  }
+  return out + s.slice(from);
 }
 
 /**
@@ -241,7 +420,7 @@ function bareCommand(cmd) {
  * 길이 제한(cutTo)보다 먼저 해서 짧은 첫 줄 뒤 본문이 자리를 채우지 않게 한다. 뒤에 줄이 더 있으면 ' …'
  */
 export function commandHead(cmd) {
-  const s = String(cmd ?? '').replace(/<<<\s*(?:\$?'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\S+)/g, '<<< …');
+  const s = maskHereStrings(String(cmd ?? ''));
   const ls = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!ls.length) return '';
   return ls.length > 1 ? `${ls[0]} …` : ls[0];
@@ -267,12 +446,13 @@ const KEEP = 64; // 들고 있는 단계 수 상한 (넘으면 보일 후보만 
  * - lastAt·started: 실제로 보이는 활동(숨긴 구조화 반환·반환 JSON·같은 이벤트의 반복은 아님)만 갱신한다.
  *   lastAt은 그 줄의 이벤트 시각, 없으면 그 줄을 처음 본 시각(seenAt). 같은 줄을 다시 넣지 않으므로 다시 조회해도 바뀌지 않는다
  */
-export function activityTracker({ root = '', max = 3 } = {}) {
+export function activityTracker({ root = '', max = 3, shell = false } = {}) {
   let steps = [];
   let byId = new Map();
   let lastAt = null;
   let started = false;
   let seq = 0;
+  let prov = null; // 셸: 캐리지 리턴으로 갱신 중인, 아직 끝나지 않은 줄 { raw, text }
   const rel = (s) => relPath(s, root);
   const add = (st, id) => {
     st.seq = seq++;
@@ -291,11 +471,19 @@ export function activityTracker({ root = '', max = 3 } = {}) {
 
   /** 한 줄을 반영한다. 보이는 활동(단계를 더하거나 바꿈, 생각 중)이면 true — 그때만 started·lastAt을 갱신한다 */
   function one(l, seenAt) {
-    if (!isActivity(l)) return false;
-    const shown = apply(l);
+    if (shell ? l?.kind !== 'text' : !isActivity(l)) return false;
+    let same = false;
+    if (shell) {
+      // 끝난 줄이 쌓이는 중이던 줄을 대신한다 (뒤늦게 줄 끝만 온 같은 줄은 한 번만, 시각도 그대로)
+      const text = cutTo(rel(l.text), 100);
+      same = prov?.text === text;
+      prov = null;
+      add({ kind: 'out', text });
+    }
+    const shown = shell || apply(l);
     if (shown) {
       started = true;
-      lastAt = l.t ?? seenAt ?? lastAt;
+      if (!same) lastAt = l.t ?? seenAt ?? lastAt;
     }
     return shown;
   }
@@ -383,20 +571,37 @@ export function activityTracker({ root = '', max = 3 } = {}) {
       prune();
       return shown;
     },
+    /**
+     * 셸: 아직 끝나지 않은, 쌓이는 중인 줄(개행 전 출력·캐리지 리턴으로 갱신 중인 진행률, 없으면 null)을 맨 끝 줄로 잠시 보인다.
+     * 내용이 바뀌었을 때만 보이는 활동(true)으로 started·lastAt(seenAt)을 갱신한다
+     */
+    partial(raw, seenAt = null) {
+      if (!shell || raw == null) {
+        prov = null;
+        return false;
+      }
+      if (prov?.raw === raw) return false;
+      prov = { raw, kind: 'out', text: cutTo(rel(raw), 100) };
+      started = true;
+      lastAt = seenAt ?? lastAt;
+      return true;
+    },
     view() {
-      return { steps: picks().map((i) => ({ text: stepText(steps[i]), tone: toneOf(steps[i]) })), lastAt, started };
+      const shown = [...picks().map((i) => steps[i]), ...(prov ? [prov] : [])].slice(-max);
+      return { steps: shown.map((x) => ({ text: stepText(x), tone: toneOf(x) })), lastAt, started };
     },
   };
 }
 
-/** 호출 출력 줄 → 최근 활동 (activityTracker에 한 번에 넣은 결과): { steps, lastAt, started } */
-export function activity(lines, { root = '', seenAt = null, max = 3 } = {}) {
-  const t = activityTracker({ root, max });
+/** 호출 출력 줄 → 최근 활동 (activityTracker에 한 번에 넣은 결과): { steps, lastAt, started }. shell이면 출력 마지막 줄들(max 2) */
+export function activity(lines, { root = '', seenAt = null, max, shell = false } = {}) {
+  const t = activityTracker({ root, max: max ?? (shell ? SHELL_MAX : 3), shell });
   t.push(lines, seenAt);
   return t.view();
 }
 
 const EMPTY = Object.freeze({ steps: [], lastAt: null, started: false });
+const SHELL_MAX = 2; // 셸 호출(검사·린트)은 출력 마지막 2줄
 
 // ───────────── 로그 이어 읽기: 완전한 이벤트 줄 단위, 조각으로 읽어 파일 전체를 한꺼번에 올리지 않는다 ─────────────
 const CHUNK = 1024 * 1024; // 한 번에 읽는 양
@@ -422,6 +627,91 @@ function jsonStr(s, key, { last = false, from = 0 } = {}) {
     return body;
   }
 }
+const TIME_KEYS = ['timestamp', 'time', 'written_at']; // timeOf와 같은 필드·우선순위
+const CAP = 256; // 담아 두는 키·시각 값 길이 상한(바이트)
+
+/**
+ * 긴 이벤트 줄을 조각으로 받으며 최상위 객체의 시각 필드(TIME_KEYS)만 찾는다 — 잘려 나갈 가운데 구간도 훑는다.
+ * JSON 문자열·이스케이프·중첩 깊이를 바이트 단위로 따라가 조각 경계에 걸쳐도 이어 읽는다(구조 글자는 ASCII라 UTF-8에서도 안전).
+ * 같은 키가 여러 번이면 마지막 것(JSON.parse와 같다), 문자열이 아닌 값이면 없는 것으로. times() → { 키: 값 } (timeOf에 그대로)
+ */
+function topTimeScanner() {
+  const found = new Map();
+  let depth = 0;
+  let obj = false; // 최상위가 객체인가
+  let inStr = false;
+  let esc = false;
+  let expectKey = false; // 최상위 객체에서 다음 문자열이 키인가
+  let valuePending = false; // 최상위 키의 ':' 뒤 값 시작을 기다리는가
+  let lastKey = null;
+  let capture = null; // null | 'key' | 'val'
+  let cap = [];
+  let over = false;
+  const decode = () => {
+    const raw = Buffer.from(cap).toString('utf8');
+    try {
+      return JSON.parse(`"${raw}"`);
+    } catch {
+      return raw;
+    }
+  };
+  const isWs = (b) => b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d;
+  return {
+    feed(buf) {
+      for (let i = 0; i < buf.length; i++) {
+        const b = buf[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (b === 0x5c) esc = true;
+          else if (b === 0x22) {
+            inStr = false;
+            if (capture === 'key') lastKey = over ? null : decode();
+            else if (capture === 'val') found.set(lastKey, decode());
+            capture = null;
+            continue;
+          }
+          if (capture) {
+            if (cap.length < CAP) cap.push(b);
+            else over = true;
+          }
+          continue;
+        }
+        if (valuePending && depth === 1 && !isWs(b)) {
+          valuePending = false;
+          if (b !== 0x22) found.delete(lastKey); // 문자열이 아닌 값: timeOf는 건너뛴다
+          else if (TIME_KEYS.includes(lastKey)) {
+            inStr = true;
+            capture = 'val';
+            cap = [];
+            over = false;
+            continue;
+          }
+        }
+        if (b === 0x22) {
+          inStr = true;
+          capture = obj && depth === 1 && expectKey ? 'key' : null;
+          cap = [];
+          over = false;
+        } else if (b === 0x7b || b === 0x5b) {
+          if (depth === 0) obj = b === 0x7b;
+          depth++;
+          if (depth === 1) expectKey = true;
+        } else if (b === 0x7d || b === 0x5d) depth--;
+        else if (obj && depth === 1 && b === 0x3a) {
+          expectKey = false;
+          valuePending = true;
+        } else if (obj && depth === 1 && b === 0x2c) {
+          expectKey = true;
+          lastKey = null;
+        }
+      }
+    },
+    times() {
+      return Object.fromEntries(TIME_KEYS.filter((k) => found.has(k)).map((k) => [k, found.get(k)]));
+    },
+  };
+}
+
 /** JSON 글에서 "key": 뒤 수·참거짓·null 값 (마지막 것) */
 function jsonLit(s, key) {
   const all = [...s.matchAll(new RegExp(`"${key}"\\s*:\\s*(-?\\d+|true|false|null)`, 'g'))];
@@ -433,20 +723,20 @@ function jsonLit(s, key) {
  * 아주 긴 이벤트 줄(긴 명령 출력·도구 결과·파일 내용)의 머리·꼬리에서 활동에 필요한 필드만 살린 이벤트.
  * codex 명령(명령·id·종료 코드·상태), claude 도구 호출(이름·id·경로·명령)과 도구 결과(id·오류), 메시지 첫머리.
  * 긴 값 자체(출력·내용)는 싣지 않는다. 알 수 없는 모양이면 종류만 남긴다(활동이 아니다).
+ * ts: 줄 전체를 훑어 찾은 최상위 시각 필드(topTimeScanner) — 어떤 모양으로 살려도 그대로 붙인다(원래 이벤트의 시각).
  */
-export function skimEvent(head, tail) {
+export function skimEvent(head, tail, ts = {}) {
   const pick = (key) => {
     const t = jsonLit(tail, key);
     return t !== undefined ? t : jsonLit(head, key);
   };
   const type = jsonStr(head, 'type');
-  const timestamp = jsonStr(tail, 'timestamp', { last: true }) ?? jsonStr(head, 'timestamp');
-  const ts = timestamp ? { timestamp } : {};
   if (/^item\./.test(type ?? '')) {
     const at = head.indexOf('"item"');
-    if (jsonStr(head, 'type', { from: Math.max(0, at) }) !== 'command_execution') return { type };
+    if (jsonStr(head, 'type', { from: Math.max(0, at) }) !== 'command_execution') return { type, ...ts };
     return {
       type,
+      ...ts,
       item: {
         id: jsonStr(head, 'id', { from: Math.max(0, at) }) ?? null,
         type: 'command_execution',
@@ -473,25 +763,32 @@ export function skimEvent(head, tail) {
     const tx = head.search(/"type"\s*:\s*"text"/);
     if (tx >= 0) return { type, ...ts, message: { content: [{ type: 'text', text: jsonStr(head, 'text', { from: tx }) ?? '' }] } };
   }
-  return { type };
+  return { type, ...ts };
 }
 
-/** 줄 나누기 상태: 지금 쌓는 줄(짧으면 조각 전부, 길면 머리·꼬리만) */
-function lineSplitter() {
+/**
+ * 줄 나누기 상태: 지금 쌓는 줄(짧으면 조각 전부, 길면 머리·꼬리만과 최상위 시각을 찾는 훑기).
+ * cr(셸 출력): 개행과 캐리지 리턴 모두 줄 경계(CRLF는 사이에 빈 줄이 생기지 않아 한 경계). 쌓이는 중인 줄(진행률 갱신·개행 전 출력)은
+ * 끝나기 전에도 pending()으로 볼 수 있다.
+ */
+function lineSplitter({ cr = false } = {}) {
   let parts = [];
   let len = 0;
   let head = null;
   let tail = null;
+  let scan = null;
   const reset = () => {
     parts = [];
     len = 0;
     head = null;
     tail = null;
+    scan = null;
   };
   const add = (b) => {
     if (!b.length) return;
     len += b.length;
     if (head) {
+      scan.feed(b);
       tail = Buffer.concat([tail, b]);
       if (tail.length > TAIL) tail = Buffer.from(tail.subarray(tail.length - TAIL));
       return;
@@ -501,6 +798,8 @@ function lineSplitter() {
       const all = Buffer.concat(parts);
       head = Buffer.from(all.subarray(0, HEAD));
       tail = Buffer.from(all.subarray(all.length - TAIL));
+      scan = topTimeScanner();
+      scan.feed(all);
       parts = [];
     }
   };
@@ -509,7 +808,7 @@ function lineSplitter() {
     let out;
     if (head) {
       const h = head.toString('utf8');
-      out = h.trimStart().startsWith('{') ? eventLines(skimEvent(h, tail.toString('utf8')), opts) : [{ t: null, kind: 'text', text: `${h.slice(0, 1999)}…` }];
+      out = !opts?.raw && h.trimStart().startsWith('{') ? eventLines(skimEvent(h, tail.toString('utf8'), scan.times()), opts) : [{ t: null, kind: 'text', text: `${h.slice(0, 1999)}…` }];
     } else out = lineOf(Buffer.concat(parts).toString('utf8'), opts);
     reset();
     return out;
@@ -519,13 +818,24 @@ function lineSplitter() {
     feed(buf, opts) {
       const out = [];
       let from = 0;
-      for (let nl = buf.indexOf(0x0a); nl >= 0; nl = buf.indexOf(0x0a, from)) {
-        add(buf.subarray(from, nl));
+      let nl = buf.indexOf(0x0a);
+      let r = cr ? buf.indexOf(0x0d) : -1;
+      while (nl >= 0 || r >= 0) {
+        const at = nl < 0 ? r : r < 0 ? nl : Math.min(nl, r);
+        add(buf.subarray(from, at));
         out.push(...finish(opts));
-        from = nl + 1;
+        from = at + 1;
+        if (at === nl) nl = buf.indexOf(0x0a, from);
+        else r = buf.indexOf(0x0d, from);
       }
       add(Buffer.from(buf.subarray(from)));
       return out;
+    },
+    /** 아직 끝나지 않고 쌓이는 중인 줄(cr일 때만 — 직전 경계가 개행이든 캐리지 리턴이든, 없으면 null). 끝에 잘린 UTF-8 글자는 뺀다 */
+    pending() {
+      if (!cr || !len) return null;
+      const s = (head ?? Buffer.concat(parts)).toString('utf8').replace(/\uFFFD+$/, '');
+      return s.trim() ? s : null;
     },
   };
 }
@@ -536,12 +846,15 @@ function lineSplitter() {
  * — 고정 바이트 경계에서 완료 이벤트를 잘라 버리지 않고, 파일 전체를 메모리에 한꺼번에 올리지도 않는다.
  * 쓰이는 중인 반쪽 줄은 끝날 때까지 기다린다. 보이는 활동을 처음 본 시각만 기억해 같은 로그를 다시 읽어도 '마지막 활동' 시각이 바뀌지 않는다.
  * 진행 메시지·오류 요약의 격리 사본 경로는 요약으로 자르기 전에 저장소 상대 경로로 바꾼다.
- * read(key, file, now, { root }) → { activity:{ steps, lastAt, started }, seenAt(마지막으로 새 보이는 활동을 처음 본 시각) }
+ * read(key, file, now, { root, shell }) → { activity:{ steps, lastAt, started }, seenAt(마지막으로 새 보이는 활동을 처음 본 시각) }
+ * shell: 셸 명령(검사·린트)의 출력 — 줄을 이벤트로 해석하지 않고, 출력 마지막 2줄과 그 줄을 처음 본 시각을 활동으로 쓴다.
+ *   개행과 캐리지 리턴 모두 줄 경계이고, 끝나지 않은 줄(개행 전 출력·진행률)도 바뀔 때마다 최신 줄로 보인다.
+ * 아주 긴 이벤트 줄은 잘려 나갈 가운데도 훑어 최상위 시각 필드를 살린다(topTimeScanner).
  */
 export function activityClock() {
   const seen = new Map(); // key → { pos(읽은 바이트), seenAt, tracker, split }
   return {
-    read(key, file, now = Date.now(), { root = '' } = {}) {
+    read(key, file, now = Date.now(), { root = '', shell = false } = {}) {
       let size = 0;
       try {
         size = fs.statSync(file).size;
@@ -551,7 +864,7 @@ export function activityClock() {
       }
       let s = seen.get(key);
       // 처음 보는 호출(또는 줄어든 로그): 처음부터
-      if (!s || size < s.pos) s = { pos: 0, seenAt: null, tracker: activityTracker({ root }), split: lineSplitter() };
+      if (!s || size < s.pos) s = { pos: 0, seenAt: null, tracker: activityTracker({ root, shell, max: shell ? SHELL_MAX : 3 }), split: lineSplitter({ cr: shell }) };
       seen.set(key, s);
       if (size > s.pos) {
         const at = new Date(now).toISOString();
@@ -562,9 +875,11 @@ export function activityClock() {
             const n = fs.readSync(fd, buf, 0, Math.min(buf.length, size - s.pos), s.pos);
             if (n <= 0) break;
             s.pos += n;
-            const lines = s.split.feed(buf.subarray(0, n), { root });
+            const lines = s.split.feed(buf.subarray(0, n), { root, raw: shell });
             if (lines.length && s.tracker.push(lines, at)) s.seenAt = at;
           }
+          // 셸 출력: 아직 줄 끝이 오지 않은 출력(진행률 갱신 포함)도 끝나기 전에 최신 줄로 — 새 바이트가 왔을 때만 본다
+          if (shell && s.tracker.partial(s.split.pending(), at)) s.seenAt = at;
         } finally {
           fs.closeSync(fd);
         }

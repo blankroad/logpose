@@ -4,9 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createTask, runTask } from '../src/engine.js';
-import { validateResult } from '../src/prompts.js';
 import { callPath, load } from '../src/store.js';
-import { allMet, finding, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir, waitFor } from './helpers.js';
+import { allMet, finding, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir, validateResult, waitFor } from './helpers.js';
 
 /** 새 임시 저장소·데이터 폴더·시나리오로 작업 하나를 만들어 끝까지 돌린다 */
 async function runScenario(scenario, over = {}, { onStart } = {}) {

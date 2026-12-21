@@ -34,6 +34,8 @@ export const SCHEMAS = {
         repro: str,
       }),
     },
+    // 지난 회차 수정 항목마다 정확히 하나: 고쳐졌는지(fixed) 아닌지(unfixed) 판단 못 함(unknown). 1회차는 빈 배열
+    rechecks: { type: 'array', items: obj({ fix: str, status: { type: 'string', enum: ['fixed', 'unfixed', 'unknown'] }, evidence: str }) },
   }),
   med: obj({
     brief: str,
@@ -69,7 +71,7 @@ function checkSchema(s, v, p, errs) {
 }
 
 /**
- * 반환 검증·정규화. ctx: { task, round, reviewer(1|2), findings(그 회차 지적 [{id}]) }
+ * 반환 검증·정규화. ctx: { task, round, reviewer(1|2), findings(그 회차 지적 [{id}]), prevFixes(검증: 지난 회차 수정 항목 [{id}], 1회차는 []) }
  * → { ok:true, value } | { ok:false, errors:[문장] }. 먼저 선언 스키마(필수·타입·추가 필드)를 보고, 맞을 때만 참조(조건 id·지적 id)를 본다.
  * 검증 반환의 지적 id는 앱이 R<k>-<회차>-<순번>으로 다시 매긴다.
  */
@@ -109,6 +111,15 @@ export function validateResult(role, out, ctx) {
       if (f.line !== null && f.line < 0) e(`${p}.line: 0 이상이어야 함`);
       if (f.severity === 'blocking' && blank(f.repro)) e(`${p}.repro: 차단(blocking) 지적인데 재현이 비어 있음 (재현 명령·입력과 기대·실제를 쓴다)`);
     });
+    // 수정 재확인: 지난 회차 수정 id마다 정확히 한 항목
+    const want = new Set((ctx.prevFixes || []).map((x) => x.id));
+    const rc = new Set();
+    out.rechecks.forEach((x, i) => {
+      if (!want.has(x.fix)) e(`rechecks[${i}].fix: 지난 회차 수정 항목에 없는 id (${JSON.stringify(x.fix)})${want.size ? '' : ' — 재확인할 수정 항목이 없으니 빈 배열'}`);
+      else if (rc.has(x.fix)) e(`rechecks[${i}].fix: 중복 (${x.fix})`);
+      rc.add(x.fix);
+    });
+    for (const id of want) if (!rc.has(id)) e(`rechecks: 지난 회차 수정 ${id}의 재확인이 없음`);
     value = {
       verdict: out.verdict,
       conditions: out.conditions.map(({ id, status, brief, evidence }) => ({ id, status, brief, evidence })),
@@ -125,6 +136,7 @@ export function validateResult(role, out, ctx) {
         reason: f.reason,
         repro: f.repro,
       })),
+      rechecks: out.rechecks.map(({ fix, status, evidence }) => ({ fix, status, evidence })),
     };
   } else if (role === 'med') {
     const known = new Set((ctx.findings || []).map((f) => f.id));
@@ -200,10 +212,21 @@ const STANCE = {
 };
 const REPRO = '차단(blocking) 지적은 repro에 재현(실행할 명령이나 입력, 기대와 실제)을 반드시 쓴다. 재현이 비어 있는 차단 지적은 형식 오류로 돌려보낸다. 깨지 못한 가정은 지적으로 지어내지 않는다.';
 
+/** 검증 지시문의 수정 재확인 절: 지난 회차 수정 항목(id·지시)과 답할 형식. 항목이 없으면 빈 배열이라고만 */
+function recheckPart(fixes, round) {
+  if (!fixes.length) return ['', `## 지난 회차 수정 재확인\n${round > 1 ? '지난 회차 중재가 낸 수정 항목이 없다' : '1회차라 재확인할 수정 항목이 없다'}: rechecks는 빈 배열 []로 낸다.`];
+  return [
+    '',
+    `## 지난 회차 수정 재확인 (${round - 1}회차 중재의 수정 항목 ${fixes.length}건)`,
+    '아래 수정 항목마다 rechecks에 정확히 한 항목을 낸다: fix(수정 id), status(fixed: 지시대로 고쳐져 원래 문제가 재현되지 않음 | unfixed: 아직 재현되거나 지시가 반영되지 않음 | unknown: 확인할 수 없음), evidence(확인한 근거 위치·명령). 빠진 id·없는 id·중복은 형식 오류로 돌려보낸다. 새로 찾은 다른 문제는 rechecks가 아니라 findings에 낸다.',
+    json(fixes.map(({ id, findings, condition, instruction }) => ({ id, findings, condition, instruction }))),
+  ];
+}
+
 const BRIEF = (what) => `brief는 현황판에 원문 대신 보이는 요약이다: 한국어 한 줄, 60자 안팎, 파일 경로·코드 없이 ${what}. 자세한 내용은 다른 필드에 그대로 쓴다.`;
 
 /**
- * ctx: { task, round, attempt, fixes, changed:[문장], check:{exit, pass, tail}, work, reviews:{rev1, rev2}, formatErrors }
+ * ctx: { task, round, attempt, fixes, prevFixes(검증: 지난 회차 수정 항목), changed:[문장], check:{exit, pass, tail}, work, reviews:{rev1, rev2}, formatErrors }
  */
 export function buildPrompt(role, ctx) {
   const { task, round, attempt = 1 } = ctx;
@@ -235,8 +258,9 @@ export function buildPrompt(role, ctx) {
       '시작 상태 커밋은 `refs/logpose/start`다 (`git diff refs/logpose/start`, 새 파일은 직접 읽는다).',
       `검사 결과: exit ${ctx.check?.exit} (${ctx.check?.pass ? '통과' : '실패'})\n출력 끝:\n${(ctx.check?.tail || '').slice(-3000)}`,
       `구현 반환 요약: ${ctx.work?.summary || ''}`,
+      ...recheckPart(ctx.prevFixes || [], round),
       '',
-      '반환: verdict(pass | changes), conditions(모든 review 조건의 met | unmet | unknown, brief, 근거 위치 evidence), findings(id는 이 반환 안에서 유일, condition은 조건 id(범위 밖만 null), severity, criterion, file, line, brief, text, reason, repro).',
+      '반환: verdict(pass | changes), conditions(모든 review 조건의 met | unmet | unknown, brief, 근거 위치 evidence), findings(id는 이 반환 안에서 유일, condition은 조건 id(범위 밖만 null), severity, criterion, file, line, brief, text, reason, repro), rechecks(지난 회차 수정 id마다 정확히 한 항목 { fix, status: fixed | unfixed | unknown, evidence }. 재확인할 수정 항목이 없으면 빈 배열).',
       BRIEF('판정 근거가 무엇인지(conditions), 무엇이 문제인지(findings)'),
       CRITERIA,
       REPRO,

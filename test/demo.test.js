@@ -44,9 +44,9 @@ test('12(가): 1회차 검증2가 C2 누락 차단 → 2회차 수정 → READY,
   const sc = {
     impl: { result: implOk('c1 구현'), write: { 'c1.txt': '1\n' } },
     'rev1:1': { result: { verdict: 'changes', conditions: [{ id: 'C1', status: 'met', evidence: '' }, { id: 'C2', status: 'met', evidence: '' }, { id: 'C3', status: 'unmet', evidence: '근거 부족' }], findings: [] } },
-    rev1: { result: allMet() },
+    rev1: { result: { ...allMet(), rechecks: [{ fix: 'F1', status: 'fixed', evidence: 'c2.txt가 있다' }] } },
     'rev2:1': rev2C2(1),
-    rev2: { result: allMet() },
+    rev2: { result: { ...allMet(), rechecks: [{ fix: 'F1', status: 'unknown', evidence: '' }] } },
     'med:1': medFix(1),
     med: { result: medNone() },
     fix: { result: implOk('c2 추가'), write: { 'c2.txt': '2\n' } },
@@ -70,7 +70,7 @@ test('12(가): 1회차 검증2가 C2 누락 차단 → 2회차 수정 → READY,
 });
 
 test('12(나): 매 회차 차단이 남아 LIMIT', async () => {
-  const sc = { impl: { result: implOk() }, fix: { result: implOk('수정') }, rev1: { result: allMet() }, 'rev2:1': rev2C2(1), 'rev2:2': rev2C2(2), 'med:1': medFix(1), 'med:2': medFix(2) };
+  const sc = { impl: { result: implOk() }, fix: { result: implOk('수정') }, rev1: { result: allMet() }, 'rev2:1': rev2C2(1), 'rev2:2': { result: { ...rev2C2(2).result, rechecks: [{ fix: 'F1', status: 'unfixed', evidence: 'c2.txt가 여전히 없다' }] } }, 'med:1': medFix(1), 'med:2': medFix(2) };
   const { st } = await demo(sc, { limits: { maxRounds: 2 } });
   assert.equal(st.status, 'LIMIT');
   assert.deepEqual(st.rounds.map((r) => r.outcome), ['next', 'LIMIT']);

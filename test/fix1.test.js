@@ -5,9 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as D from '../src/derive.js';
 import * as E from '../src/engine.js';
-import { validateResult } from '../src/prompts.js';
 import { load, workDir } from '../src/store.js';
-import { allMet, finding, git, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir } from './helpers.js';
+import { allMet, finding, git, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir, validateResult } from './helpers.js';
 
 const ok = { impl: { result: implOk() }, rev1: { result: allMet() }, rev2: { result: allMet() }, med: { result: medNone() } };
 

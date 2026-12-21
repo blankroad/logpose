@@ -4,6 +4,7 @@
 // `역할:회차:attempt` → `역할:회차` → `역할` 순으로 응답을 찾는다.
 // 응답: { result, raw, write:{상대경로:내용}, writeAbs:{절대경로:내용}, child:pid기록경로, sleepMs, delayStartMs, usd, exit, isError, noBrief }
 // result에 한 줄 요약(brief)이 빠져 있으면 원문으로 채워 낸다(시나리오마다 되풀이해 쓰지 않게). noBrief면 받은 그대로 낸다.
+// 검증 반환에 rechecks가 빠져 있으면 지시문의 지난 회차 수정 항목마다 unknown 한 항목으로 채운다.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,7 +53,12 @@ function withBrief(r) {
   const each = (xs, from) => (Array.isArray(xs) ? xs.map((x) => (x && typeof x === 'object' ? { brief: String(x[from] ?? ''), ...x } : x)) : xs);
   if (role === 'impl' || role === 'fix') return { brief: String(r.summary ?? ''), ...r };
   if (role === 'med') return { brief: String(r.summary ?? ''), ...r, decisions: each(r.decisions, 'reason'), fixes: each(r.fixes, 'instruction') };
-  return { ...r, conditions: each(r.conditions, 'evidence'), findings: each(r.findings, 'text') };
+  return { rechecks: prevFixes().map((x) => ({ fix: x.id, status: 'unknown', evidence: '' })), ...r, conditions: each(r.conditions, 'evidence'), findings: each(r.findings, 'text') };
+}
+/** 검증 지시문의 지난 회차 수정 항목 [{id, …}] (없으면 []) */
+function prevFixes() {
+  const mm = /## 지난 회차 수정 재확인 \(.*\n.*\n(\[[\s\S]*?\n\])/.exec(prompt);
+  return mm ? JSON.parse(mm[1]) : [];
 }
 const result = entry.noBrief ? entry.result : withBrief(entry.result);
 const text = entry.raw !== undefined ? entry.raw : JSON.stringify(result);

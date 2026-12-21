@@ -34,7 +34,7 @@ export const ROLE_KO = { impl: '구현', fix: '수정', check: '검사', rev1: '
 const CALL_KO = { running: '진행 중', ok: '완료', invalid: '형식 오류', failed: '실패', timeout: '시간 초과', aborted: '중단', interrupted: '끊김', blocked: '진행 불가' };
 const COND = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], checking: ['확인 중', 'run'], 'n/a': ['시작 전', 'none'] };
 const STATUS_TONE = { RUNNING: 'run', READY: 'ok', DONE: 'ok', LIMIT: 'bad', BLOCKED: 'bad', ABORTED: 'none' };
-const NOW_TONE = { resolved: 'ok', unresolved: 'bad', open: 'bad', checking: 'run', pending: 'run', applied: 'run' };
+const NOW_TONE = { resolved: 'ok', unresolved: 'bad', open: 'bad', checking: 'run', pending: 'run' };
 /** 화면 판정(view.shownStatus): 색은 충족(초록)·미충족(빨강)만, 판정 전·판정 갈림은 회색 */
 const SHOWN = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], split: ['판정 갈림', 'none'], wait: ['대기', 'none'] };
 /** 지적 상태 글자: 한도 도달에서 수정 대기는 '남은 수정' */
@@ -122,14 +122,14 @@ export function lintLine(d, { open } = {}) {
   return `<div class="kv2"><span class="k">린트</span><div class="${L.new ? 'lint bad' : 'lint'}">${body}</div></div>`;
 }
 
-/** 실행 중 한 줄(역할·호출 경과) + 호출마다 최근 활동 2~3줄과 마지막 활동 시각 */
+/** 실행 중 한 줄(역할·호출 경과) + 호출마다 최근 활동 2~3줄(검사·린트 명령은 출력 마지막 1~2줄)과 마지막 활동 시각 */
 function liveBlock(l) {
   const acts = l.calls
     .filter((c) => c.activity)
     .flatMap((c) => {
       const who = ROLE_KO[c.role] || c.role;
       const a = c.activity;
-      if (!a.started) return [`<li class="none"><span>${esc(`${who} · 첫 활동 기다리는 중`)}</span></li>`];
+      if (!a.started) return [`<li class="none"><span>${esc(`${who} · ${a.shell ? '출력' : '첫 활동'} 기다리는 중`)}</span></li>`];
       return a.steps.map((x, i) => `<li class="${esc(x.tone)}"><span>${esc(`${who} · ${x.text}`)}</span>${i === a.steps.length - 1 && ago(a.idleMs) ? `<span class="ago">마지막 활동 ${esc(ago(a.idleMs))}</span>` : ''}</li>`);
     });
   // 호출이 여럿(검증1·2)이면 역할마다 그 호출의 경과: '검증1 5m00s · 검증2 5s 판정 중'
@@ -360,12 +360,14 @@ export function remainingLists(d, { open } = {}) {
   // 수정 항목마다 한 줄(여러 지적을 묶은 항목도). 이번 회차에서 이미 풀린 지적은 남은 것이 아니다
   const fixes = new Map();
   for (const l of R.toReady.openFixes) {
-    if (l.now === 'resolved' || l.now === 'applied') continue;
+    if (l.now === 'resolved') continue;
     const id = l.fix?.id ?? l.id;
     fixes.set(id, [...(fixes.get(id) || []), l]);
   }
   // 앞 표시는 '수정 대기'(한도 도달이면 '남은 수정'). 지적 상태가 그와 다를 때(확인 대기·해결 안 됨)만 뒤에 덧붙인다
-  const pre = d.status === 'LIMIT' ? '남은 수정' : '수정 대기';
+  // 가져온 작업(DONE)은 가져오기 전 상태 기준 (d.imported.from)
+  const basis = d.status === 'DONE' ? d.imported?.from : d.status;
+  const pre = basis === 'LIMIT' ? '남은 수정' : '수정 대기';
   for (const [id, ls] of fixes) {
     const rows = ls.map((l) => d.findings.find((f) => f.id === l.id) || l);
     const conds = uniq(ls.map((l) => l.condition).filter(Boolean)).join('·');
@@ -373,7 +375,7 @@ export function remainingLists(d, { open } = {}) {
     const links = rows.map((f) => findingLink(f.id, f.ref || f.id)).join(', ');
     toReady.push(bullet(ls[0].fix?.say ?? ls[0].say, `left:${id}`, open, { pre: esc(pre), meta: [links, esc(conds), ...now].filter(Boolean).join(' · ') }));
   }
-  // 린트 새 위반: 지금 채택된 중재 회차의 린트 결과 줄마다 원문 (READY·DONE이면 서버가 비워 보낸다). 많으면 앞 몇 줄만, 나머지는 접힌 칸
+  // 린트 새 위반: 지금 채택된 중재 회차의 린트 결과 줄마다 원문 (READY·READY에서 가져온 DONE이면 서버가 비워 보낸다). 많으면 앞 몇 줄만, 나머지는 접힌 칸
   const lintLeft = (R.toReady.lint || []).map((x) => x.line);
   toReady.push(lintBullets(lintLeft.slice(0, LINT_SHOWN), 'left:lint', open));
   if (lintLeft.length > LINT_SHOWN) {
@@ -381,7 +383,7 @@ export function remainingLists(d, { open } = {}) {
   }
   // 기록·보류·중재 전 비차단 지적은 여기 싣지 않는다: 지적 전체 목록에 남고, 사용자 판단이 필요한 보류는 상태 상자의 결정 안내에
   return `<section class="block" aria-label="남은 것"><h2>남은 것</h2>
-<ul class="plain">${toReady.join('') || `<li class="sub">${d.status === 'READY' || d.status === 'DONE' ? '없음 — 통합 준비됨' : '없음'}</li>`}</ul></section>`;
+<ul class="plain">${toReady.join('') || `<li class="sub">${basis === 'READY' ? '없음 — 통합 준비됨' : '없음'}</li>`}</ul></section>`;
 }
 
 /** 결정 안내: 중재가 보류(사용자 판단)로 넘긴 지적. 없으면 '' */

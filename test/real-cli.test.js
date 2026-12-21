@@ -74,7 +74,8 @@ test('V3-2: parseClaude — 실제 stream-json에서 구조화 반환·비용·�
   // 입력 = input 6 + cache_creation 12582 + cache_read 20838
   assert.deepEqual(p.tokens, { input: 33426, output: 403 });
   assert.equal(p.sessionId, '<claude-session>');
-  assert.deepEqual(validateResult('rev1', p.output, { task: TASK, round: 1, reviewer: 1 }).ok, true);
+  // rechecks는 L5에서 더한 필드라 받아 둔 출력에 없다 (1회차는 빈 배열)
+  assert.deepEqual(validateResult('rev1', { ...p.output, rechecks: [] }, { task: TASK, round: 1, reviewer: 1 }).ok, true);
 });
 
 test('V3-2: parseCodex — 실제 JSONL(앞의 경고 문장 포함)과 -o 파일에서 반환·토큰·스레드 id, 비용은 미상', () => {
@@ -84,7 +85,7 @@ test('V3-2: parseCodex — 실제 JSONL(앞의 경고 문장 포함)과 -o 파�
   assert.deepEqual(p.tokens, { input: 74551, output: 200 });
   assert.equal(p.sessionId, '<codex-thread>');
   assert.equal(p.usd, null);
-  assert.deepEqual(validateResult('rev2', p.output, { task: TASK, round: 1, reviewer: 2 }).ok, true);
+  assert.deepEqual(validateResult('rev2', { ...p.output, rechecks: [] }, { task: TASK, round: 1, reviewer: 2 }).ok, true);
   // -o 파일이 없으면 반환 없음
   assert.equal(parseCodex(fixture('codex-exec.jsonl'), null).output, undefined);
 });

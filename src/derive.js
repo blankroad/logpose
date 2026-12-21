@@ -74,8 +74,8 @@ const allFindings = (st, round) =>
  * 지적의 일생: [{ id, round, source, condition, severity, criterion, file, line, brief, text, reason,
  *   decision:{decision, criterion, brief, reason}|null, fix:{id, brief, instruction, round}|null, followUp:{round, status, judges}|null, now }]
  * brief는 반환의 한 줄 요약을 나르기만 한다(예전 반환에는 없어 null).
- * now: pending(중재 전) | held | recorded | open(수정 대기) | applied(조건 없는 수정이 반영됨) | checking | resolved | unresolved
- *   resolved·unresolved는 다음 회차 검증 반환의 지적 단위 근거(수정 확인·같은 문제의 재지적)로 정하고, 근거가 없으면 checking (recheck)
+ * now: pending(중재 전) | held | recorded | open(수정 대기) | checking | resolved | unresolved
+ *   checking·resolved·unresolved는 다음 회차 검증 반환의 rechecks로 정한다 (recheck)
  */
 export function findingLives(st) {
   const out = [];
@@ -93,8 +93,7 @@ export function findingLives(st) {
       else if (d.decision === 'hold') now = 'held';
       else if (d.decision === 'record') now = 'recorded';
       else if (!next) now = 'open';
-      else if (!f.condition) now = resultOf(st, next.work) ? 'applied' : 'open';
-      else now = recheck(st, next, f, fx?.id);
+      else now = recheck(st, next, fx?.id);
       out.push({
         id: f.id,
         round: round.n,
@@ -117,91 +116,13 @@ export function findingLives(st) {
   return out;
 }
 
-// 지적·수정 id에 걸린 판정 문구가 '고쳐졌다'·'아직이다' 중 무엇을 말하나 (지적 단위 근거).
-// 아직(부정)이 앞선다: '해결 안 됨'·'고쳐지지 않았다'·'반영되지 않았다'에 '해결'·'고쳐'·'반영'이 들어 있다
-const UNFIXED = /미해결|미반영|해결\s*(?:안|되지|못|이\s*안)|(?:고쳐지|고치|반영되|수정되)지\s*(?:않|못)|(?:반영|수정)\s*(?:이\s*)?(?:안|못)\s*(?:됨|됐|되|했)|(?:안|못)\s*고쳐|여전|그대로|남아\s*있|재현(?:됨|된다|되었|돼)|still|not\s+(?:yet\s+)?(?:fixed|resolved|applied)|unresolved/gi;
-const FIXED = /해결|수정\s*(?:확인|됨|되었|됐|했)|고쳐|고침|반영|사라졌|더\s*이상|fixed|resolved|no\s+longer/gi;
-const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** 글을 문장·절로 나눈다 (파일 이름의 점은 나누지 않는다: 점 뒤가 공백이거나 끝일 때만) */
-const clauses = (s) => String(s ?? '').split(/[\n;。]|[.!?](?=\s|$)|,\s|·/).filter((x) => x.trim());
-const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
-const spans = (re, s) => [...s.matchAll(re)].map((m) => [m.index, m.index + m[0].length]);
-
 /**
- * 절 안 id 자리 [a, b)에 직접 걸린 판정: 'unfixed' | 'fixed' | null.
- * 판정 문구는 id에 가장 가까운 것 하나다: id 뒤 첫 판정 문구, 없으면 id 앞 마지막 판정 문구.
- * 그래서 '반영됨: 원문은 펼침에 그대로 있다'에서 뒤 설명의 '그대로'는 판정이 아니다. 부정 문구 안의 '해결'·'고쳐'·'반영'은 따로 세지 않는다.
+ * 고친 지적의 재확인: 다음 회차 검증 반환의 rechecks(수정 id마다 fixed | unfixed | unknown)로만 정한다.
+ * 한 검증이라도 unfixed면 unresolved, 아니고 fixed가 있으면 resolved, 그 밖(unknown, 아직 반환 전, rechecks가 없는 이전 기록)은 checking.
  */
-function verdictAt(c, a, b) {
-  const un = spans(UNFIXED, c).map(([s, e]) => ({ s, e, v: 'unfixed' }));
-  const fx = spans(FIXED, c)
-    .filter(([s, e]) => !un.some((u) => s < u.e && e > u.s))
-    .map(([s, e]) => ({ s, e, v: 'fixed' }));
-  const all = [...un, ...fx].filter((x) => x.e <= a || x.s >= b);
-  // 같은 자리에서 시작하면 부정이 앞선다(un이 먼저 있다)
-  const after = all.filter((x) => x.s >= b).sort((p, q) => p.s - q.s || (p.v === 'unfixed' ? -1 : 1))[0];
-  if (after) return after.v;
-  const before = all.filter((x) => x.e <= a).sort((p, q) => q.s - p.s || (p.v === 'unfixed' ? -1 : 1))[0];
-  return before?.v ?? null;
-}
-
-/**
- * 고친 지적의 재확인: 다음 회차 검증 반환에 있는 그 지적 단위의 근거로 정한다 (새 응답 필드 없이 기존 데이터만).
- * 근거는 이 지적·수정 id에 직접 걸린 판정 문구다(verdictAt).
- * - unresolved: 같은 문제의 재지적 — 다음 회차 지적이 이 지적·수정 id를 들며 고쳐졌다고 하지 않거나, 같은 조건에 같은 글(요약·원문)이다.
- *   또는 판정 근거가 이 지적·수정 id를 들어 아직이라고 했다.
- * - resolved: 수정 확인 — 판정 근거·지적이 이 지적·수정 id를 들어 고쳐졌다고 했거나(같은 조건·같은 위치의 새 지적이 있어도 유지),
- *   그 지적을 낸 검증이 같은 조건을 충족으로 판정했다(check 조건은 다음 회차 검사 통과. 같은 위치에 새 지적이 있으면 이것만으로는 아니다).
- * - checking(확인 대기): 그 밖. 같은 조건의 미충족이나 같은 파일·줄의 새 지적만으로는 해결 안 됨으로 두지 않는다(다른 문제일 수 있다).
- */
-function recheck(st, next, f, fixId) {
-  const ids = [f.id, fixId].filter(Boolean).map((id) => new RegExp(`(?<![A-Za-z0-9-])${escRe(id)}(?![A-Za-z0-9]|-\\d)`, 'g'));
-  const said = (text) => {
-    let fixed = false;
-    let unfixed = false;
-    let bare = false;
-    for (const c of clauses(text)) {
-      for (const re of ids) {
-        for (const m of c.matchAll(re)) {
-          const v = verdictAt(c, m.index, m.index + m[0].length);
-          if (v === 'unfixed') unfixed = true;
-          else if (v === 'fixed') fixed = true;
-          else bare = true;
-        }
-      }
-    }
-    return { fixed, unfixed, bare };
-  };
-  const reviews = ['rev1', 'rev2'].map((k) => ({ k, v: resultOf(st, next[k]) })).filter((x) => x.v);
-  let fixed = false;
-  let unfixed = false;
-  let sameSpot = false;
-  for (const { k, v } of reviews) {
-    for (const j of v.conditions || []) {
-      const s = said(`${j.brief ?? ''}\n${j.evidence ?? ''}`);
-      fixed ||= s.fixed;
-      unfixed ||= s.unfixed;
-    }
-    for (const x of v.findings || []) {
-      const s = said([x.brief, x.text, x.reason, x.repro].filter(Boolean).join('\n'));
-      fixed ||= s.fixed && !s.unfixed && !s.bare;
-      const sameText = x.condition === f.condition && [x.brief, x.text].some((t) => norm(t) && [f.brief, f.text].some((o) => norm(o) === norm(t)));
-      unfixed ||= s.unfixed || s.bare || sameText;
-      // 같은 조건·같은 파일·줄의 새 지적: 재발의 근거는 아니지만, 충족 판정만으로 해결이라 하지도 않는다
-      sameSpot ||= k === f.source && x.condition === f.condition && !!x.file && x.file === f.file && x.line != null && x.line === f.line;
-    }
-  }
-  if (unfixed) return 'unresolved';
-  if (fixed) return 'resolved';
-  if (sameSpot) return 'checking';
-  if (st.task.conditions.find((c) => c.id === f.condition)?.verify === 'check') {
-    // 검사로만 판정하는 조건: 다음 회차 검사 통과가 수정 확인 (실패는 다른 이유일 수 있어 그것만으로 해결 안 됨이 아니다)
-    if (resultOf(st, next.check)?.pass) return 'resolved';
-  } else {
-    const v = resultOf(st, next[f.source]);
-    if (v?.conditions.find((x) => x.id === f.condition)?.status === 'met') return 'resolved';
-  }
-  return 'checking';
+function recheck(st, next, fixId) {
+  const got = ['rev1', 'rev2'].flatMap((k) => (resultOf(st, next[k])?.rechecks || []).filter((x) => x.fix === fixId).map((x) => x.status));
+  return got.includes('unfixed') ? 'unresolved' : got.includes('fixed') ? 'resolved' : 'checking';
 }
 
 const ms = (c) => (c.startedAt && c.endedAt ? Date.parse(c.endedAt) - Date.parse(c.startedAt) : null);
@@ -254,13 +175,25 @@ export function roundSummaries(st) {
 }
 
 /**
+ * 가져온 작업(DONE)의 가져오기 전 상태 READY | LIMIT: 가져오기 기록의 from, 없으면(이전 기록) 마지막 회차 결과(READY가 아니면 LIMIT).
+ * DONE이 아니면 null
+ */
+export function beforeImport(st) {
+  if (st.status !== 'DONE') return null;
+  const from = st.imported?.from;
+  if (from === 'READY' || from === 'LIMIT') return from;
+  return st.rounds.at(-1)?.outcome === 'READY' ? 'READY' : 'LIMIT';
+}
+
+/**
  * 남은 것: { now:{status, round, running, blocked}, toReady:{ waiting:[{id, missing}], openFixes:[지적], lint?:[{round, call, line}] }, outside:[지적 + why] }
  * lint는 작업에 린트 명령이 있을 때만: 지금 채택된 중재 회차의 린트 결과에서 새 위반 줄(원문). 앞 회차 린트 결과는 넣지 않는다.
  * toReady는 READY까지 남은 것(지금 회차의 대기 판정, 마지막 중재에서 fix로 남은 지적), outside는 조건 밖으로 남는 것.
+ * 가져온 작업(DONE)은 가져오기 전 상태(beforeImport) 기준: 한도 도달에서 가져왔으면 LIMIT과 같이 남은 수정이 있다.
  */
 export function remaining(st) {
   const lives = findingLives(st);
-  const done = st.status === 'READY' || st.status === 'DONE';
+  const done = (st.status === 'DONE' ? beforeImport(st) : st.status) === 'READY';
   const cur = st.rounds.at(-1);
   const waiting = [];
   if (!done && cur) {

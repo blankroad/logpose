@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validateResult as validateRaw } from '../src/prompts.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const FAKE = path.join(here, 'fake-agent.js');
@@ -115,4 +116,13 @@ export async function waitFor(fn, ms = 10000) {
     if (Date.now() > end) throw new Error('waitFor 시간 초과');
     await sleep(25);
   }
+}
+
+/**
+ * validateResult와 같되, 검증 반환에 rechecks가 없으면 빈 배열(1회차: 재확인할 수정 항목 없음)로 채워 넘긴다.
+ * rechecks를 따로 보지 않는 단위 시험용 (rechecks 시험은 src/prompts.js의 validateResult를 그대로 쓴다)
+ */
+export function validateResult(role, o, ctx) {
+  const rev = role === 'rev1' || role === 'rev2';
+  return validateRaw(role, rev && o && typeof o === 'object' && !Array.isArray(o) && !Object.hasOwn(o, 'rechecks') ? { ...o, rechecks: [] } : o, ctx);
 }

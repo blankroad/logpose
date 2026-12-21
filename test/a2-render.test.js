@@ -124,10 +124,12 @@ test('3·L3 C4: 남은 것 — 한 수정 항목은 한 줄, 재확인으로 풀
   med2.result.decisions.push({ ...med2.result.decisions[0], finding: 'R2-2-2' }, { ...med2.result.decisions[0], finding: 'R2-2-3' });
   med2.result.fixes[0].findings.push('R2-2-2');
   med2.result.fixes.push({ id: 'F2', findings: ['R2-2-3'], condition: 'C4', brief: '검사 고치기', instruction: 'x' });
+  // 3회차 검증1의 재확인: F1은 확인 못 함, F2는 고쳐짐
+  st.calls.find((c) => c.round === 3 && c.role === 'rev1').result.rechecks = [{ fix: 'F1', status: 'unknown', evidence: '' }, { fix: 'F2', status: 'fixed', evidence: '검사 통과' }];
   const v = visible(R.remainingLists(detail(st)));
   assert.equal(v.split('만료 비교를 잠금 판정과 같게 맞춘다').length - 1, 1);
   assert.match(v, /만료 비교를 잠금 판정과 같게 맞춘다 검증2 · 1번 ?, 검증2 · 2번 · C3·C1 · 확인 대기/);
-  assert.doesNotMatch(v, /검사 고치기/, 'C4는 이번 회차 검사로 해결 확인');
+  assert.doesNotMatch(v, /검사 고치기/, 'F2는 검증1 재확인으로 해결 확인');
   // 낸 검증(검증2)이 다시 충족이라 하면 다른 검증이 판정 중이어도 남은 것이 아니다
   assert.doesNotMatch(visible(R.remainingLists(live)), /만료 비교를/);
   assert.match(visible(R.remainingLists(ready)), /없음/);

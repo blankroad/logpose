@@ -21,9 +21,9 @@ export const twoRounds = () => ({
       findings: [{ ...finding('s', 'C1', 'nonblocking', '문체 지적'), file: 'c1.txt', line: 1 }],
     },
   },
-  rev1: { result: allMet() },
+  rev1: { result: { ...allMet(), rechecks: [{ fix: 'F1', status: 'fixed', evidence: 'c2.txt가 있다' }] } },
   'rev2:1': rev2C2(1),
-  rev2: { result: allMet() },
+  rev2: { result: { ...allMet(), rechecks: [{ fix: 'F1', status: 'fixed', evidence: 'c2.txt가 있다' }] } },
   'med:1': {
     result: {
       decisions: [
@@ -109,12 +109,26 @@ export const richRounds = () => ({
     result: { ...implOk(), brief: '성공 때 초기화와 만료 뒤 다시 세기를 더했다', summary: 'succeed()를 더해 성공 때 기록을 지우고, fail()이 만료된 기록을 버리고 새로 센다. 시험 두 개를 더했다.', changedFiles: [LOCK, SPEC], tests: [spec('C2', '성공하면 0'), spec('C3', '해제 뒤 1회부터')] },
     write: { [LOCK]: 'const LIMIT = 5;\nconst WINDOW = 15 * 60_000;\nconst log = new Map();\n\nexport function locked(id, now) {\n  const r = log.get(id);\n  return !!r && r.count >= LIMIT && now - r.at < WINDOW;\n}\n\nexport function fail(id, now) {\n  const old = log.get(id);\n  const r = old && now - old.at <= WINDOW ? old : { count: 0 };\n  log.set(id, { count: r.count + 1, at: now });\n}\n\nexport const succeed = (id) => log.delete(id);\n', [SPEC]: "test('6번째 시도는 423');\ntest('15분 뒤 해제');\ntest('성공하면 0');\ntest('해제 뒤 1회부터');\n" },
   },
-  'rev1:2': { result: { verdict: 'pass', conditions: metAll(), findings: [] } },
+  'rev1:2': {
+    result: {
+      verdict: 'pass',
+      conditions: metAll(),
+      findings: [],
+      rechecks: [
+        { fix: 'F1', status: 'fixed', evidence: `${LOCK}:16 succeed()가 기록을 지운다. 시험 "성공하면 0"이 통과한다.` },
+        { fix: 'F2', status: 'fixed', evidence: `${LOCK}:12 만료된 기록을 버리고 1회부터 센다. 시험 "해제 뒤 1회부터"가 통과한다.` },
+      ],
+    },
+  },
   'rev2:2': {
     result: {
       verdict: 'changes',
       conditions: [metAll()[0], metAll()[1], { id: 'C3', status: 'unmet', brief: '정확히 15분이 된 순간의 실패가 이어서 세어진다', evidence: `${LOCK}:12는 now - old.at <= WINDOW로, 7행은 < WINDOW로 비교한다. 경계에서 두 판단이 다르다.` }],
       findings: [{ ...finding('edge', 'C3'), brief: '정확히 15분이 된 순간의 실패는 1회부터 세지 않는다', text: 'locked()는 15분이 되면 풀렸다고 보지만 fail()은 15분까지 이전 기록을 이어서 센다. 경계 시각의 실패 한 번으로 다시 잠긴다.', reason: '(a) C3은 15분이 지나면 1회부터 센다고 정한다. 두 함수의 비교가 서로 다르다.', repro: 'fail() 5번(now=0) → fail()(now=WINDOW) → locked()가 true', file: LOCK, line: 12 }],
+      rechecks: [
+        { fix: 'F1', status: 'fixed', evidence: `${LOCK}:16 succeed()` },
+        { fix: 'F2', status: 'fixed', evidence: `${LOCK}:12 16분 뒤 실패는 1회부터 센다 (정확히 15분 경계는 새 지적 R2-2-1)` },
+      ],
     },
   },
   'med:2': {
@@ -129,8 +143,8 @@ export const richRounds = () => ({
     result: { ...implOk(), brief: '만료 경계 비교를 잠금 판정과 같게 맞췄다', summary: 'fail()의 비교를 < WINDOW로 바꾸고 경계 시험을 더했다.', changedFiles: [LOCK, SPEC], tests: [spec('C3', '정확히 15분')] },
     write: { [LOCK]: 'const LIMIT = 5;\nconst WINDOW = 15 * 60_000;\nconst log = new Map();\nconst fresh = (r, now) => !!r && now - r.at < WINDOW;\n\nexport function locked(id, now) {\n  const r = log.get(id);\n  return fresh(r, now) && r.count >= LIMIT;\n}\n\nexport function fail(id, now) {\n  const old = log.get(id);\n  const r = fresh(old, now) ? old : { count: 0 };\n  log.set(id, { count: r.count + 1, at: now });\n}\n\nexport const succeed = (id) => log.delete(id);\n', [SPEC]: "test('6번째 시도는 423');\ntest('15분 뒤 해제');\ntest('성공하면 0');\ntest('해제 뒤 1회부터');\ntest('정확히 15분');\n" },
   },
-  rev1: { result: { verdict: 'pass', conditions: metAll(), findings: [] } },
-  rev2: { result: { verdict: 'pass', conditions: metAll(), findings: [] } },
+  rev1: { result: { verdict: 'pass', conditions: metAll(), findings: [], rechecks: [{ fix: 'F1', status: 'fixed', evidence: `${LOCK}:4 fail()과 locked()가 같은 fresh()로 비교한다` }] } },
+  rev2: { result: { verdict: 'pass', conditions: metAll(), findings: [], rechecks: [{ fix: 'F1', status: 'fixed', evidence: '시험 "정확히 15분"이 경계 시각의 실패를 1회로 센다' }] } },
   med: { result: { ...medNone(), brief: '남은 지적이 없어 통합할 수 있다' } },
 });
 

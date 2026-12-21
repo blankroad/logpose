@@ -38,7 +38,6 @@ export const NOW_KO = {
   held: '보류',
   recorded: '기록만',
   open: '수정 대기',
-  applied: '수정 반영',
   checking: '확인 대기', // 지적 단위의 재확인 결과(수정 확인·재지적)가 아직 없다
   resolved: '해결 확인',
   unresolved: '해결 안 됨',
@@ -47,6 +46,7 @@ export const DECISION_KO = { fix: '수정', hold: '보류', record: '기록' };
 export const SEV_KO = { blocking: '차단', nonblocking: '비차단', outOfScope: '범위 밖' };
 export const CALL_KO = { running: '진행 중', ok: '완료', invalid: '형식 오류', failed: '실패', timeout: '시간 초과', aborted: '중단', interrupted: '끊김', blocked: '진행 불가' };
 const JUDGE_KO = { met: '충족', unmet: '미충족', unknown: '판정 없음' };
+const RECHECK_KO = { fixed: '고쳐짐', unfixed: '고쳐지지 않음', unknown: '확인 못 함' };
 
 const WORK = (role) => role === 'impl' || role === 'fix';
 const REV = (role) => role === 'rev1' || role === 'rev2';
@@ -151,6 +151,9 @@ export function listItem(saved, now = Date.now()) {
   };
 }
 
+/** 호출이 도는 사본 루트: 시작 상태 린트는 시작 상태 사본(store.lintStartDir: 격리 사본 옆 `<id>.lint-start`), 그 밖은 격리 사본 */
+export const callRoot = (st, c) => (c.role === 'lintStart' ? `${st.workspace}.lint-start` : st.workspace);
+
 const runningCalls = (st) => st.calls.filter((c) => c.status === 'running').sort((a, b) => a.n - b.n);
 
 /**
@@ -171,8 +174,9 @@ const DOING = { impl: '구현 중', fix: '수정 중', check: '검사 명령 실
 
 /**
  * 상태 상자 첫 줄들: 실행 중인 역할과 그 호출의 경과(호출마다 그 호출의 시작 기준). 같은 회차의 검증1·2는 한 줄로 묶고, 한 명이 끝나면 남은 역할만.
- * → [{ text, doing, roles, elapsedMs(호출이 하나일 때만), calls:[{ n, role, elapsedMs, activity:{ steps, lastAt, idleMs, started } | null }] }]
- * activity는 에이전트 호출만(검사·린트 명령은 null). idleMs: 마지막 활동 뒤 지난 시간(활동 줄의 이벤트 시각, 없으면 처음 본 시각 기준)
+ * → [{ text, doing, roles, elapsedMs(호출이 하나일 때만), calls:[{ n, role, elapsedMs, activity:{ steps, lastAt, idleMs, started, shell } }] }]
+ * 에이전트 호출은 최근 활동, 검사·린트 셸 호출(shell)은 출력 마지막 1~2줄(사본 경로는 상대 경로로).
+ * idleMs: 마지막 활동 뒤 지난 시간(활동 줄의 이벤트 시각, 없으면 처음 본 시각 기준)
  */
 function liveLines(st, { now = Date.now(), live = {} } = {}) {
   const groups = [];
@@ -194,12 +198,12 @@ function liveLines(st, { now = Date.now(), live = {} } = {}) {
       // 경과는 호출마다 그 호출의 시작 시각 기준 (같은 줄에 묶여도 따로 센다)
       const t0 = Date.parse(c.startedAt);
       const elapsed = Number.isFinite(t0) ? Math.max(0, now - t0) : null;
-      if (c.kind === 'shell') return { n: c.n, role: c.role, elapsedMs: elapsed, activity: null };
+      const shell = c.kind === 'shell';
       const l = live[c.n] || {};
       // 서버가 호출별로 이어 읽어 만든 요약(l.activity)이 있으면 그것, 없으면 받은 줄로 계산
-      const a = l.activity || activity(l.lines || [], { root: st.workspace, seenAt: l.seenAt ?? null });
+      const a = l.activity || activity(l.lines || [], { root: callRoot(st, c), seenAt: l.seenAt ?? null, shell });
       const at = Date.parse(a.lastAt);
-      return { n: c.n, role: c.role, elapsedMs: elapsed, activity: { ...a, idleMs: Number.isFinite(at) ? Math.max(0, now - at) : null } };
+      return { n: c.n, role: c.role, elapsedMs: elapsed, activity: { ...a, shell, idleMs: Number.isFinite(at) ? Math.max(0, now - at) : null } };
     });
     // 줄의 경과: 호출이 하나면 그 호출의 경과, 여럿이면 null(호출마다 calls[].elapsedMs)
     const elapsedMs = calls.length === 1 ? calls[0].elapsedMs : null;
@@ -232,12 +236,19 @@ function endText(st) {
     case 'ABORTED':
       return same('중단됨 — 더 기다리는 것 없음');
     case 'DONE': {
-      const im = st.imported || {};
-      return same(`가져옴 — ${im.mode === 'branch' ? `브랜치 ${im.branch}` : `원본 작업 트리에 적용 (${(im.files || []).length}파일)`}`);
+      // 한도 도달에서 가져왔으면 그때의 종료 사유(남은 수정)를 그대로 잇는다
+      const limit = D.beforeImport(st) === 'LIMIT' ? ` · ${endText({ ...st, status: 'LIMIT' }).brief}` : '';
+      return same(`가져옴 — ${importedHow(st)}${limit}`);
     }
     default:
       return null;
   }
+}
+
+/** 가져온 방식 한 줄: '브랜치 logpose/T-0001' | '원본 작업 트리에 적용 (n파일)' */
+function importedHow(st) {
+  const im = st.imported || {};
+  return im.mode === 'branch' ? `브랜치 ${im.branch}` : `원본 작업 트리에 적용 (${(im.files || []).length}파일)`;
 }
 
 function headlineText(st) {
@@ -314,9 +325,11 @@ function headlineText(st) {
     case 'ABORTED':
       return { tone: 'none', summary, waiting: '중단됨 — 더 기다리는 것 없음', next: '격리 사본은 남아 있다. 이어 하려면 새 작업으로 만든다' };
     case 'DONE': {
-      const im = st.imported || {};
-      const how = im.mode === 'branch' ? `브랜치 ${im.branch}` : `원본 작업 트리에 적용 (${(im.files || []).length}파일)`;
-      return { tone: 'ok', summary, waiting: `가져옴 — ${how}`, next: '끝' };
+      if (D.beforeImport(st) === 'LIMIT') {
+        const L = headlineText({ ...st, status: 'LIMIT' });
+        return { tone: 'bad', summary, waiting: `가져옴 — ${importedHow(st)} · 한도 도달 상태에서 가져옴: ${L.waiting}`, next: '남은 지적은 가져온 결과에도 남아 있다. 고치려면 새 작업으로 만든다' };
+      }
+      return { tone: 'ok', summary, waiting: `가져옴 — ${importedHow(st)}`, next: '끝' };
     }
     default:
       return { tone: 'none', summary, waiting: st.status, next: '' };
@@ -502,9 +515,13 @@ export function findingRows(st) {
     const ref = `${ROLE_KO[l.source]} · ${list.indexOf(raw) + 1 || '?'}번`;
     const med = resultOf(st, round?.med);
     let followUp = l.followUp;
-    if (followUp && l.condition) {
+    if (followUp && (l.condition || l.fix)) {
+      // 그 검증의 수정 재확인(rechecks) 근거, 없으면(이전 기록) 같은 조건의 판정 근거
       const ev = (k) => {
-        const j = (resultOf(st, next?.[k])?.conditions || []).find((x) => x.id === l.condition);
+        const v = resultOf(st, next?.[k]);
+        const rc = l.fix ? (v?.rechecks || []).find((x) => x.fix === l.fix.id) : null;
+        if (rc) return labeled(`${l.fix.id} ${RECHECK_KO[rc.status] || rc.status}`, ' — ', null, rc.evidence);
+        const j = (v?.conditions || []).find((x) => x.id === l.condition);
         return j ? pair(j.brief, j.evidence) : null;
       };
       followUp = { ...followUp, evidence: { rev1: ev('rev1'), rev2: ev('rev2') } };
@@ -642,7 +659,8 @@ export function taskDetail(saved, { changes = null, now = Date.now(), live = {} 
   const conditions = conditionRows(st, changes);
   return {
     ...listItem(st, now),
-    imported: st.imported ?? null,
+    // from: 가져오기 전 상태(READY | LIMIT). 이전 기록은 마지막 회차 결과로 채운다
+    imported: st.imported ? { ...st.imported, from: D.beforeImport(st) } : null,
     task: st.task,
     origin: st.origin,
     repoName: path.basename(st.origin || ''),

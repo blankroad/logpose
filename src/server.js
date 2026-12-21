@@ -14,6 +14,15 @@ export const BODY_MAX = 1024 * 1024;
 const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml' };
 const ID = /^T-\d+$/;
 
+/** 격리 사본 경로와 심볼릭 링크를 푼 물리 경로 (셸이 물리 경로를 찍어도 상대 경로로). 물리 경로를 못 구하면 설정 경로만 */
+function roots(p) {
+  try {
+    return [p, fs.realpathSync(p)];
+  } catch {
+    return [p];
+  }
+}
+
 class HttpError extends Error {
   constructor(status, body) {
     super(body?.error || String(status));
@@ -120,7 +129,7 @@ export function createHandler({ dataDir } = {}) {
       const live = {};
       for (const c of st.calls) {
         const key = `${id}:${c.n}`;
-        if (c.status === 'running') live[c.n] = clock.read(key, S.callPath(dir, id, c.n, 'log'), now, { root: st.workspace });
+        if (c.status === 'running') live[c.n] = clock.read(key, S.callPath(dir, id, c.n, 'log'), now, { root: roots(V.callRoot(st, c)), shell: c.kind === 'shell' });
         else clock.forget(key);
       }
       return [200, V.taskDetail(st, { changes: changesOf(st), now, live })];

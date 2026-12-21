@@ -200,6 +200,8 @@ class Runner {
     if (role === 'rev1' || role === 'rev2' || role === 'med') ctx.check = this.result(round.check);
     if (role === 'rev1' || role === 'rev2') {
       ctx.work = this.result(round.work);
+      // 지난 회차 수정 항목: 검증이 항목마다 재확인(rechecks)을 낸다
+      ctx.prevFixes = round.n > 1 ? this.result(st.rounds[round.n - 2].med)?.fixes || [] : [];
       const cur = G.snapshot(st.workspace);
       ctx.changed = G.changes(st.workspace, st.base.startTree, cur).map((c) => `${c.status} ${c.path}`);
     }
@@ -217,6 +219,7 @@ class Runner {
       round: round.n,
       reviewer: role === 'rev2' ? 2 : 1,
       findings: role === 'med' ? [...base.reviews.rev1.findings, ...base.reviews.rev2.findings] : [],
+      prevFixes: base.prevFixes || [],
     };
     let formatErrors = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -312,7 +315,7 @@ class Runner {
 
   /**
    * 셸 명령 하나를 호출로 기록하며 돌린다 (검사 명령과 같은 기록·시간 한도·중단). → { c, p, mark }
-   * 린트는 띄우기 직전에 작업 트리에 있는 모든 경로(무시 여부와 무관, 내용 서명 포함)를 표시(mark)로 구하고, 경로 목록을 정리 기준으로
+   * 린트는 띄우기 직전에 작업 트리에 있는 모든 경로(무시 여부와 무관, 메타데이터 서명 포함)를 표시(mark)로 구하고, 경로 목록을 정리 기준으로
    * 호출 기록 파일(<n>.clean.json)에 저장해 둔다. 끝나면(정상 종료·실행 오류·시간 초과·중단 모두) 그 호출이 새로 만든 무시 규칙에
    * 걸리지 않는 미추적 파일·링크와 비게 된 새 폴더(캐시·보고서)를 지운다. 실제로 지운 경로는 c.cleaned.
    * 엔진이 끊겨 여기까지 오지 못하면 recover가 저장한 기준으로 같은 정리를 한다. mark.inv는 호출 뒤 기존 항목 변경 검사(lintTouched)에 쓴다.
@@ -321,7 +324,7 @@ class Runner {
     let mark = null;
     if (LINT(role)) {
       try {
-        mark = G.callMark(cwd);
+        mark = await G.callMark(cwd);
       } catch (e) {
         throw blockErr('lint', `${what} 전에 작업 트리 경로 목록을 구할 수 없음: ${e.message}`, { round: round.n, role });
       }
@@ -356,7 +359,7 @@ class Runner {
       ? null
       : p.reaped === false
         ? (c.cleanError = `린트 호출 #${c.n}의 프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못해 새로 만든 미추적 파일을 지우지 않음`)
-        : cleanLintCall(c, cwd, mark);
+        : await cleanLintCall(c, cwd, mark);
     // 린트는 신호로 끝난 실행도 실행 불가로 본다(출력이 잘렸을 수 있어 판정에 쓰지 않는다). 시간 초과·중단은 afterProcess가 먼저 가린다
     const cant = p.spawnError
       ? `${what}을 띄울 수 없음: ${p.spawnError}`
@@ -444,7 +447,7 @@ class Runner {
         // 기존 파일 검사: 호출 직전에 있던 항목(무시 대상 포함)이 그대로이고, (새 미추적 항목을 지운) 호출 뒤 트리가 호출 직전 트리와 같아야 기준선으로 쓴다
         let changed = null;
         try {
-          const files = lintTouched(dir, mark.inv, pre);
+          const files = await lintTouched(dir, mark.inv, pre);
           if (files) {
             changed = `린트 명령(시작 상태)이 호출 전부터 있던 파일을 바꾸거나 지움${files} (시작 상태 사본에서. 린트가 새로 만든 미추적 파일·폴더는 앱이 지우지만, 기존 파일은 바꾸지 않아야 함. 기준선은 저장하지 않았고 결과 쪽 린트는 돌리지 않음)`;
           }
@@ -473,7 +476,7 @@ class Runner {
     // 호출 전 격리 사본 = round.tree (위에서 확인). 기존 항목(무시 대상 포함) 변경과 트리 차이를 함께 본다
     let after = null;
     try {
-      const files = lintTouched(st.workspace, mark.inv, round.tree);
+      const files = await lintTouched(st.workspace, mark.inv, round.tree);
       if (files) after = { files };
     } catch (e) {
       after = { error: e.message };
@@ -515,9 +518,9 @@ function writeAtomic(file, text) {
  * 린트 호출 c의 정리: 정리 기준(mark)으로 호출이 새로 만든 무시 규칙 밖 미추적 파일·링크와 비게 된 새 폴더를 cwd에서 지운다.
  * 실제로 지운 경로는 c.cleaned. → 실패 사유(c.cleanError에도 남김) | null
  */
-function cleanLintCall(c, cwd, mark) {
+async function cleanLintCall(c, cwd, mark) {
   try {
-    c.cleaned = G.removeNewUntracked(cwd, mark);
+    c.cleaned = await G.removeNewUntracked(cwd, mark);
     return null;
   } catch (e) {
     c.cleanError = `린트 호출 #${c.n}이 새로 만든 미추적 파일을 지울 수 없음: ${e.message}`;
@@ -530,7 +533,7 @@ function cleanLintCall(c, cwd, mark) {
  * 그 호출의 프로세스 그룹이 사라졌다고 확인한 뒤에만, 역할에 맞는 사본(lint: 격리 사본, lintStart: 시작 상태 사본)에 같은 정리를 한다.
  * → 실패 사유 | null
  */
-function recoverLintClean(dir, st, c) {
+async function recoverLintClean(dir, st, c) {
   if (!c.cleanBase) return null;
   if (!groupGone(c.pgid, c.leaderStart)) {
     c.cleanError = `린트 호출 #${c.n}의 프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못해 새로 만든 미추적 파일을 지우지 않음`;
@@ -570,12 +573,12 @@ function changeList(root, a, b) {
 
 /**
  * 린트 호출(새 미추적 항목 정리 뒤)이 남긴 변경 → 바뀐 경로 글 | ''.
- * - 호출 전에 있던 항목(inv: 무시 대상·미추적 포함)의 내용·종류·링크 대상이 바뀌었거나 없어졌으면 그 경로(M·D).
+ * - 호출 전에 있던 항목(inv: 무시 대상·미추적 포함)의 종류·크기·수정 시각·권한·링크 대상이 바뀌었거나 없어졌으면 그 경로(M·D).
  * - 호출 전 트리(preTree)와 지금 트리의 차이 중 기존 항목이 아닌 것(지우지 못한 새 항목 등).
  *   내용이 그대로인 기존 항목이 무시 여부만 달라져 트리에 들어가거나 빠진 것은 변경으로 보지 않는다.
  */
-function lintTouched(root, inv, preTree) {
-  const out = new Map(G.inventoryChanges(root, inv).map((x) => [x.key, `${x.status} ${x.path}`]));
+async function lintTouched(root, inv, preTree) {
+  const out = new Map((await G.inventoryChanges(root, inv)).map((x) => [x.key, `${x.status} ${x.path}`]));
   const post = G.snapshot(root);
   if (post !== preTree) {
     for (const x of G.changes(root, preTree, post)) if (!inv.has(x.path) && !out.has(x.path)) out.set(x.path, `${x.status} ${x.path}`);
@@ -647,6 +650,7 @@ export async function importTask(id, mode, { dataDir } = {}) {
   if (st.status !== 'READY' && st.status !== 'LIMIT') throw new UserError(`${id}는 ${st.status} 상태라 가져올 수 없음 (READY·LIMIT만)`);
   const { origin, workspace: ws, base } = st;
   const final = st.rounds.filter((r) => r.tree).at(-1)?.tree || base.startTree;
+  const from = st.status; // 가져오기 전 상태(READY | LIMIT): 가져온 뒤에도 상태 상자·남은 것을 이 기준으로 쓴다
   if (mode === 'patch') {
     const diff = G.stateDiff(origin, base.origin, G.state(origin, { exclude: st.exclude }));
     if (diff.length) throw new ImportError(`원본이 작업 시작 때와 달라 patch를 적용하지 않음 (원본은 그대로): ${diff.join('; ')}`);
@@ -655,7 +659,7 @@ export async function importTask(id, mode, { dataDir } = {}) {
     if (!chk.ok) throw new ImportError(`패치가 원본에 맞지 않음 (원본은 그대로): ${chk.error}`);
     const r = G.applyPatch(origin, patch);
     if (!r.ok) throw new ImportError(`패치 적용 실패: ${r.error}`);
-    st.imported = { mode, at: now(), files: G.changes(ws, base.startTree, final).map((c) => `${c.status} ${c.path}`) };
+    st.imported = { mode, from, at: now(), files: G.changes(ws, base.startTree, final).map((c) => `${c.status} ${c.path}`) };
   } else {
     const name = `logpose/${id}`;
     if (G.refSha(origin, `refs/heads/${name}`)) throw new ImportError(`원본에 ${name} 브랜치가 이미 있음`);
@@ -664,7 +668,7 @@ export async function importTask(id, mode, { dataDir } = {}) {
     if (final !== base.startTree) parent = G.commitTree(ws, final, [parent], `logpose ${id}: ${st.title}`);
     G.updateRef(ws, 'refs/logpose/import', parent);
     G.fetchBranch(origin, ws, 'refs/logpose/import', `refs/heads/${name}`);
-    st.imported = { mode, at: now(), branch: name, commit: parent };
+    st.imported = { mode, from, at: now(), branch: name, commit: parent };
   }
   st.status = 'DONE';
   S.save(dir, st);
@@ -728,7 +732,7 @@ export async function recover({ dataDir } = {}) {
       Object.assign(c, { status: 'interrupted', endedAt: now() });
       // 끊긴 린트 호출이 만든 캐시·보고서: 저장한 정리 기준으로 지운다
       if (LINT(c.role)) {
-        const err = recoverLintClean(dir, st, c);
+        const err = await recoverLintClean(dir, st, c);
         if (err) {
           c.error = err;
           cleanErrs.push(err);

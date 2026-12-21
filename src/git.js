@@ -57,14 +57,19 @@ function withIndexCopy(root, fn) {
 
 /**
  * 작업 트리를 tree 객체로 저장하고 sha를 돌려준다: index에 있는 경로(무시 규칙에 걸려도 강제로 올린 것 포함)와 추적 안 된 비무시
- * 파일의 작업 트리 내용. exclude: 넣지 않을 저장소 상대 경로.
+ * 파일의 작업 트리 내용. exclude: 넣지 않을 저장소 상대 경로(그 아래 index 항목도 뺀다).
+ * 무시 규칙에 걸린 exclude 경로는 add의 제외 pathspec으로 주지 않는다: git add가 무시된 경로를 가리키는 pathspec을 오류로 본다.
+ * 그 아래 미추적 파일은 어차피 add -A가 올리지 않고, index 항목은 뒤의 rm --cached가 임시 index에서 뺀다(원본 index는 그대로).
  */
 export function snapshot(root, { exclude = [] } = {}) {
   return withIndexCopy(root, (env) => {
     // 임시 index에서만 assume-unchanged 표시(소문자 태그)를 지운다: add -A가 그 파일의 실제 작업 트리 내용을 보게
     const assumed = git(root, ['ls-files', '-v', '-z'], { env }).stdout.split('\0').filter((l) => /^[a-z] /.test(l));
     if (assumed.length) git(root, ['update-index', '--no-assume-unchanged', '-z', '--stdin'], { env, input: assumed.map((l) => `${l.slice(2)}\0`).join('') });
-    git(root, ['add', '-A', '--', '.', ...exclude.map((p) => `:(exclude,literal)${p}`)], { env });
+    const ignored = ignoredSet(root, exclude, { noIndex: true });
+    git(root, ['add', '-A', '--', '.', ...exclude.filter((p) => !ignored.has(p)).map((p) => `:(exclude,literal)${p}`)], { env });
+    // -f: 임시 index에서만 빼므로, 스테이징 내용이 HEAD·작업 트리와 달라도(git rm의 안전 검사) 뺀다
+    if (exclude.length) git(root, ['rm', '-r', '-f', '-q', '--cached', '--ignore-unmatch', '--',...exclude.map((p) => `:(literal)${p}`)], { env });
     return git(root, ['write-tree'], { env }).stdout.trim();
   });
 }
@@ -73,86 +78,78 @@ const NOLOCK = { env: { GIT_OPTIONAL_LOCKS: '0' } };
 const zsplit = (s) => s.split('\0').filter(Boolean);
 /** 무시 규칙에 걸리지 않는 미추적 파일 (저장소 상대 경로. 미추적 중첩 저장소는 `dir/`) */
 const untrackedFiles = (root) => zsplit(git(root, ['ls-files', '--others', '--exclude-standard', '-z'], NOLOCK).stdout);
-/** 작업 트리의 모든 폴더 (저장소 상대 경로). `.git`과 심볼릭 링크는 따라 들어가지 않는다 */
-function dirsOf(root) {
-  const out = new Set();
-  const walk = (rel) => {
-    for (const e of fs.readdirSync(rel ? path.join(root, rel) : root, { withFileTypes: true })) {
-      if (!e.isDirectory() || e.name === '.git') continue;
-      const p = rel ? `${rel}/${e.name}` : e.name;
-      out.add(p);
-      walk(p);
-    }
-  };
-  walk('');
-  return out;
-}
 
-/** 파일 내용 해시 (큰 파일도 조각으로 읽는다) */
-function fileHash(abs) {
-  const h = crypto.createHash('sha1');
-  const fd = fs.openSync(abs, 'r');
-  try {
-    const buf = Buffer.allocUnsafe(1 << 20);
-    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0; ) h.update(buf.subarray(0, n));
-  } finally {
-    fs.closeSync(fd);
-  }
-  return h.digest('hex');
-}
-
-/** 항목 하나의 서명: 'd'(폴더) | 'l:<링크 대상>' | 'f:<내용 해시>' | 'o'(그 밖) | null(없음). 링크는 따라가지 않는다 */
-function sigOf(abs) {
-  const s = fs.lstatSync(abs, { throwIfNoEntry: false });
-  if (!s) return null;
-  if (s.isDirectory()) return 'd';
-  if (s.isSymbolicLink()) return `l:${fs.readlinkSync(abs)}`;
-  if (s.isFile()) return `f:${fileHash(abs)}`;
-  return 'o';
-}
+const BATCH = 64; // 한 번에 띄우는 lstat 수 (스레드 풀을 혼자 차지하지 않게)
+const cmpKey = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
- * 작업 트리에 지금 있는 모든 파일·링크·폴더 (무시 규칙·추적 여부와 무관) → Map(저장소 상대 경로 → 서명).
- * `.git`(폴더·파일, 어느 깊이든)은 넣지 않고, 심볼릭 링크는 따라 들어가지 않는다.
+ * 항목 하나의 서명(메타데이터만, 파일 내용은 읽지 않는다): 'd:<권한>'(폴더) | 'l:<링크 대상>' | 'f:<크기>:<수정 시각 ns>:<권한>' | 'o:<권한>'(그 밖).
+ * 링크는 따라가지 않는다. 폴더의 수정 시각은 넣지 않는다(새 캐시를 만들고 지우기만 해도 바뀐다)
  */
-export function inventory(root) {
+async function sigOf(abs) {
+  const s = await fs.promises.lstat(abs, { bigint: true });
+  const mode = (s.mode & 0o7777n).toString(8);
+  if (s.isDirectory()) return `d:${mode}`;
+  if (s.isSymbolicLink()) return `l:${await fs.promises.readlink(abs)}`;
+  if (s.isFile()) return `f:${s.size}:${s.mtimeNs}:${mode}`;
+  return `o:${mode}`;
+}
+const isDirSig = (sig) => sig.startsWith('d:');
+
+/**
+ * 작업 트리에 지금 있는 모든 파일·링크·폴더 (무시 규칙·추적 여부와 무관) → Promise<Map(저장소 상대 경로 → 서명)>.
+ * `.git`(폴더·파일, 어느 깊이든)은 넣지 않고, 심볼릭 링크는 따라 들어가지 않는다.
+ * 비동기로 조금씩(lstat BATCH개씩) 걸어 수백 MB~수 GB의 무시된 폴더가 있어도 그동안 이벤트 루프(서버 응답)를 막지 않는다.
+ */
+export async function inventory(root) {
   const top = path.resolve(root);
   const out = new Map();
-  const walk = (rel) => {
-    for (const e of fs.readdirSync(rel ? path.join(top, rel) : top, { withFileTypes: true })) {
-      if (e.name === '.git') continue;
-      const p = rel ? `${rel}/${e.name}` : e.name;
-      const sig = sigOf(path.join(top, p));
-      if (sig === null) continue;
-      out.set(p, sig);
-      if (sig === 'd') walk(p);
+  const walk = async (rel) => {
+    let ents;
+    try {
+      ents = await fs.promises.readdir(rel ? path.join(top, rel) : top);
+    } catch (e) {
+      if (rel && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return; // 걷는 사이 없어진 폴더
+      throw e;
     }
+    const names = ents.filter((n) => n !== '.git');
+    const dirs = [];
+    for (let i = 0; i < names.length; i += BATCH) {
+      const part = names.slice(i, i + BATCH).map((n) => (rel ? `${rel}/${n}` : n));
+      const sigs = await Promise.all(part.map((p) => sigOf(path.join(top, p)).catch((e) => (e.code === 'ENOENT' ? null : Promise.reject(e)))));
+      part.forEach((p, j) => {
+        if (sigs[j] === null) return;
+        out.set(p, sigs[j]);
+        if (isDirSig(sigs[j])) dirs.push(p);
+      });
+    }
+    for (const d of dirs) await walk(d);
   };
-  walk('');
+  await walk('');
   return out;
 }
 
 /**
- * 호출 전 inventory와 지금을 비교해 기존 항목 중 바뀌거나(내용·종류·링크 대상) 없어진 것 → [{ status: 'M'|'D', path, key }] (경로순).
+ * 호출 전 inventory와 지금을 비교해 기존 항목 중 바뀌거나(종류·크기·수정 시각·권한·링크 대상) 없어진 것 → Promise<[{ status: 'M'|'D', path, key }]> (경로순).
  * path는 기존 항목이 폴더면 `dir/`, key는 inventory의 경로 그대로. 새로 생긴 항목·무시 여부만 달라진 것은 넣지 않는다.
  */
-export function inventoryChanges(root, inv) {
-  const top = path.resolve(root);
+export async function inventoryChanges(root, inv) {
+  const now = await inventory(root);
   const out = [];
   for (const [p, sig] of inv) {
-    const cur = sigOf(path.join(top, p));
+    const cur = now.get(p) ?? null;
     if (cur === sig) continue;
-    out.push({ status: cur === null ? 'D' : 'M', path: sig === 'd' ? `${p}/` : p, key: p });
+    out.push({ status: cur === null ? 'D' : 'M', path: isDirSig(sig) ? `${p}/` : p, key: p });
   }
-  return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return out.sort((a, b) => cmpKey(a.key, b.key));
 }
 
 /**
  * 명령 실행 전 표시(정리 기준): 작업 트리에 있는 모든 경로(무시 규칙·추적 여부·항목 종류와 무관). removeNewUntracked가 이것과 비교한다.
- * → { paths: Set, inv: inventory }. inv(내용 서명)는 호출 뒤 기존 항목 변경 검사에 쓴다. 저장·복구용으로 markToJson·markFromJson을 쓴다(경로만).
+ * → Promise<{ paths: Set, inv: inventory }>. inv(메타데이터 서명)는 호출 뒤 기존 항목 변경 검사에 쓴다. 저장·복구용으로 markToJson·markFromJson을 쓴다(경로만).
  */
-export function callMark(root) {
-  const inv = inventory(root);
+export async function callMark(root) {
+  const inv = await inventory(root);
   return { paths: new Set(inv.keys()), inv };
 }
 
@@ -169,16 +166,16 @@ export function markFromJson(j) {
   return { paths: new Set(j.paths) };
 }
 
-/** 무시 규칙에 걸리는 경로(자신 또는 상위 폴더가 걸림) 집합 */
-function ignoredSet(root, paths) {
+/** 무시 규칙에 걸리는 경로(자신 또는 상위 폴더가 걸림) 집합. noIndex: 추적 여부와 무관하게 무시 규칙만 본다 */
+function ignoredSet(root, paths, { noIndex = false } = {}) {
   if (!paths.length) return new Set();
-  const r = git(root, ['check-ignore', '-z', '--stdin'], { ...NOLOCK, input: paths.map((p) => `${p}\0`).join(''), allowFail: true });
+  const r = git(root, ['check-ignore', ...(noIndex ? ['--no-index'] : []), '-z', '--stdin'], { ...NOLOCK, input: paths.map((p) => `${p}\0`).join(''), allowFail: true });
   if (r.status !== 0 && r.status !== 1) throw new Error(`git check-ignore 실패: ${String(r.stderr).trim()}`);
   return new Set(zsplit(r.stdout));
 }
 
 /**
- * 표시 뒤 새로 생긴, 무시 규칙에 걸리지 않는 미추적 항목을 지운다. → 실제로 지운 경로 목록(정렬, 폴더는 `dir/`)
+ * 표시 뒤 새로 생긴, 무시 규칙에 걸리지 않는 미추적 항목을 지운다. → Promise<실제로 지운 경로 목록(정렬, 폴더는 `dir/`)>
  * - 파일·링크: git이 지금 무시 규칙 밖 미추적으로 보고하고 표시 때 없던 경로만 하나씩 지운다(심볼릭 링크는 따라가지 않고 링크 자체를 지운다).
  *   미추적 중첩 저장소(`dir/`)는 지우지 않는다.
  * - 폴더: 표시 때 없던, 무시 규칙에 걸리지 않는 폴더를 깊은 것부터 비어 있을 때만 지운다. 무시된 파일·폴더가 남아 있으면
@@ -186,7 +183,7 @@ function ignoredSet(root, paths) {
  * - 표시 때 있던 경로(무시 규칙이 바뀌어 지금은 무시되지 않거나 항목 종류가 바뀌었어도), 추적 파일, 무시 규칙에 걸린 것,
  *   작업 트리 밖(상위 폴더가 링크로 바뀐 경우 포함)은 건드리지 않는다.
  */
-export function removeNewUntracked(root, mark) {
+export async function removeNewUntracked(root, mark) {
   const top = fs.realpathSync(path.resolve(root));
   const removed = [];
   // 경로의 상위 폴더가 모두 작업 트리 안의 실제 폴더(링크 아님)인지
@@ -208,7 +205,7 @@ export function removeNewUntracked(root, mark) {
     fs.unlinkSync(abs);
     removed.push(f);
   }
-  const fresh = [...dirsOf(top)].filter((d) => !mark.paths.has(d));
+  const fresh = [...(await inventory(top))].filter(([p, sig]) => isDirSig(sig) && !mark.paths.has(p)).map(([p]) => p);
   const ignored = ignoredSet(top, fresh);
   // 깊은 것부터 (같은 깊이는 이름순)
   const order = fresh.filter((d) => !ignored.has(d)).sort((a, b) => b.split('/').length - a.split('/').length || (a < b ? -1 : 1));

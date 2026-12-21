@@ -270,7 +270,9 @@ test('L3 C1: 상태 상자 첫 줄 — 실행 중 역할과 그 호출의 경과
   assert.deepEqual(h.live.map((l) => l.text), ['검증2 판정 중']);
   assert.deepEqual(V.headline(rewind(ready.st, { running: ['work'], drop: ['check', 'rev1', 'rev2', 'med'] })).live.map((l) => l.text), ['수정 중']);
   const chk = V.headline(rewind(ready.st, { running: ['check'], drop: ['rev1', 'rev2', 'med'] })).live;
-  assert.deepEqual([chk[0].text, chk[0].calls[0].activity], ['검사 명령 실행 중', null], '검사 명령은 활동 줄 없음');
+  // 검사 명령도 활동(출력 마지막 줄)을 싣는다: 출력을 아직 못 받았으면 빈 활동
+  assert.equal(chk[0].text, '검사 명령 실행 중');
+  assert.deepEqual([chk[0].calls[0].activity.shell, chk[0].calls[0].activity.started, chk[0].calls[0].activity.steps], [true, false, []]);
   assert.deepEqual(V.headline(rewind(limit.st, { running: ['med'] })).live.map((l) => l.text), ['중재 중 · 지적 2건']);
   assert.deepEqual(V.headline(rewind(ready.st, { drop: ['med'] })).live, [], '다음 호출 준비 중');
   // 진행 중이 아니면 줄 없이 종료 사유

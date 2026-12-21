@@ -9,14 +9,14 @@ import * as D from '../src/derive.js';
 import { createTask, importTask, recover, requestAbort, retryTask, runTask } from '../src/engine.js';
 import * as G from '../src/git.js';
 import { compareLint, normalize, violationLines } from '../src/lint.js';
-import { buildPrompt, validateResult } from '../src/prompts.js';
+import { buildPrompt } from '../src/prompts.js';
 import { startServer } from '../src/server.js';
 import { callPath, lintStartDir, load } from '../src/store.js';
 import { validateTask } from '../src/taskfile.js';
 import * as V from '../src/view.js';
 import * as R from '../ui/render.js';
 import { esc } from '../ui/render.js';
-import { alive, allMet, finding, git, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir, waitFor } from './helpers.js';
+import { alive, allMet, finding, git, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir, validateResult, waitFor } from './helpers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FAKE_LINT = path.join(here, 'fake-lint.js');
@@ -1015,7 +1015,7 @@ test('L2 FIX-1 (C1): 새 캐시 폴더에 무시된 a.a1과 비무시 files.txt�
   for (const rd of st.rounds) for (const f of treeFiles(ws, rd.tree)) assert.doesNotMatch(f, /cppcheck-build/);
 });
 
-test('L2 FIX-1 (C1): removeNewUntracked — 새 비무시 파일·링크만 하나씩, 새 폴더는 깊은 것부터 비었을 때만 지운다. 무시된 것이 남은 폴더와 부모, 기존 항목, 링크 너머는 그대로', () => {
+test('L2 FIX-1 (C1): removeNewUntracked — 새 비무시 파일·링크만 하나씩, 새 폴더는 깊은 것부터 비었을 때만 지운다. 무시된 것이 남은 폴더와 부모, 기존 항목, 링크 너머는 그대로', async () => {
   const root = tmpdir();
   const repo = makeRepo(path.join(root, 'repo'));
   fs.appendFileSync(path.join(repo, '.gitignore'), '*.a1\nkeep-ignored/\n');
@@ -1030,7 +1030,7 @@ test('L2 FIX-1 (C1): removeNewUntracked — 새 비무시 파일·링크만 하�
   const outside = path.join(root, 'outside');
   fs.mkdirSync(outside);
   fs.writeFileSync(path.join(outside, 'o.txt'), 'out');
-  const mark = G.markFromJson(JSON.parse(JSON.stringify(G.markToJson(G.callMark(repo))))); // 저장했다 읽은 기준
+  const mark = G.markFromJson(JSON.parse(JSON.stringify(G.markToJson(await G.callMark(repo))))); // 저장했다 읽은 기준
   // 호출 중에 생긴 것
   w('old/new.txt');
   w('c/sub/files.txt');
@@ -1039,11 +1039,11 @@ test('L2 FIX-1 (C1): removeNewUntracked — 새 비무시 파일·링크만 하�
   fs.mkdirSync(path.join(repo, 'e', 'f', 'g'), { recursive: true });
   fs.symlinkSync(outside, path.join(repo, 'link'));
   fs.mkdirSync(path.join(repo, 'ignored', 'new'), { recursive: true });
-  const removed = G.removeNewUntracked(repo, mark);
+  const removed = await G.removeNewUntracked(repo, mark);
   assert.deepEqual(removed, ['c/sub/', 'c/sub/files.txt', 'e/', 'e/f/', 'e/f/g/', 'link', 'old/new.txt']);
   for (const p of ['old/keep.txt', 'old-empty', 'c/x.a1', 'd/keep-ignored/e', 'ignored/new', 'README.md']) assert.equal(exists(repo, p), true, p);
   assert.equal(fs.readFileSync(path.join(outside, 'o.txt'), 'utf8'), 'out', '링크를 따라가지 않음');
-  assert.deepEqual(G.removeNewUntracked(repo, mark), [], '다시 해도 지울 것 없음');
+  assert.deepEqual(await G.removeNewUntracked(repo, mark), [], '다시 해도 지울 것 없음');
 });
 
 test('L2 FIX-2 (C1): 결과 쪽 린트가 캐시를 쓴 뒤 엔진이 끊기면 호출은 interrupted, 복구가 저장한 정리 기준으로 캐시를 지우고 같은 회차 재시도는 READY. 기준 기록이 없는 호출은 지우지 않는다', async () => {
@@ -1158,14 +1158,14 @@ test('L2 FIX-4 (C1): 린트가 추적된 무시 규칙을 바꿔 기존 무시 �
   assert.equal(st.rounds[0].lint ?? null, null);
 });
 
-test('L2 FIX-4 (C1): removeNewUntracked — 호출 전 기준은 무시 여부와 무관한 전체 경로, 종류가 바뀐 기존 경로도 지우지 않는다', () => {
+test('L2 FIX-4 (C1): removeNewUntracked — 호출 전 기준은 무시 여부와 무관한 전체 경로, 종류가 바뀐 기존 경로도 지우지 않는다', async () => {
   const root = tmpdir();
   const repo = makeRepo(path.join(root, 'repo'));
   fs.mkdirSync(path.join(repo, 'ignored', 'r'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'ignored', 'r', 'report.txt'), 'old report');
   fs.writeFileSync(path.join(repo, 'was-file'), 'f');
   fs.mkdirSync(path.join(repo, 'was-dir'));
-  const mark = G.markFromJson(JSON.parse(JSON.stringify(G.markToJson(G.callMark(repo)))));
+  const mark = G.markFromJson(JSON.parse(JSON.stringify(G.markToJson(await G.callMark(repo)))));
   assert.ok(mark.paths.has('ignored/r/report.txt') && mark.paths.has('ignored/r') && mark.paths.has('README.md'));
   assert.ok(![...mark.paths].some((p) => p === '.git' || p.startsWith('.git/')), '.git 제외');
   // 호출 중: 무시 규칙을 지워 기존 보고서가 비무시 미추적이 됨, 종류 바꿈, 새 파일
@@ -1175,7 +1175,7 @@ test('L2 FIX-4 (C1): removeNewUntracked — 호출 전 기준은 무시 여부�
   fs.rmdirSync(path.join(repo, 'was-dir'));
   fs.writeFileSync(path.join(repo, 'was-dir'), 'now file');
   fs.writeFileSync(path.join(repo, 'ignored', 'r', 'new.txt'), 'n');
-  assert.deepEqual(G.removeNewUntracked(repo, mark), ['ignored/r/new.txt']);
+  assert.deepEqual(await G.removeNewUntracked(repo, mark), ['ignored/r/new.txt']);
   assert.equal(fs.readFileSync(path.join(repo, 'ignored', 'r', 'report.txt'), 'utf8'), 'old report');
   assert.equal(fs.statSync(path.join(repo, 'was-file')).isDirectory(), true);
   assert.equal(fs.readFileSync(path.join(repo, 'was-dir'), 'utf8'), 'now file');
