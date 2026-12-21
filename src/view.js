@@ -2,6 +2,7 @@
 // 계산의 근거는 derive.js(채택된 호출의 구조화 반환과 검사 결과)뿐이다. 실시간 출력은 세지 않는다.
 import path from 'node:path';
 import * as D from './derive.js';
+import { activity } from './events.js';
 
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
@@ -38,7 +39,7 @@ export const NOW_KO = {
   recorded: '기록만',
   open: '수정 대기',
   applied: '수정 반영',
-  checking: '재확인 중',
+  checking: '확인 대기', // 지적 단위의 재확인 결과(수정 확인·재지적)가 아직 없다
   resolved: '해결 확인',
   unresolved: '해결 안 됨',
 };
@@ -111,8 +112,8 @@ function actionsFor(status) {
     case 'READY':
     case 'LIMIT':
       return [
-        { op: 'import', mode: 'patch', label: '가져오기 (patch)' },
-        { op: 'import', mode: 'branch', label: '가져오기 (branch)' },
+        { op: 'import', mode: 'patch', label: '원본에 적용(patch)' },
+        { op: 'import', mode: 'branch', label: '별도 브랜치로(branch)' },
       ];
     default:
       return [];
@@ -152,14 +153,91 @@ export function listItem(saved, now = Date.now()) {
 
 const runningCalls = (st) => st.calls.filter((c) => c.status === 'running').sort((a, b) => a.n - b.n);
 
-/** 지금 남은 것: { tone, summary, waiting(한 문장), waits(화면 불릿: [{brief, full}]), next, actions:[{op, mode?, label}] } */
-export function headline(st) {
-  const h = { ...headlineText(st), actions: actionsFor(st.status) };
+/**
+ * 지금 남은 것: { tone, summary, waiting(한 문장), waits(불릿: [{brief, full}]), next, actions:[{op, mode?, label}], live, end }
+ * waiting·next는 lp가 그대로 쓴다. 현황판 상태 상자는 live(지금 실행 중인 줄)와 end(끝난 상태의 종료 사유)를 쓴다.
+ * opts: { now(경과 계산 시각), live:{ 호출 번호: { activity } | { lines, seenAt } }(서버가 이어 읽은 활동 요약, 또는 출력 줄과 그 줄을 처음 본 시각) }
+ */
+export function headline(st, opts = {}) {
+  const h = { ...headlineText(st), actions: actionsFor(st.status), live: st.status === 'RUNNING' ? liveLines(st, opts) : [], end: endText(st) };
   if (st.status === 'BLOCKED') {
     const b = st.blocked || {};
     return { ...h, waits: [labeled(`막힘: ${b.label || '사유 미상'}`, ' — ', null, b.reason)] };
   }
   return { waits: [same(h.waiting)], ...h };
+}
+
+const DOING = { impl: '구현 중', fix: '수정 중', check: '검사 명령 실행 중', lint: '린트 실행 중', lintStart: '시작 상태 린트 실행 중', rev: '판정 중', med: '중재 중' };
+
+/**
+ * 상태 상자 첫 줄들: 실행 중인 역할과 그 호출의 경과(호출마다 그 호출의 시작 기준). 같은 회차의 검증1·2는 한 줄로 묶고, 한 명이 끝나면 남은 역할만.
+ * → [{ text, doing, roles, elapsedMs(호출이 하나일 때만), calls:[{ n, role, elapsedMs, activity:{ steps, lastAt, idleMs, started } | null }] }]
+ * activity는 에이전트 호출만(검사·린트 명령은 null). idleMs: 마지막 활동 뒤 지난 시간(활동 줄의 이벤트 시각, 없으면 처음 본 시각 기준)
+ */
+function liveLines(st, { now = Date.now(), live = {} } = {}) {
+  const groups = [];
+  for (const c of runningCalls(st)) {
+    const g = REV(c.role) && groups.find((x) => x.kind === 'rev' && x.round === c.round);
+    if (g) g.calls.push(c);
+    else groups.push({ kind: REV(c.role) ? 'rev' : c.role, round: c.round, calls: [c] });
+  }
+  return groups.map((g) => {
+    let doing = DOING[g.kind] || '진행 중';
+    if (g.kind === 'med') {
+      const round = roundOf(st, g.round);
+      const n = ['rev1', 'rev2'].reduce((s, k) => s + (resultOf(st, round?.[k])?.findings.length || 0), 0);
+      doing = `${doing} · 지적 ${n}건`;
+    }
+    const roles = g.calls.map((c) => c.role);
+    const text = g.kind === 'rev' ? `${roles.map((r) => ROLE_KO[r]).join('·')} ${doing}` : doing;
+    const calls = g.calls.map((c) => {
+      // 경과는 호출마다 그 호출의 시작 시각 기준 (같은 줄에 묶여도 따로 센다)
+      const t0 = Date.parse(c.startedAt);
+      const elapsed = Number.isFinite(t0) ? Math.max(0, now - t0) : null;
+      if (c.kind === 'shell') return { n: c.n, role: c.role, elapsedMs: elapsed, activity: null };
+      const l = live[c.n] || {};
+      // 서버가 호출별로 이어 읽어 만든 요약(l.activity)이 있으면 그것, 없으면 받은 줄로 계산
+      const a = l.activity || activity(l.lines || [], { root: st.workspace, seenAt: l.seenAt ?? null });
+      const at = Date.parse(a.lastAt);
+      return { n: c.n, role: c.role, elapsedMs: elapsed, activity: { ...a, idleMs: Number.isFinite(at) ? Math.max(0, now - at) : null } };
+    });
+    // 줄의 경과: 호출이 하나면 그 호출의 경과, 여럿이면 null(호출마다 calls[].elapsedMs)
+    const elapsedMs = calls.length === 1 ? calls[0].elapsedMs : null;
+    return { text, doing, roles, round: g.round, elapsedMs, calls };
+  });
+}
+
+/** 끝난 상태의 종료 사유 {brief, full} (진행 중이면 null). 예: '3회차 한도 도달 · 차단 지적 4건 → 남은 수정 3건' */
+function endText(st) {
+  const cur = st.rounds.at(-1);
+  const r = cur?.n ?? 0;
+  const lintNote = (n) => (n ? ` · 린트 새 위반 ${n}건` : '');
+  switch (st.status) {
+    case 'READY': {
+      const blocking = cur ? ['rev1', 'rev2'].flatMap((k) => resultOf(st, cur[k])?.findings || []).filter((f) => f.severity === 'blocking').length : 0;
+      return same(`${r}회차 · ${blocking ? `차단 지적 ${blocking}건 모두 판정됨` : '차단 지적 없음'} → 통합 준비됨`);
+    }
+    case 'LIMIT': {
+      const mediated = [...st.rounds].reverse().find((x) => resultOf(st, x.med));
+      const blocking = mediated ? ['rev1', 'rev2'].flatMap((k) => resultOf(st, mediated[k])?.findings || []).filter((f) => f.severity === 'blocking').length : 0;
+      const R = D.remaining(st).toReady;
+      const fixes = new Set(R.openFixes.map((l) => l.fix?.id ?? l.id)).size;
+      return same(`${r}회차 한도 도달 · 차단 지적 ${blocking}건 → 남은 수정 ${fixes}건${lintNote(R.lint?.length)}`);
+    }
+    case 'BLOCKED': {
+      const b = st.blocked || {};
+      const at = b.round ? `${b.round}회차${b.role ? ` ${ROLE_KO[b.role] || b.role}` : ''}에서 ` : '';
+      return labeled(`${at}막힘 · ${b.label || '사유 미상'}`, ' — ', null, b.reason);
+    }
+    case 'ABORTED':
+      return same('중단됨 — 더 기다리는 것 없음');
+    case 'DONE': {
+      const im = st.imported || {};
+      return same(`가져옴 — ${im.mode === 'branch' ? `브랜치 ${im.branch}` : `원본 작업 트리에 적용 (${(im.files || []).length}파일)`}`);
+    }
+    default:
+      return null;
+  }
 }
 
 function headlineText(st) {
@@ -332,20 +410,70 @@ export function conditionStory(st, cond) {
   return out.map((x, i) => [x, i]).sort(([a, i], [b, j]) => key(a) - key(b) || a.call - b.call || i - j).map(([x]) => x);
 }
 
-/** 조건 행: conditionTable + 직전 회차(prev)·지금 회차(cur)·과정·연결 파일(바뀐 파일 중) */
+/**
+ * 화면에 보이는 조건 판정: met(충족) | unmet(미충족) | split(판정 갈림) | wait(대기).
+ * 중재 전 review 조건은 두 검증의 판정으로 정한다: 둘 중 하나라도 아직이면 대기, 갈리면 판정 갈림(한쪽 미충족만으로 미충족이라 하지 않는다).
+ * 검사 실패가 대기·판정 갈림을 덮지 않는다(원시 검사 결과는 표 머리와 check 조건 줄에). 두 검증이 다 충족일 때만 검사 결과가 갈음한다.
+ * 중재 뒤(또는 회차 스냅숏)에는 확정 판정(계산된 상태) 그대로. check 조건은 검사 결과만.
+ */
+export function shownStatus(verify, cur, mediated) {
+  const j = cur?.judges || {};
+  if (verify === 'check') return j.check === 'met' ? 'met' : j.check === 'unmet' ? 'unmet' : 'wait';
+  if (mediated) return cur?.status === 'met' ? 'met' : cur?.status === 'unmet' ? 'unmet' : 'wait';
+  const r = [j.rev1, j.rev2];
+  if (r.some((v) => v == null)) return 'wait';
+  if (r.every((v) => v === 'met')) return j.check === 'met' ? 'met' : j.check === 'unmet' ? 'unmet' : 'wait';
+  if (r.every((v) => v === 'unmet')) return 'unmet';
+  return r.includes('met') && r.includes('unmet') ? 'split' : 'wait';
+}
+
+/** 지금 회차가 중재를 지났나 (스냅숏이 있으면 끝난 회차) */
+const mediatedNow = (st) => {
+  const cur = st.rounds.at(-1);
+  return !!cur && (cur.snapshot != null || resultOf(st, cur.med) != null);
+};
+
+/** 상단 집계: 조건 표와 같은 기준 { met, unmet, split, wait, total } */
+export function tally(st, rows = conditionRows(st, null)) {
+  const n = (s) => rows.filter((r) => r.shown === s).length;
+  return { met: n('met'), unmet: n('unmet'), split: n('split'), wait: n('wait'), total: rows.length };
+}
+
+/** 조건 표 머리의 이번 회차 검사 결과 { text, tone } (회차가 없으면 null) */
+export function checkHead(st) {
+  const cur = st.rounds.at(-1);
+  if (!cur) return null;
+  const c = callOf(st, cur.check);
+  if (c?.status === 'ok') return c.result.pass ? { text: '검사 통과', tone: 'ok' } : { text: `검사 실패 (exit ${c.result.exit})`, tone: 'bad' };
+  if (runningCalls(st).some((x) => x.role === 'check' && x.round === cur.n)) return { text: '검사 실행 중', tone: 'none' };
+  return { text: '검사 대기', tone: 'none' };
+}
+
+/** 조건 행: conditionTable + 직전 회차(prev)·지금 회차(cur)·화면 판정(shown)·그 회차 지적 수·과정·연결 파일(바뀐 파일 중) */
 export function conditionRows(st, changes) {
   const fc = fileConditions(st);
   const changed = changes ? new Set((changes.files || []).map((f) => f.path)) : null;
+  const last = st.rounds.at(-1);
+  const roundFindings = last ? ['rev1', 'rev2'].flatMap((k) => resultOf(st, last[k])?.findings || []) : [];
+  const mediated = mediatedNow(st);
   return D.conditionTable(st).map((row) => {
     const cond = st.task.conditions.find((c) => c.id === row.id);
+    const cur = row.rounds.at(-1) ?? null;
+    const shown = shownStatus(row.verify, cur, mediated);
+    const revs = [cur?.judges?.rev1, cur?.judges?.rev2];
     return {
       id: row.id,
       text: row.text,
       verify: row.verify,
       rounds: row.rounds,
       prev: row.rounds.length >= 2 ? row.rounds.at(-2) : null,
-      cur: row.rounds.at(-1) ?? null,
+      cur,
       now: row.now,
+      shown,
+      // 두 검증이 다 반환했는데 표가 판정 갈림·대기(한쪽 판정 없음)인 조건: 중재 판정을 기다린다 (남은 것의 판정 대기에 같은 기준으로)
+      awaitsMed:
+        !mediated && row.verify === 'review' && revs.every((v) => v != null) && (shown === 'split' || (shown === 'wait' && revs.includes('unknown'))),
+      findingCount: roundFindings.filter((f) => f.condition === row.id).length,
       story: conditionStory(st, cond),
       files: [...fc.entries()]
         .filter(([p, cs]) => cs.has(row.id) && (!changed || changed.has(p)))
@@ -369,7 +497,9 @@ export function findingRows(st) {
     const round = roundOf(st, l.round);
     const next = roundOf(st, l.round + 1);
     const reviewCall = round?.[l.source] ?? null;
-    const raw = (resultOf(st, reviewCall)?.findings || []).find((f) => f.id === l.id) || {};
+    const list = resultOf(st, reviewCall)?.findings || [];
+    const raw = list.find((f) => f.id === l.id) || {};
+    const ref = `${ROLE_KO[l.source]} · ${list.indexOf(raw) + 1 || '?'}번`;
     const med = resultOf(st, round?.med);
     let followUp = l.followUp;
     if (followUp && l.condition) {
@@ -389,6 +519,8 @@ export function findingRows(st) {
       fixCall: l.fix && next?.work != null ? next.work : null,
       location: l.file ? `${l.file}${l.line ? `:${l.line}` : ''}` : '',
       sourceLabel: `${l.round}회차 ${ROLE_KO[l.source]}`,
+      ref, // 읽을 수 있는 출처: '검증2 · 3번' (회차가 섞이면 refRound)
+      refRound: `${l.round}회차 ${ref}`,
       severityLabel: SEV_KO[l.severity] || l.severity,
       decisionLabel: l.decision ? decisionLabel(l.decision) : med ? '판정 없음' : '중재 전',
       nowLabel: NOW_KO[l.now] || l.now,
@@ -502,11 +634,12 @@ export function roundRows(st) {
 }
 
 /** 상세: 목록 한 줄 + 작업 파일·호출·조건·지적·회차·남은 것·지금 남은 것·변경 파일 */
-export function taskDetail(saved, { changes = null, now = Date.now() } = {}) {
+export function taskDetail(saved, { changes = null, now = Date.now(), live = {} } = {}) {
   const st = withoutOldBlock(saved);
   const fc = fileConditions(st);
   const files = (changes?.files || []).map((f) => ({ ...f, conditions: [...(fc.get(f.path) || [])].sort() }));
   const left = D.remaining(st);
+  const conditions = conditionRows(st, changes);
   return {
     ...listItem(st, now),
     imported: st.imported ?? null,
@@ -517,12 +650,14 @@ export function taskDetail(saved, { changes = null, now = Date.now() } = {}) {
     base: { commit: st.base?.commit ?? null },
     running: runningCalls(st).map((c) => c.role),
     calls: st.calls.map((c) => callRow(st, c)),
-    conditions: conditionRows(st, changes),
+    conditions,
     findings: findingRows(st),
     rounds: roundRows(st),
     remaining: { ...left, toReady: { ...left.toReady, openFixes: left.toReady.openFixes.map(withSay) }, outside: left.outside.map(withSay) },
     lint: lintSummary(st),
-    headline: headline(st),
+    headline: headline(st, { now, live }),
+    tally: tally(st, conditions),
+    checkHead: checkHead(st),
     changes: { files, add: changes?.add ?? 0, del: changes?.del ?? 0 },
   };
 }

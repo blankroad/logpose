@@ -129,8 +129,8 @@ test('7: 지적의 일생 — 검증 → 중재 판정 → 수정 항목 → 다
   // 2회차 끝: 둘 다 met → resolved
   st = mk([r1, { check: true, rev1: 'all', rev2: 'all', med: {} }]);
   assert.equal(byId(D.findingLives(st))['R2-1-1'].now, 'resolved');
-  // 2회차에서도 unmet → unresolved
-  st = mk([r1, { check: true, rev1: 'all', rev2: { C1: 'met', C2: 'unmet', C3: 'met' } }]);
+  // 2회차에서 같은 문제를 다시 지적 → unresolved (조건 미충족만이면 확인 대기: L3 F3)
+  st = mk([r1, { check: true, rev1: 'all', rev2: { C1: 'met', C2: 'unmet', C3: 'met' }, f2: [finding('b', 'C2', 'blocking', 'C2 누락')] }]);
   assert.equal(byId(D.findingLives(st))['R2-1-1'].now, 'unresolved');
   // 중재 전 → pending, 중재 뒤 다음 회차 전 → open
   st = mk([{ ...r1, med: undefined }]);
@@ -138,6 +138,27 @@ test('7: 지적의 일생 — 검증 → 중재 판정 → 수정 항목 → 다
   assert.equal(byId(D.findingLives(st))['R2-1-1'].decision, null);
   st = mk([r1]);
   assert.equal(byId(D.findingLives(st))['R2-1-1'].now, 'open');
+});
+
+test('L3 C3: 고친 지적의 상태는 그 지적을 낸 검증의 재확인 — 같은 조건이 다른 이유로 미충족이어도 해결 안 됨이 아니다', () => {
+  // R2-1-1(검증2 · C2)을 고친 2회차: 검증2는 C2 충족, 검증1이 다른 이유(새 차단 지적)로 C2 미충족
+  let st = mk([r1, { check: true, rev1: { C1: 'met', C2: 'unmet', C3: 'met' }, f1: [finding('d', 'C2', 'blocking', '다른 이유')], rev2: 'all' }]);
+  assert.equal(byId(D.conditionRound(st, 2)).C2.status, 'unmet', '조건은 여전히 미충족');
+  assert.equal(byId(D.findingLives(st))['R2-1-1'].now, 'resolved');
+  // 검사 실패도 그 지적의 재확인 결과가 아니다
+  st = mk([r1, { check: false, rev1: 'all', rev2: 'all' }]);
+  assert.equal(byId(D.findingLives(st))['R2-1-1'].now, 'resolved');
+  // 낸 검증이 아직 판정 전이면 확인 대기, 지적 단위 근거 없이 다시 미충족이어도 확인 대기(해결 안 됨이 아니다)
+  st = mk([r1, { check: true, rev1: { C1: 'met', C2: 'unmet', C3: 'met' } }]);
+  assert.equal(byId(D.findingLives(st))['R2-1-1'].now, 'checking');
+  st = mk([r1, { check: true, rev1: 'all', rev2: { C1: 'met', C2: 'unmet', C3: 'met' } }]);
+  assert.equal(byId(D.findingLives(st))['R2-1-1'].now, 'checking');
+  // 검사로만 판정하는 조건(C4)에 걸린 지적: 다음 회차 검사 통과가 수정 확인, 실패만으로는 확인 대기, 같은 문제 재지적이면 해결 안 됨
+  const c4 = { ...r1, f2: [finding('b', 'C4', 'blocking', '검사 실패')], med: { decisions: [{ finding: 'R2-1-1', decision: 'fix', criterion: 'a', reason: '' }], fixes: [{ id: 'F1', findings: ['R2-1-1'], condition: 'C4', instruction: '' }] } };
+  assert.equal(byId(D.findingLives(mk([c4, { check: true }])))['R2-1-1'].now, 'resolved');
+  assert.equal(byId(D.findingLives(mk([c4, { check: false }])))['R2-1-1'].now, 'checking');
+  assert.equal(byId(D.findingLives(mk([c4, { check: false, rev1: 'all', rev2: 'all', f2: [finding('b', 'C4', 'blocking', '검사 실패')] }])))['R2-1-1'].now, 'unresolved');
+  assert.equal(byId(D.findingLives(mk([c4, {}], { running: ['check'] })))['R2-1-1'].now, 'checking');
 });
 
 test('7: 회차 요약 — 풀려던 것, 거친 단계, 결과', () => {
@@ -207,4 +228,73 @@ test('6: 엔진은 회차가 끝날 때 조건 스냅숏을 남긴다', async ()
   const st = await runTask(id, { dataDir: env.LOGPOSE_DATA });
   assert.equal(st.status, 'READY');
   assert.deepEqual(stat(st.rounds[0].snapshot), { C1: 'met', C2: 'unmet', C3: 'met', C4: 'met' });
+});
+
+// ── L3 수정 1차 F3: 지난 지적의 재확인은 그 지적 단위의 근거(수정 확인·같은 문제의 재지적)로 ──
+test('L3 F3: 같은 검증자가 기존 문제 A의 수정과 새 문제 B를 함께 보고하면 A는 해결 안 됨이 아니다', () => {
+  // 1회차 검증2의 R2-1-1(C2 · x.txt:1 "C2 누락")을 F1로 고친 2회차
+  const round2 = (evidence, f2) => {
+    const st = mk([r1, { check: true, rev1: 'all', rev2: { C1: 'met', C2: 'unmet', C3: 'met' }, f2 }]);
+    const v = st.calls.find((c) => c.n === st.rounds[1].rev2).result;
+    v.conditions.find((c) => c.id === 'C2').evidence = evidence;
+    return byId(D.findingLives(st))['R2-1-1'].now;
+  };
+  const B = [{ ...finding('n', 'C2', 'blocking', '빈 값이면 C2가 깨진다'), file: 'y.txt', line: 40 }];
+  // 수정 확인이 근거에 있다 → 해결
+  assert.equal(round2('F1(R2-1-1) 수정 확인. 새 문제: 빈 값이면 깨진다', B), 'resolved');
+  assert.equal(round2('R2-1-1 해결됨, 빈 값 처리는 미해결', B), 'resolved', '다른 문장의 미해결은 A의 근거가 아니다');
+  // 지적 단위 결과가 없다 → 같은 검증자·조건의 미충족만으로는 해결 안 됨이 아니라 확인 대기
+  assert.equal(round2('빈 값이면 깨진다', B), 'checking');
+  assert.equal(round2('', []), 'checking');
+  // 같은 위치만 같으면 재발의 근거가 아니다(2차 F1) → 확인 대기
+  assert.equal(round2('', [{ ...finding('n', 'C2', 'blocking', '다른 말로 쓴 같은 문제'), file: 'x.txt', line: 1 }]), 'checking', '같은 위치');
+  // 같은 문제를 다시 지적했다(같은 글, 또는 그 지적·수정 id를 들어 아직이라고) → 해결 안 됨
+  assert.equal(round2('', [{ ...finding('n', 'C2', 'blocking', 'C2 누락'), file: 'z.txt', line: null }]), 'unresolved', '같은 글');
+  assert.equal(round2('', [{ ...finding('n', 'C2', 'blocking', 'R2-1-1이 여전히 재현된다'), file: 'z.txt', line: 9 }]), 'unresolved', 'id를 들어 재지적');
+  assert.equal(round2('R2-1-1은 여전히 그대로다', []), 'unresolved', '판정 근거에 아직이라고');
+  // 다른 지적 id(R2-1-10)나 다른 수정 id(F12)는 이 지적의 근거가 아니다
+  assert.equal(round2('R2-1-10 해결, F12 수정 확인', B), 'checking');
+  // 수정 확인과 같은 문제의 재지적(같은 글)이 함께 있으면 재지적(해결 안 됨)이 앞선다
+  assert.equal(round2('F1 수정 확인', [{ ...finding('n', 'C2', 'blocking', 'C2 누락'), file: 'z.txt', line: 3 }]), 'unresolved');
+});
+
+// ── L3 수정 2차 F1: 지적·수정 id에 직접 걸린 판정 문구를 읽고, 같은 위치의 새 문제와 구분한다 ──
+test('L3 F1(2차): id에 걸린 판정 문구 — 고쳐지지·반영되지 않았다는 미해결, 반영됨·해결 뒤 설명의 "그대로"는 해결 확인', () => {
+  const round2 = (evidence, f2 = []) => {
+    const st = mk([r1, { check: true, rev1: 'all', rev2: { C1: 'met', C2: 'unmet', C3: 'met' }, f2 }]);
+    const v = st.calls.find((c) => c.n === st.rounds[1].rev2).result;
+    v.conditions.find((c) => c.id === 'C2').evidence = evidence;
+    return byId(D.findingLives(st))['R2-1-1'].now;
+  };
+  // 미해결: 동사 '고쳐'·'반영'이 들어 있어도 부정이면 아직이다
+  assert.equal(round2('R2-1-1은 고쳐지지 않았다'), 'unresolved');
+  assert.equal(round2('F1이 반영되지 않았다'), 'unresolved');
+  assert.equal(round2('F1(R2-1-1) 반영 안 됨'), 'unresolved');
+  // 해결 확인: 판정 문구 뒤 설명에 '그대로'가 있어도 그것은 판정이 아니다
+  assert.equal(round2('F1(R2-1-1) 반영됨: 원문은 펼침에 그대로 있다'), 'resolved');
+  assert.equal(round2('R2-1-1 해결: 같은 로그를 다시 읽어도 시각이 그대로'), 'resolved');
+  assert.equal(round2('F1 반영됨 — 원문은 펼침에 그대로 있다'), 'resolved');
+  // 판정 문구가 id 앞에 있어도 가장 가까운 것
+  assert.equal(round2('아직 고쳐지지 않은 R2-1-1'), 'unresolved');
+  assert.equal(round2('미해결: R2-1-1'), 'unresolved');
+  // 판정 문구가 없으면 근거 부족 → 확인 대기
+  assert.equal(round2('R2-1-1을 다시 보았다'), 'checking');
+});
+
+test('L3 F1(2차): 수정 확인 뒤 같은 조건·같은 파일·줄에 별개 문제가 보고되면 해결 확인을 유지한다', () => {
+  const round2 = (evidence, f2, rev2 = { C1: 'met', C2: 'unmet', C3: 'met' }) => {
+    const st = mk([r1, { check: true, rev1: 'all', rev2, f2 }]);
+    const v = st.calls.find((c) => c.n === st.rounds[1].rev2).result;
+    v.conditions.find((c) => c.id === 'C2').evidence = evidence;
+    return byId(D.findingLives(st))['R2-1-1'].now;
+  };
+  // 1회차 R2-1-1은 x.txt:1 'C2 누락'
+  const other = [{ ...finding('n', 'C2', 'blocking', '빈 값이면 C2가 깨진다'), file: 'x.txt', line: 1 }];
+  assert.equal(round2('F1(R2-1-1) 반영됨: 원문은 펼침에 그대로 있다', other), 'resolved', '명시적 해결 확인은 같은 줄의 새 문제로 뒤집히지 않는다');
+  assert.equal(round2('F1 수정 확인', other), 'resolved');
+  // 수정 확인이 없고 같은 위치만 같다 → 재발의 근거가 부족하니 확인 대기
+  assert.equal(round2('', other), 'checking');
+  assert.equal(round2('', other, { C1: 'met', C2: 'met', C3: 'met' }), 'checking', '같은 위치에 새 차단 지적이 있으면 충족 판정만으로 해결이라 하지 않는다');
+  // 새 지적이 그 지적 id를 들어 아직이라고 하면 해결 확인이 있어도 해결 안 됨
+  assert.equal(round2('F1 수정 확인', [{ ...finding('n', 'C2', 'blocking', 'R2-1-1이 다른 입력에서 여전히 재현된다'), file: 'x.txt', line: 1 }]), 'unresolved');
 });

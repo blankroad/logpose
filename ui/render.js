@@ -18,6 +18,16 @@ export function clock(iso) {
   return `${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
 }
 const short = (sha) => (sha ? String(sha).slice(0, 7) : '—');
+/** 지금 늘어나는 경과(초 단위, 소수 없이): 42s · 3m05s · 1h02m */
+export function since(ms) {
+  if (ms == null || !Number.isFinite(ms)) return '—';
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m${pad(s % 60)}s`;
+  return `${Math.floor(s / 3600)}h${pad(Math.floor((s % 3600) / 60))}m`;
+}
+/** 마지막 활동 n초 전 */
+const ago = (ms) => (ms == null || !Number.isFinite(ms) ? '' : ms < 60_000 ? `${Math.floor(ms / 1000)}초 전` : `${Math.floor(ms / 60_000)}분 전`);
 
 // ───────────── 라벨 ─────────────
 export const ROLE_KO = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
@@ -25,8 +35,12 @@ const CALL_KO = { running: '진행 중', ok: '완료', invalid: '형식 오류',
 const COND = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], checking: ['확인 중', 'run'], 'n/a': ['시작 전', 'none'] };
 const STATUS_TONE = { RUNNING: 'run', READY: 'ok', DONE: 'ok', LIMIT: 'bad', BLOCKED: 'bad', ABORTED: 'none' };
 const NOW_TONE = { resolved: 'ok', unresolved: 'bad', open: 'bad', checking: 'run', pending: 'run', applied: 'run' };
+/** 화면 판정(view.shownStatus): 색은 충족(초록)·미충족(빨강)만, 판정 전·판정 갈림은 회색 */
+const SHOWN = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], split: ['판정 갈림', 'none'], wait: ['대기', 'none'] };
+/** 지적 상태 글자: 한도 도달에서 수정 대기는 '남은 수정' */
+const nowLabel = (d, f) => (d.status === 'LIMIT' && f.now === 'open' ? '남은 수정' : f.nowLabel);
+const sevTag = (f) => `<span class="sev${f.severity === 'blocking' ? ' b' : ''}">${esc(SEV_KO[f.severity] || f.severity)}</span>`;
 const SEV_KO = { blocking: '차단', nonblocking: '비차단', outOfScope: '범위 밖' };
-const WHY_KO = { hold: '보류', record: '기록', nonblocking: '비차단(중재 전)', outOfScope: '범위 밖(중재 전)', blocking: '차단(중재 전)' };
 
 const tag = (label, tone) => `<span class="s ${tone}">${esc(label)}</span>`;
 const condTag = (status) => tag(...(COND[status] || [status, 'none']));
@@ -108,16 +122,60 @@ export function lintLine(d, { open } = {}) {
   return `<div class="kv2"><span class="k">린트</span><div class="${L.new ? 'lint bad' : 'lint'}">${body}</div></div>`;
 }
 
+/** 실행 중 한 줄(역할·호출 경과) + 호출마다 최근 활동 2~3줄과 마지막 활동 시각 */
+function liveBlock(l) {
+  const acts = l.calls
+    .filter((c) => c.activity)
+    .flatMap((c) => {
+      const who = ROLE_KO[c.role] || c.role;
+      const a = c.activity;
+      if (!a.started) return [`<li class="none"><span>${esc(`${who} · 첫 활동 기다리는 중`)}</span></li>`];
+      return a.steps.map((x, i) => `<li class="${esc(x.tone)}"><span>${esc(`${who} · ${x.text}`)}</span>${i === a.steps.length - 1 && ago(a.idleMs) ? `<span class="ago">마지막 활동 ${esc(ago(a.idleMs))}</span>` : ''}</li>`);
+    });
+  // 호출이 여럿(검증1·2)이면 역할마다 그 호출의 경과: '검증1 5m00s · 검증2 5s 판정 중'
+  const head =
+    l.calls.length > 1
+      ? `${l.calls.map((c) => `${esc(ROLE_KO[c.role] || c.role)} <span class="el">${esc(since(c.elapsedMs))}</span>`).join(' · ')} ${esc(l.doing ?? '')}`
+      : `${esc(l.text)} <span class="el">· ${esc(since(l.elapsedMs ?? l.calls[0]?.elapsedMs))}</span>`;
+  return `<div class="live"><div class="big">${head}</div>${acts.length ? `<ul class="act">${acts.join('')}</ul>` : ''}</div>`;
+}
+
+/** 상단 집계: 조건 표와 같은 기준(충족 · 미충족 · 판정 갈림 · 대기). 0인 것은 뺀다 */
+export function tallyLine(d) {
+  const t = d.tally;
+  const rest = [['미충족', t.unmet], ['판정 갈림', t.split], ['대기', t.wait]].filter(([, n]) => n).map(([l, n]) => ` · ${l} ${n}`).join('');
+  return `<div class="tally">조건 충족 <b>${t.met} / ${t.total}</b><span class="sub">${esc(rest)}</span></div>`;
+}
+
+/**
+ * 상태 상자: 첫 줄은 지금 실행 중인 역할과 그 호출의 경과(검증1·2는 한 줄), 바로 아래 최근 활동.
+ * 끝난 상태(READY·LIMIT·BLOCKED…)는 기다리는 것 대신 종료 사유. 그 아래 조건 집계와(진행 중·막힘이면) 다음 단계.
+ */
 export function nowBox(d, { open } = {}) {
   const h = d.headline;
   const buttons = h.actions
-    .map((a) => `<button type="button" class="${a.op === 'abort' ? 'danger' : a.op === 'import' ? 'primary' : ''}" data-act="action" data-op="${esc(a.op)}"${a.mode ? ` data-mode="${esc(a.mode)}"` : ''}>${esc(a.label)}</button>`)
+    .map((a) => `<button type="button" class="${a.op === 'abort' ? 'quiet' : a.op === 'import' ? 'primary' : ''}" data-act="action" data-op="${esc(a.op)}"${a.mode ? ` data-mode="${esc(a.mode)}"` : ''}>${esc(a.label)}</button>`)
     .join('');
+  const keep = h.actions.some((a) => a.op === 'import') ? '<div class="keep small sub">가져오지 않으면 결과는 격리 사본에 남는다</div>' : '';
+  let lead;
+  if (d.status === 'RUNNING') lead = h.live?.length ? h.live.map(liveBlock).join('') : '<div class="big">다음 호출 준비 중</div>';
+  else lead = `<div class="big end">${h.end ? more(h.end, 'end', open) : esc(d.statusText)}</div>`;
+  const next = (d.status === 'RUNNING' || d.status === 'BLOCKED') && h.next ? `<div class="kv2 small"><span class="k">다음 단계</span><span>${esc(h.next)}</span></div>` : '';
   return `<section class="now ${esc(h.tone)}" aria-label="지금">
-<div class="nowh"><div class="big">조건 충족 ${d.met} / ${d.total} <span class="sub">확인 중 ${d.checking} · 미충족 ${d.unmet}</span></div>${buttons ? `<div class="actions">${buttons}</div>` : ''}</div>
-<div class="kv2"><span class="k">지금 기다리는 것</span><ul class="plain">${h.waits.map((w, i) => `<li>${more(w, `wait:${i}`, open)}</li>`).join('')}</ul></div>
-<div class="kv2"><span class="k">다음 단계</span><span>${esc(h.next)}</span></div>
+<div class="nowh"><div class="lead">${lead}</div>${buttons ? `<div class="side"><div class="actions">${buttons}</div>${keep}</div>` : ''}</div>
+${tallyLine(d)}${next}${holdLine(d)}
 ${lintLine(d, { open })}</section>`;
+}
+
+/**
+ * 다시 그린 뒤 초점을 돌려줄 요소의 선택자: 접힌 칸 제목은 그 칸의 키로, 동작 버튼(중단·다시 시도·가져오기)은 op·mode로.
+ * 그 밖의 요소면 null(초점을 건드리지 않는다). tag: 초점 요소의 tagName, data·parent: 그 요소와 부모의 dataset
+ */
+export function focusKey(tag, data = {}, parent = {}) {
+  const q = (v) => `"${String(v).replace(/["\\]/g, '\\$&')}"`;
+  if (tag === 'SUMMARY' && parent?.key != null) return `details[data-key=${q(parent.key)}] > summary`;
+  if (tag === 'BUTTON' && data?.act === 'action' && data.op) return `button[data-act="action"][data-op=${q(data.op)}]${data.mode ? `[data-mode=${q(data.mode)}]` : ':not([data-mode])'}`;
+  return null;
 }
 
 // ───────────── diff ─────────────
@@ -135,15 +193,21 @@ export function diffHtml(patch) {
 }
 
 // ───────────── 완료 조건 표 ─────────────
+/** 펼친 줄의 역할별 판정 한 칸. 색은 충족·미충족만 */
 function judgeCell(d, row, role) {
-  if (row.verify === 'check' && role !== 'check') return tag('해당 없음', 'none');
-  if (!row.cur) return tag('—', 'none');
-  const v = row.cur.judges?.[role];
-  if (v == null) return d.status === 'RUNNING' && d.running.includes(role) ? tag(role === 'check' ? '실행 중' : '판정 중', 'run') : tag('대기', 'none');
+  const v = row.cur?.judges?.[role];
+  if (v == null) return tag(d.status === 'RUNNING' && d.running.includes(role) ? (role === 'check' ? '실행 중' : '판정 중') : '대기', 'none');
   return tag(...judgeLabel(role, v));
 }
 
-function story(row, { open }) {
+/** 펼친 줄 맨 위: 역할별 판정과 증거 n/m (줄에서 옮겨 옴) */
+function judgesLine(d, row) {
+  const roles = row.verify === 'check' ? ['check'] : ['check', 'rev1', 'rev2'];
+  const cells = roles.map((r) => `${esc(ROLE_KO[r])} ${judgeCell(d, row, r)}`);
+  return `<div class="judges small">${cells.join(' · ')} · <span class="sub">증거 ${row.now.have}/${row.now.need}</span></div>`;
+}
+
+function story(d, row, { open }) {
   const nth = {}; // 키는 호출 안의 순번: 다른 호출의 항목이 늘어도 바뀌지 않는다
   const items = row.story
     .map((x) => {
@@ -154,9 +218,10 @@ function story(row, { open }) {
   const files = row.files.length
     ? row.files.map((f) => `<div class="m wrap"><a href="#" data-act="file" data-path="${esc(f)}">${esc(f)}</a></div>`).join('')
     : '<div class="small sub">이 조건에 연결된 변경 파일 없음</div>';
-  return `<div class="story"><div class="ctext">${esc(row.text)}</div><ol class="tl">${items || '<li class="none">아직 기록 없음</li>'}</ol><div>${files}</div></div>`;
+  return `<div class="story">${judgesLine(d, row)}<div class="ctext">${esc(row.text)}</div><ol class="tl">${items || '<li class="none">아직 기록 없음</li>'}</ol><div>${files}</div></div>`;
 }
 
+/** 조건마다 한 줄: 번호 · 조건 문장 · 그 회차 지적 수(0이면 비움) · 판정. 역할별 판정과 증거는 펼친 줄에. 검사 결과는 표 머리에 한 번 */
 export function conditionTable(d, { open } = {}) {
   const rows = d.conditions;
   const curRound = rows[0]?.cur?.round;
@@ -165,14 +230,14 @@ export function conditionTable(d, { open } = {}) {
       const key = `cond:${row.id}`;
       return `<details class="cond" data-key="${esc(key)}"${openAttr(open, key)}><summary class="row">
 <div class="id">${esc(row.id)}</div><div class="title" title="${esc(row.text)}">${esc(row.text)}</div>
-<div>${condTag(row.now.status)}</div><div class="sub">${row.now.have}/${row.now.need}</div>
-<div class="j">${judgeCell(d, row, 'check')}</div><div class="j">${judgeCell(d, row, 'rev1')}</div><div class="j">${judgeCell(d, row, 'rev2')}</div>
-</summary>${story(row, { open })}</details>`;
+<div class="fc small sub">${row.findingCount ? `지적 ${row.findingCount}` : ''}</div><div class="st">${tag(...(SHOWN[row.shown] || [row.shown, 'none']))}</div>
+</summary>${story(d, row, { open })}</details>`;
     })
     .join('');
-  return `<section class="block" aria-label="완료 조건"><div class="h2row"><h2>완료 조건</h2>${curRound ? `<span class="small sub">${curRound}회차 기준</span>` : ''}</div>
+  const ch = d.checkHead;
+  return `<section class="block" aria-label="완료 조건"><div class="h2row"><h2>완료 조건</h2>${curRound ? `<span class="small sub">${curRound}회차 기준</span>` : ''}${ch ? `<span class="small">${tag(ch.text, ch.tone)}</span>` : ''}</div>
 ${scroll(`<div class="ct">
-<div class="row hd"><div>#</div><div>조건</div><div>지금</div><div>증거</div><div>검사</div><div>검증1</div><div>검증2</div></div>
+<div class="row hd"><div>#</div><div>조건</div><div>지적</div><div>판정</div></div>
 ${body}
 </div>`)}</section>`;
 }
@@ -280,19 +345,17 @@ const lintBullets = (lines, key, open) =>
   (lines || []).map((l, i) => `<li><div class="bi"><span class="pre">린트 새 위반</span>${lintRaw(l, `${key}:${i}`, open)}</div></li>`).join('');
 
 // ───────────── 남은 것 ─────────────
+/** 실제로 해결할 항목만: 판정 대기 조건(한 줄), 수정 대기 지적(수정 항목마다 한 줄), 린트 새 위반. 절차 설명은 상태 상자의 다음 단계에만 */
 export function remainingLists(d, { open } = {}) {
   const R = d.remaining;
   const toReady = [];
-  for (const role of ['check', 'rev1', 'rev2']) {
-    const ids = R.toReady.waiting.filter((w) => w.missing.includes(role)).map((w) => w.id);
-    if (!ids.length) continue;
-    const who = role === 'check' ? '검사가' : role === 'rev2' ? '검증2가' : '검증1이';
-    const live = d.status === 'RUNNING' && d.running.includes(role) ? ' <span class="s run">진행 중</span>' : '';
-    toReady.push(`<li>${esc(`${who} ${ids.join('·')} ${role === 'check' ? '결과' : '판정'} 반환`)}${live}</li>`);
-  }
-  const cur = d.rounds.filter((r) => !r.planned).at(-1);
-  if (d.status === 'RUNNING' && cur && !cur.steps.some((s) => s.role === 'med' && s.status === 'ok')) {
-    toReady.push(`<li>${esc(`중재가 ${cur.round}회차 지적을 판정`)} <span class="sub">(차단 0건이면 통합 준비됨)</span>${d.running.includes('med') ? ' <span class="s run">진행 중</span>' : ''}</li>`);
+  // 판정 대기: 아직 판정이 오지 않은 조건과, 두 검증이 갈렸거나 한쪽이 판정 없음이라 중재를 기다리는 조건 (표·상단 집계와 같은 기준)
+  const waiting = R.toReady.waiting;
+  const split = d.conditions.filter((c) => (c.awaitsMed ?? c.shown === 'split') && !waiting.some((w) => w.id === c.id));
+  if (waiting.length || split.length) {
+    const ids = new Set([...waiting.map((w) => w.id), ...split.map((c) => c.id)]);
+    const who = [...uniq(waiting.flatMap((w) => w.missing)).map((r) => ROLE_KO[r] || r), ...(split.length ? ['중재'] : [])].join('·');
+    toReady.push(`<li><div class="bi"><span class="pre">판정 대기</span><span>${esc(d.conditions.filter((c) => ids.has(c.id)).map((c) => c.id).join(' · '))}</span><span class="meta small sub">${esc(who)}</span></div></li>`);
   }
   // 수정 항목마다 한 줄(여러 지적을 묶은 항목도). 이번 회차에서 이미 풀린 지적은 남은 것이 아니다
   const fixes = new Map();
@@ -301,10 +364,14 @@ export function remainingLists(d, { open } = {}) {
     const id = l.fix?.id ?? l.id;
     fixes.set(id, [...(fixes.get(id) || []), l]);
   }
+  // 앞 표시는 '수정 대기'(한도 도달이면 '남은 수정'). 지적 상태가 그와 다를 때(확인 대기·해결 안 됨)만 뒤에 덧붙인다
+  const pre = d.status === 'LIMIT' ? '남은 수정' : '수정 대기';
   for (const [id, ls] of fixes) {
+    const rows = ls.map((l) => d.findings.find((f) => f.id === l.id) || l);
     const conds = uniq(ls.map((l) => l.condition).filter(Boolean)).join('·');
-    const now = uniq(ls.map((l) => l.now)).map((s) => tag(d.findings.find((f) => f.now === s)?.nowLabel || s, NOW_TONE[s] || 'none'));
-    toReady.push(bullet(ls[0].fix?.say ?? ls[0].say, `left:${id}`, open, { meta: [findingLink(ls[0].id, id), esc(conds), ...now].filter(Boolean).join(' · ') }));
+    const now = uniq(rows.filter((f) => f.now !== 'open').map((f) => f.nowLabel)).map((label) => tag(label, NOW_TONE[rows.find((f) => f.nowLabel === label)?.now] || 'none'));
+    const links = rows.map((f) => findingLink(f.id, f.ref || f.id)).join(', ');
+    toReady.push(bullet(ls[0].fix?.say ?? ls[0].say, `left:${id}`, open, { pre: esc(pre), meta: [links, esc(conds), ...now].filter(Boolean).join(' · ') }));
   }
   // 린트 새 위반: 지금 채택된 중재 회차의 린트 결과 줄마다 원문 (READY·DONE이면 서버가 비워 보낸다). 많으면 앞 몇 줄만, 나머지는 접힌 칸
   const lintLeft = (R.toReady.lint || []).map((x) => x.line);
@@ -312,30 +379,56 @@ export function remainingLists(d, { open } = {}) {
   if (lintLeft.length > LINT_SHOWN) {
     toReady.push(`<li>${fold('left:lint:all', open, `린트 새 위반 전체 ${lintLeft.length}줄`, `<ul class="plain">${lintBullets(lintLeft, 'left:lint:all', open)}</ul>`)}</li>`);
   }
-  if (d.status === 'BLOCKED') toReady.push(`<li>${esc(`막힘 해결 뒤 다시 시도${d.blocked ? ` (${d.blocked.label})` : ''}`)}</li>`);
-  const outside = R.outside.map((l) => bullet(l.say, `outside:${l.id}`, open, { meta: [findingLink(l.id), esc(l.condition ?? '조건 없음'), esc(WHY_KO[l.why] || l.why)].join(' · ') }));
-  return `<section class="block" aria-label="남은 것"><h2>통합 준비됨까지 남은 것</h2>
-<ul class="plain">${toReady.join('') || `<li class="sub">${d.status === 'READY' || d.status === 'DONE' ? '없음 — 통합 준비됨' : '없음'}</li>`}</ul>
-${outside.length ? fold('outside', open, `조건 밖으로 남는 것 ${outside.length}건`, `<ul class="plain">${outside.join('')}</ul>`) : ''}</section>`;
+  // 기록·보류·중재 전 비차단 지적은 여기 싣지 않는다: 지적 전체 목록에 남고, 사용자 판단이 필요한 보류는 상태 상자의 결정 안내에
+  return `<section class="block" aria-label="남은 것"><h2>남은 것</h2>
+<ul class="plain">${toReady.join('') || `<li class="sub">${d.status === 'READY' || d.status === 'DONE' ? '없음 — 통합 준비됨' : '없음'}</li>`}</ul></section>`;
+}
+
+/** 결정 안내: 중재가 보류(사용자 판단)로 넘긴 지적. 없으면 '' */
+export function holdLine(d) {
+  if (d.status === 'DONE' || d.status === 'ABORTED') return '';
+  const held = (d.findings || []).filter((f) => f.now === 'held');
+  if (!held.length) return '';
+  const mixed = uniq(held.map((f) => f.round)).length > 1;
+  const links = held.map((f) => findingLink(f.id, mixed ? f.refRound : f.ref)).join(', ');
+  return `<div class="kv2 small hold"><span class="k">결정할 것</span><span>보류(사용자 판단) ${held.length}건 · ${links}</span></div>`;
 }
 
 // ───────────── 지적 ─────────────
-const ACTIVE = ['open', 'checking', 'unresolved', 'pending'];
+/** 그 회차에 아직 판정 중인 검증: ' — 검증1 판정 중' */
+function waitingRevs(d, r) {
+  const run = d.calls.filter((c) => c.round === r && c.status === 'running' && (c.role === 'rev1' || c.role === 'rev2')).map((c) => ROLE_KO[c.role]);
+  return run.length ? ` — ${run.join('·')} 판정 중` : '';
+}
 
-/** 지금 손이 가는 지적만 불릿, 전체 표는 접힌 칸. 어느 쪽이든 요약을 누르면 원문, 번호를 누르면 상세 패널 */
+/** 마지막으로 검증이 돌아온 회차 (없으면 null) */
+function reviewedRound(d) {
+  const r = d.rounds.filter((x) => !x.planned && x.steps.some((s) => (s.role === 'rev1' || s.role === 'rev2') && s.status === 'ok')).at(-1);
+  return r ? r.round : null;
+}
+
+/**
+ * 마지막 회차 지적을 먼저 불릿으로(앞에 차단/비차단, 링크는 '검증2 · 3번'), 모두 같은 상태면 그 상태는 제목에 한 번.
+ * 지난 회차 것까지 전체 표는 접힌 칸(회차가 섞이면 출처에 회차도). 원래 id는 상세 패널에.
+ */
 export function findingList(d, { open } = {}) {
   const fs = d.findings;
   if (!fs.length) return '<section class="block" aria-label="지적"><div class="h2row"><h2>지적</h2><span class="small sub">지적 없음</span></div></section>';
-  const active = fs.filter((f) => ACTIVE.includes(f.now)).map((f) => bullet(f.say, `finding:${f.id}`, open, { meta: [findingLink(f.id), esc(f.condition ?? '조건 없음'), esc(f.location), tag(f.nowLabel, NOW_TONE[f.now] || 'none')].filter(Boolean).join(' · ') }));
+  const r = reviewedRound(d) ?? Math.max(...fs.map((f) => f.round));
+  const main = fs.filter((f) => f.round === r);
+  const labels = uniq(main.map((f) => nowLabel(d, f)));
+  const common = labels.length === 1 ? labels[0] : null;
+  const items = main.map((f) => bullet(f.say, `finding:${f.id}`, open, { pre: sevTag(f), meta: [findingLink(f.id, f.ref), esc(f.condition ?? '조건 없음'), esc(f.location), !common && tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')].filter(Boolean).join(' · ') }));
+  const mixed = fs.some((f) => f.round !== r); // 회차가 섞이면(제목의 회차와 다른 것이 있으면) 출처에 회차도
   const n = (s) => fs.filter((f) => f.severity === s).length;
   const rows = fs
     .map(
-      (f) => `<tr><td class="m">${findingLink(f.id)}</td><td>${more(f.say, `findings:${f.id}`, open)}</td><td class="m">${esc(f.condition ?? '—')}</td><td class="m">${esc(f.location || '—')}</td><td>${esc(f.sourceLabel)}</td><td>${f.decision ? tag(f.decisionLabel, f.decision.decision === 'fix' ? 'bad' : 'none') : tag(`${f.decisionLabel} (${f.severityLabel})`, 'none')}</td><td>${tag(f.nowLabel, NOW_TONE[f.now] || 'none')}</td></tr>`,
+      (f) => `<tr><td>${findingLink(f.id, mixed ? f.refRound : f.ref)}</td><td>${sevTag(f)}</td><td>${more(f.say, `findings:${f.id}`, open)}</td><td class="m">${esc(f.condition ?? '—')}</td><td class="m">${esc(f.location || '—')}</td><td>${tag(f.decisionLabel, 'none')}</td><td>${tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')}</td></tr>`,
     )
     .join('');
-  const table = scroll(`<table class="t"><thead><tr><th style="width:9%">#</th><th style="width:33%">지적</th><th style="width:7%">조건</th><th style="width:14%">위치</th><th style="width:12%">출처</th><th style="width:12%">중재 판정</th><th style="width:13%">지금</th></tr></thead><tbody>${rows}</tbody></table>`);
-  return `<section class="block" aria-label="지적"><h2>지적</h2>
-<ul class="plain">${active.join('') || '<li class="sub">지금 손이 갈 지적 없음</li>'}</ul>
+  const table = scroll(`<table class="t"><thead><tr><th style="width:15%">출처</th><th style="width:7%">구분</th><th style="width:34%">지적</th><th style="width:6%">조건</th><th style="width:14%">위치</th><th style="width:12%">중재</th><th style="width:12%">지금</th></tr></thead><tbody>${rows}</tbody></table>`);
+  return `<section class="block" aria-label="지적"><div class="h2row"><h2>지적</h2><span class="small sub">${esc([`${r}회차`, common].filter(Boolean).join(' · '))}</span></div>
+<ul class="plain findings">${items.join('') || `<li class="sub">${r}회차 지적 없음${waitingRevs(d, r)}</li>`}</ul>
 ${fold('findings', open, `지적 전체 ${fs.length}건 <span class="small sub">차단 ${n('blocking')} · 비차단 ${n('nonblocking')} · 범위 밖 ${n('outOfScope')}</span>`, table)}</section>`;
 }
 
@@ -366,15 +459,23 @@ ${scroll(`<table class="t"><thead><tr><th>시각</th><th>회차</th><th>역할</
 }
 
 // ───────────── 오른쪽 칸 ─────────────
+/** 변경 파일이 없으면 오른쪽 열을 접어 본문에 폭을 돌려준다 (app.js가 .layout에 붙이는 클래스) */
+export const layoutClass = (d) => (d && !d.changes?.files?.length ? 'noside' : '');
+
 /** 변경 파일만 보이고 작업 파일·역할·한도·위치는 접힌 칸 */
 export function aside(d, { open } = {}) {
   const t = d.task;
   const role = (r) => [t.roles[r].kind, t.roles[r].model, t.roles[r].effort].filter(Boolean).join(' · ');
   const ch = d.changes;
-  // 파일마다 한 덩어리: 경로 줄(어디서든 줄바꿈) + 조건·+/− 줄(좁으면 다음 줄로 넘김). 고정 폭 트랙을 쓰지 않아 숫자가 잘리지 않는다
+  // 파일마다 한 줄: 경로 +n −m. 경로는 줄바꿈하지 않고, 좁으면 폴더 부분부터 말줄임(파일 이름은 끝까지 남긴다), 전체 경로는 호버(title).
+  // 증감 수·바이너리 표시는 같은 행에 한 덩어리. 관련 조건은 있을 때만 다음 줄에
+  const pathHtml = (p) => {
+    const i = p.lastIndexOf('/') + 1;
+    return `${i ? `<span class="dir">${esc(p.slice(0, i))}</span>` : ''}<span class="base">${esc(p.slice(i))}</span>`;
+  };
   const files = ch.files
     .map(
-      (f) => `<div class="frow"><a href="#" data-act="file" data-path="${esc(f.path)}">${esc(f.path)}</a><div class="fmeta small"><span class="sub fconds">${esc(f.conditions.join(' ') || '—')}</span>${f.add == null ? '<span class="sub">바이너리</span>' : `<span class="add">+${f.add}</span><span class="del">−${f.del}</span>`}</div></div>`,
+      (f) => `<div class="frow"><a href="#" data-act="file" data-path="${esc(f.path)}" title="${esc(f.path)}">${pathHtml(f.path)}</a><span class="fnum small">${f.add == null ? '<span class="sub">바이너리</span>' : `<span class="add">+${f.add}</span> <span class="del">−${f.del}</span>`}</span>${f.conditions.length ? `<span class="fconds small sub">${esc(f.conditions.join(' '))}</span>` : ''}</div>`,
     )
     .join('');
   // 한 줄: 이름, 보이는 값, 메뉴가 복사할 값(data-value: 목록은 한 줄에 하나, 커밋은 전체)
@@ -398,7 +499,7 @@ ${row('기준', short(d.base?.commit), { value: d.base?.commit ?? '', cls: 'm' }
 ${row('격리 사본', d.workspace, { cls: 'm' })}
 ${d.imported ? row('가져옴', [d.imported.mode, d.imported.branch].filter(Boolean).join(' → '), { value: d.imported.branch || d.imported.mode }) : ''}
 </dl></section>`;
-  return `<section><h2>변경 파일 <span class="small sub">${ch.files.length} · +${ch.add} −${ch.del}</span></h2>${ch.files.length ? `<div class="files m">${files}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div>` : '<div class="small sub">아직 없음</div>'}</section>
+  return `${ch.files.length ? `<section><h2>변경 파일 <span class="small sub">${ch.files.length} · +${ch.add} −${ch.del}</span></h2><div class="files m">${files}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div></section>` : '<div class="small sub">변경 파일 없음</div>'}
 ${fold('info', open, '작업 정보', `<div class="info">${info}</div>`)}`;
 }
 

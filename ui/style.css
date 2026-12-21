@@ -20,7 +20,14 @@ button { font: inherit; font-size: 13px; min-height: 34px; padding: 0 12px; bord
 button:hover { background: #f1f1ee; }
 button.primary { background: #eef2ff; border-color: #c7d2fe; color: #1e3a8a; }
 button.danger { color: var(--bad); }
+/* 약한 버튼(중단): 테두리 없이 글자만 */
+button.quiet { border: 0; background: transparent; color: var(--sub); padding: 0 6px; }
+button.quiet:hover { background: transparent; color: var(--bad); text-decoration: underline; }
 button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--run); outline-offset: 1px; }
+
+/* 지적 구분: 차단은 진하게, 그 밖은 흐리게 */
+.sev { display: inline-block; min-width: 3.2em; font-size: 12px; color: var(--faint); white-space: nowrap; }
+.sev.b { color: var(--ink); font-weight: 600; }
 
 /* 상태 글자 */
 .s { font-weight: 500; white-space: nowrap; }
@@ -33,6 +40,9 @@ header.top .brand { display: flex; align-items: center; gap: 8px; font-size: 17p
 header.top .brand img { width: 22px; height: 22px; }
 .push { flex-grow: 1; }
 .layout { display: grid; grid-template-columns: 228px minmax(0, 1fr) 300px; grid-template-areas: "nav main aside"; align-items: stretch; min-height: calc(100vh - 55px); }
+/* 변경 파일이 없으면 오른쪽 열을 접어 본문에 폭을 돌려준다(작업 정보는 본문 아래) */
+.layout.noside { grid-template-columns: 228px minmax(0, 1fr); grid-template-areas: "nav main" "nav aside"; grid-template-rows: auto 1fr; }
+.layout.noside #aside { border-left: 0; border-top: 1px solid var(--line); padding: 12px 26px 24px; background: transparent; gap: 8px; }
 #list { grid-area: nav; padding: 14px 10px; border-right: 1px solid var(--line); background: #fbfbf9; }
 #main { grid-area: main; min-width: 0; padding: 12px 26px 14px; display: flex; flex-direction: column; gap: 11px; }
 #main > .part { min-width: 0; }
@@ -41,18 +51,29 @@ header.top .brand img { width: 22px; height: 22px; }
 .navh { padding: 0 8px 6px; font-weight: 500; }
 #list a { display: block; padding: 9px 10px; border-radius: 6px; border: 1px solid transparent; text-decoration: none; color: var(--ink); margin-bottom: 4px; }
 #list a span { display: block; }
-#list a .tt { font-weight: 500; overflow-wrap: anywhere; }
+/* 작업 제목은 단어 단위로 줄바꿈(한 글자만 다음 줄로 넘어가지 않게), 한 단어가 칸보다 길 때만 쪼갠다 */
+#list a .tt { font-weight: 500; word-break: keep-all; overflow-wrap: break-word; }
 #list a.on { background: var(--panel); border-color: #c9c9c2; }
 #list a:hover { background: var(--panel); }
 .empty { padding: 8px; }
 #list .ws { margin-bottom: 10px; }
-#list .wn { padding: 6px 8px; font-weight: 600; overflow-wrap: anywhere; }
+#list .wn { padding: 6px 8px; font-weight: 600; word-break: keep-all; overflow-wrap: break-word; }
 #list .ws > a { margin-left: 10px; }
 
 /* 맨 위 */
-.now { border: 1px solid var(--line); border-left: 3px solid var(--faint); background: var(--panel); padding: 10px 16px; display: flex; flex-direction: column; gap: 4px; }
-.nowh { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; }
-.nowh .big .sub { margin-left: 8px; }
+.now { border: 1px solid var(--line); border-left: 3px solid var(--faint); background: var(--panel); padding: 10px 16px; display: flex; flex-direction: column; gap: 6px; }
+.nowh { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 16px; }
+.nowh .lead { flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.nowh .side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.now .el { font-weight: 400; color: var(--sub); font-variant-numeric: tabular-nums; }
+.now .big.end { overflow-wrap: anywhere; }
+/* 라이브 활동: 역할 줄 바로 아래 2~3줄 */
+ul.act { margin: 2px 0 0; padding: 0 0 0 14px; list-style: none; border-left: 2px solid var(--line); font-size: 12.5px; color: var(--sub); }
+ul.act li { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+ul.act li > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ul.act li.bad { color: var(--bad); } ul.act li.none { color: var(--faint); }
+ul.act .ago { flex: 0 0 auto; color: var(--faint); font-size: 12px; }
+.tally { font-size: 14px; } .tally b { font-size: 16px; } .tally .sub { margin-left: 2px; }
 .now.run { border-left-color: var(--run); } .now.ok { border-left-color: var(--ok); } .now.bad { border-left-color: var(--bad); }
 .now .big { font-size: 16px; font-weight: 700; }
 .now .big .sub { font-size: 13px; font-weight: 400; }
@@ -78,13 +99,15 @@ header.top .brand img { width: 22px; height: 22px; }
 .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 
 /* 완료 조건 표 */
-.ct { border: 1px solid var(--line); background: var(--panel); min-width: 640px; }
-.row { display: grid; grid-template-columns: 56px minmax(200px, 1fr) 72px 48px 72px 72px 72px; align-items: baseline; }
-.row > div { padding: 4px 8px; min-width: 0; }
-.row .j { font-size: 12px; }
+.ct { border: 1px solid var(--line); background: var(--panel); min-width: 420px; }
+/* 줄: 번호 · 조건 문장(남는 폭 전부) · 그 회차 지적 수 · 판정 */
+.row { display: grid; grid-template-columns: 52px minmax(160px, 1fr) 56px 84px; align-items: baseline; }
+.row > div { padding: 6px 8px; min-width: 0; }
+.row .fc { white-space: nowrap; }
 .hd { background: var(--soft); border-bottom: 1px solid var(--line); font-size: 12px; color: var(--sub); font-weight: 500; }
 .hd > div { padding: 3px 8px; }
-details.cond { border-bottom: 1px solid var(--line2); }
+details.cond { border-bottom: 1px solid var(--line); }
+details.cond:nth-child(odd of details.cond) > summary { background: #fcfcfa; }
 details.cond:last-child { border-bottom: 0; }
 details.cond > summary { list-style: none; cursor: pointer; }
 details.cond > summary::-webkit-details-marker { display: none; }
@@ -95,7 +118,7 @@ details.cond[open] > summary { background: var(--soft); }
 details.cond[open] .row .id::before { content: "▾ "; }
 .row .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .story { padding: 8px 16px 14px 30px; background: var(--soft); display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px 18px; }
-.story .ctext { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.story .ctext, .story .judges { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .story .more > .full { background: var(--panel); }
 
 /* 시각순 과정 */
@@ -150,11 +173,14 @@ details.fold > *:not(summary) { margin-top: 8px; }
 .kv.raw dd { white-space: pre-wrap; }
 #aside h2 { margin-bottom: 8px; }
 .files { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
-.frow a { overflow-wrap: anywhere; }
-.fmeta { display: flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; }
-/* 조건 목록은 칸 안에서 줄바꿈(조건이 많아도 오른쪽 칸·문서를 넓히지 않음), +/− 숫자만 한 덩어리 */
-.fconds { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-.fmeta .add, .fmeta .del { white-space: nowrap; }
+/* 파일마다 한 줄 "경로 +n −m": 경로는 줄바꿈 없이 좁으면 폴더 부분부터 말줄임(전체는 호버), 숫자는 같은 행에 한 덩어리. 관련 조건은 있을 때만 다음 줄 */
+.frow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; align-items: baseline; }
+.frow a { min-width: 0; display: flex; white-space: nowrap; overflow: hidden; }
+.frow a > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.frow a > .dir { flex: 0 1000 auto; }
+.frow a > .base { flex: 0 1 auto; }
+.fnum { white-space: nowrap; }
+.fconds { grid-column: 1 / -1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 
 /* 상세 패널 */
 #drawer { position: fixed; inset: 0; z-index: 50; display: flex; justify-content: flex-end; }
@@ -179,12 +205,12 @@ details.fold > *:not(summary) { margin-top: 8px; }
 
 /* 폭 1000px 아래: 오른쪽 칸이 본문 아래로 */
 @media (max-width: 1000px) {
-  .layout { grid-template-columns: 200px minmax(0, 1fr); grid-template-areas: "nav main" "nav aside"; }
+  .layout, .layout.noside { grid-template-columns: 200px minmax(0, 1fr); grid-template-areas: "nav main" "nav aside"; }
   #aside { border-left: 0; border-top: 1px solid var(--line); padding-top: 18px; }
 }
 /* 720px 아래: 한 줄로 쌓고 표는 가로 스크롤 칸 안에서 모든 열을 보인다 */
 @media (max-width: 720px) {
-  .layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "main" "aside"; }
+  .layout, .layout.noside { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "main" "aside"; }
   #list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 40vh; overflow-y: auto; }
   #main { padding: 16px 14px 40px; }
   #aside { padding: 16px 14px 40px; }
