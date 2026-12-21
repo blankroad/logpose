@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>logpose 목업 — 실행 중 화면 (메인 안)</title>
+<style>
+:root {
+  --bg: #f5f5f2; --panel: #fff; --soft: #fafaf8; --line: #e2e2dc;
+  --ink: #18181b; --sub: #5b5b63; --faint: #8a8a92;
+  --ok: #166534; --bad: #9a3412; --run: #1d4ed8; --runbg: #f3f6fd;
+  --sans: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "D2Coding", monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.55 var(--sans); }
+header { display: flex; align-items: center; gap: 14px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header b { font-size: 17px; }
+header .push { flex: 1; }
+.sub { color: var(--sub); } .faint { color: var(--faint); }
+.layout { display: grid; grid-template-columns: 220px minmax(0, 1fr) 300px; min-height: calc(100vh - 47px); }
+nav { border-right: 1px solid var(--line); background: #fbfbf9; padding: 14px 10px; }
+nav a { display: block; padding: 8px 10px; border-radius: 6px; color: var(--ink); text-decoration: none; margin-bottom: 4px; word-break: keep-all; }
+nav a.on { background: var(--panel); border: 1px solid #c9c9c2; }
+nav a small { display: block; color: var(--sub); }
+nav .run { color: var(--run); } nav .ok { color: var(--ok); }
+main { padding: 14px 26px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+aside { border-left: 1px solid var(--line); background: var(--panel); padding: 16px 18px; display: flex; flex-direction: column; gap: 18px; }
+h1 { margin: 0; font-size: 20px; }
+h2 { margin: 0 0 6px; font-size: 13px; color: var(--sub); font-weight: 600; }
+
+/* 단계 띠 */
+.strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 4px; }
+.strip .r { font-size: 12px; color: var(--sub); margin: 0 4px 0 10px; }
+.strip .r:first-child { margin-left: 0; }
+.st { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--sub); white-space: nowrap; }
+.st.done { color: var(--ok); border-color: #cfe3d4; background: #f4faf5; }
+.st.done.bad { color: var(--bad); border-color: #ecd5ca; background: #fdf6f3; }
+.st.now { color: #fff; background: var(--run); border-color: var(--run); font-weight: 600; }
+.st.todo { border-style: dashed; color: var(--faint); }
+.sep { width: 1px; height: 18px; background: var(--line); margin: 0 6px; }
+
+/* 지금 */
+.now { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--run); border-radius: 8px; overflow: hidden; }
+.now .hd { display: flex; align-items: baseline; gap: 10px; padding: 12px 16px 8px; }
+.now .who { font-size: 17px; font-weight: 700; color: var(--run); }
+.now .el { font-size: 17px; font-variant-numeric: tabular-nums; }
+.now .hd .push { flex: 1; }
+.now .what { padding: 0 16px 10px; }
+.now .what b { font-weight: 600; }
+.quiet { border: 0; background: none; color: var(--sub); font: inherit; cursor: pointer; }
+.say { margin: 0 16px 10px; padding: 8px 12px; background: var(--runbg); border-radius: 6px; font-size: 14px; }
+.say .t { color: var(--faint); font-size: 12px; margin-right: 8px; font-family: var(--mono); }
+.feed { margin: 0; padding: 10px 16px 12px; background: #1c1c1f; color: #d6d6d0; font: 12px/1.7 var(--mono); max-height: 330px; overflow: hidden; }
+.feed div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed .t { color: #6f6f78; margin-right: 10px; }
+.feed .k { display: inline-block; width: 4.2em; color: #9a9aa3; }
+.feed .rd .k { color: #8fb3ff; } .feed .ed .k { color: #f0c36a; } .feed .ex .k { color: #7fd1a8; }
+.feed .msg { color: #fff; }
+.feed .msg .k { color: #fff; }
+.feed .res { color: #9a9aa3; padding-left: 7.6em; }
+.feed .res.bad { color: #ff9b85; }
+.feed .think { color: #6f6f78; font-style: italic; }
+.feed .cur { color: #fff; }
+.feed .cur::after { content: "▍"; animation: b 1s steps(1) infinite; color: #8fb3ff; }
+@keyframes b { 50% { opacity: 0; } }
+.foot { display: flex; gap: 16px; padding: 7px 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--sub); }
+
+/* 접힌 칸 */
+details { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 9px 14px; }
+summary { cursor: pointer; font-weight: 600; }
+summary .sub { font-weight: 400; margin-left: 8px; }
+
+/* 오른쪽 */
+.cond { list-style: none; margin: 0; padding: 0; }
+.cond li { display: grid; grid-template-columns: 26px 1fr auto; gap: 6px; padding: 5px 0; border-bottom: 1px solid #f0f0ec; align-items: baseline; }
+.cond .id { font-family: var(--mono); font-size: 12px; color: var(--sub); }
+.cond .tx { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cond .v { font-size: 12px; white-space: nowrap; }
+.v.ok { color: var(--ok); } .v.bad { color: var(--bad); } .v.wait { color: var(--faint); } .v.run { color: var(--run); }
+.big { font-size: 26px; font-weight: 700; line-height: 1.1; }
+.decide { padding: 10px 12px; border-radius: 6px; background: var(--soft); border: 1px solid var(--line); }
+.files div { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 12px; padding: 2px 0; }
+.add { color: var(--ok); } .del { color: var(--bad); }
+.note { font-size: 12px; color: var(--faint); }
+</style>
+</head>
+<body>
+<header><b>logpose</b><span class="sub">작업 6 · 진행 중 1</span><span class="push"></span><span class="sub">127.0.0.1:4777</span></header>
+<div class="layout">
+<nav>
+  <div class="sub" style="padding:0 8px 6px">todo</div>
+  <a class="on" href="#">L6 L5 마무리: 셸 해석 걷어내기, 재확인 집계, cppcheck 경로<small class="run">수정 중 · 3회차</small></a>
+  <a href="#">L5 실제 환경 마무리<small class="ok">가져옴 · 조건 4/6</small></a>
+  <a href="#">L3 현황판을 한눈에 읽히게<small class="ok">가져옴 · 조건 6/9</small></a>
+  <a href="#">L2 린트 관문<small class="ok">가져옴 · 조건 4/5</small></a>
+  <a href="#">L1 린트 마지막 관문<small class="ok">가져옴 · 조건 6/9</small></a>
+</nav>
+
+<main>
+  <div>
+    <h1>L6 L5 마무리: 셸 해석 걷어내기, 재확인 집계, cppcheck 경로</h1>
+    <div class="sub">T-0006 · 경과 18m 16s · $3.11 (+codex 미상 4건)</div>
+  </div>
+
+  <!-- B. 단계 띠: 어디쯤인가 -->
+  <div class="strip" aria-label="진행 단계">
+    <span class="r">1회차</span>
+    <span class="st done">구현 9분</span><span class="st done">검사 통과</span><span class="st done">검증</span><span class="st done bad">수정 1건</span>
+    <span class="sep"></span>
+    <span class="r">2회차</span>
+    <span class="st done">수정 6분</span><span class="st done">검사 통과</span><span class="st done">검증</span><span class="st done bad">수정 1건</span>
+    <span class="sep"></span>
+    <span class="r">3회차 · 마지막</span>
+    <span class="st now">수정 중 4:12</span><span class="st todo">검사</span><span class="st todo">검증</span><span class="st todo">중재</span>
+  </div>
+
+  <!-- A. 지금: 누가 무엇을 -->
+  <section class="now" aria-label="지금">
+    <div class="hd">
+      <span class="who">수정 중</span><span class="el">4:12</span>
+      <span class="sub">Opus 5.5 · high</span>
+      <span class="push"></span>
+      <button class="quiet">중단</button>
+    </div>
+    <div class="what"><b>C3</b> 옵션에 붙은 경로를 상대 경로로 바꾸기 <span class="sub">· 검증2가 찾은 문제 1건</span></div>
+    <div class="say"><span class="t">22:43:46</span>“Reproduced. Now narrow the boundary: drop <code>=</code> from the allowed preceding characters.”</div>
+    <div class="feed" aria-label="활동">
+      <div class="rd"><span class="t">22:43:14</span><span class="k">검색</span>"include|-I|attached" src/events.js</div>
+      <div class="rd"><span class="t">22:43:16</span><span class="k">읽기</span>src/events.js</div>
+            <div class="rd"><span class="t">22:43:19</span><span class="k">검색</span>"C3|--include=" test/</div>
+      <div class="rd"><span class="t">22:43:21</span><span class="k">읽기</span>test/l5.test.js</div>
+      <div class="msg"><span class="t">22:43:22</span><span class="k">메모</span>Add the reproduction tests first.</div>
+      <div class="ed"><span class="t">22:43:26</span><span class="k">수정</span>test/l5.test.js</div>
+      <div class="ex"><span class="t">22:43:27</span><span class="k">실행</span>node --test test/l5.test.js | grep -E "^not ok|actual|expected"</div>
+      <div class="res bad">✗ actual: '--include=-Ix.h'  expected: '--include=-I/w/T-0004/x.h'</div>
+      <div class="msg"><span class="t">22:43:46</span><span class="k">메모</span>Reproduced. Now narrow the boundary: drop `=` from the allowed …</div>
+      <div class="ed"><span class="t">22:44:02</span><span class="k">수정</span>src/events.js</div>
+      <div class="ex cur"><span class="t">22:44:05</span><span class="k">실행</span>node --test test/l5.test.js </div>
+    </div>
+    <div class="foot"><span>3초 전에 마지막 활동</span><span>읽기 2 · 검색 2 · 수정 2 · 실행 2</span><span class="push"></span><a href="#">전체 로그 ▸</a></div>
+  </section>
+
+  <details><summary>지적 3건 <span class="sub">고치는 중 1 · 해결 2</span></summary></details>
+  <details><summary>지난 회차 <span class="sub">1회차 9분 · 2회차 9분</span></summary></details>
+
+  <p class="note" hidden>목업(메인 안): 실행 중에는 "지금" 칸이 주인공 — 단계 띠(어디쯤), 에이전트가 스스로 쓴 말(왜), 활동 피드(무엇을). 조건은 오른쪽에 요약만. 끝난 상태(통합 준비됨·한도 도달·가져옴)에서는 지금 칸 대신 조건 표·남은 것이 이 자리로 온다.</p>
+</main>
+
+<aside>
+  <div>
+    <h2>완료 조건</h2>
+    <div><span class="big">4</span><span class="sub"> / 5 충족 (2회차 기준)</span></div>
+    <div class="note">3회차 검증이 끝나면 다시 판정합니다</div>
+  </div>
+  <ul class="cond">
+    <li><span class="id">C1</span><span class="tx">here-string 한 줄 규칙, 해석 코드 삭제</span><span class="v ok">충족</span></li>
+    <li><span class="id">C2</span><span class="tx">여러 수정 항목 재확인 집계</span><span class="v ok">충족</span></li>
+    <li><span class="id">C3</span><span class="tx">옵션에 붙은 사본 경로 → 상대 경로</span><span class="v run">고치는 중</span></li>
+    <li><span class="id">C4</span><span class="tx">LIMIT에서 가져온 작업 '남은 수정'</span><span class="v ok">충족</span></li>
+    <li><span class="id">C5</span><span class="tx">npm test 통과</span><span class="v ok">충족</span></li>
+  </ul>
+  <div class="decide"><b>지금은 하실 일 없음</b><div class="note">작업이 끝나면 결과를 가져올지 정하시면 됩니다.</div></div>
+  <div class="files">
+    <h2>바뀐 파일 5개 <span class="faint">+93 −238</span></h2>
+    <div><span>src/events.js</span><span><span class="add">+15</span> <span class="del">−179</span></span></div>
+    <div><span>src/derive.js</span><span><span class="add">+7</span> <span class="del">−5</span></span></div>
+    <div><span>test/l5.test.js</span><span><span class="add">+48</span> <span class="del">−49</span></span></div>
+    <div><span>test/derive.test.js</span><span><span class="add">+17</span> <span class="del">−0</span></span></div>
+    <div><span>ui/render.js</span><span><span class="add">+6</span> <span class="del">−5</span></span></div>
+  </div>
+</aside>
+</div>
+</body>
+</html>
