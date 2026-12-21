@@ -222,10 +222,14 @@ const cutTo = (s, max) => {
 const PATH_CH = '[\\p{L}\\p{N}_.~-]'; // 경로 이름 글자 (이 앞뒤에 붙은 일치는 다른 경로의 일부)
 const reEscape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// 경로를 바로 붙여 쓰는 옵션 뒤 (cppcheck·컴파일러의 -I<경로>, -L<경로>): 단어 첫머리(줄 처음·공백·따옴표 뒤)의 -I·-L만.
+// --include=<경로>는 등호 뒤라 기존 경계 규칙으로 맞고, 옵션 값 안의 글자(--include=-generated/…, --include=-I/…)는 건드리지 않는다
+const OPT_BEFORE = `(?<=(?:^|[\\s"'])-[IL])`;
+
 /**
  * 격리 사본 안 절대 경로 → 저장소 상대 경로 (root 자체는 '.').
- * root: 경로 하나 또는 여럿(설정 경로와 심볼릭 링크를 푼 물리 경로). 완전한 경로 접두사만(앞뒤가 경로 이름 글자가 아님),
- * 한 자리에 여러 경로가 맞으면 더 긴 것을 먼저 적용한다
+ * root: 경로 하나 또는 여럿(설정 경로와 심볼릭 링크를 푼 물리 경로). 완전한 경로 접두사만(앞뒤가 경로 이름 글자가 아님,
+ * 단 앞이 -I·-L 옵션이면 붙어 있어도), 한 자리에 여러 경로가 맞으면 더 긴 것을 먼저 적용한다
  */
 export function relPath(s, root) {
   const out = String(s ?? '');
@@ -235,194 +239,27 @@ export function relPath(s, root) {
   }))].sort((a, b) => b.length - a.length);
   if (!bases.length) return out;
   const key = bases.join('\0');
-  if (relRe.key !== key) Object.assign(relRe, { key, re: new RegExp(`(?<!${PATH_CH}|/)(?:${bases.map(reEscape).join('|')})(?:/|(?!${PATH_CH}))`, 'gu') });
+  if (relRe.key !== key) Object.assign(relRe, { key, re: new RegExp(`(?:(?<!${PATH_CH}|/)|${OPT_BEFORE})(?:${bases.map(reEscape).join('|')})(?:/|(?!${PATH_CH}))`, 'gu') });
   return out.replace(relRe.re, (m) => (m.endsWith('/') ? '' : '.'));
 }
 const relRe = { key: null, re: null }; // 마지막에 만든 정규식 (같은 사본의 줄마다 다시 만들지 않는다)
 
-/**
- * 셸 감싸기(bash -lc '…' · "…")를 벗긴 명령: -c 인자(셸 단어 하나)의 인용을 셸처럼 푼다 — '…'\''…' 같은 이어 붙인 인용도.
- * 한 단어가 아니거나(인용 밖 공백·연산자) 인용 밖 치환이 있으면 감싼 그대로
- */
+/** 셸 감싸기(bash -lc '…' · "…")를 벗긴 명령 (안쪽 인용은 풀지 않는다) */
 function bareCommand(cmd) {
-  const s = String(cmd ?? '');
-  const m = /^\s*(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+([\s\S]*?)\s*$/.exec(s);
-  if (!m) return s;
-  const w = m[1];
-  let out = '';
-  for (let i = 0; i < w.length; ) {
-    const c = w[i];
-    if (c === "'") {
-      const e = w.indexOf("'", i + 1);
-      if (e < 0) return s;
-      out += w.slice(i + 1, e);
-      i = e + 1;
-    } else if (c === '"') {
-      let j = i + 1;
-      for (; j < w.length && w[j] !== '"'; j++) {
-        if (w[j] === '\\' && '$`"\\\n'.includes(w[j + 1] ?? '') && w[++j] === '\n') continue; // 줄 잇기는 빠진다
-        out += w[j];
-      }
-      if (j >= w.length) return s;
-      i = j + 1;
-    } else if (c === '\\') {
-      if (w[i + 1] !== '\n') out += w[i + 1] ?? '';
-      i += 2;
-    } else if (/[\s;&|<>()$`]/.test(c)) return s;
-    else out += w[i++];
-  }
-  return out;
+  const m = /^\s*(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1\s*$/.exec(String(cmd ?? ''));
+  return m ? m[2] : String(cmd ?? '');
 }
 
 /**
- * s[i]에서 시작하는 인용·치환 하나의 끝(다음 위치). 닫히지 않으면 s.length.
- * '…' · $'…' · "…"(안의 치환 포함) · `…` · $(…)·$((…)) · ${…}(안의 인용·치환 포함). 해당 없으면 -1
- */
-function skipQuoted(s, i) {
-  const c = s[i];
-  if (c === "'") {
-    const e = s.indexOf("'", i + 1);
-    return e < 0 ? s.length : e + 1;
-  }
-  if (c === '$' && s[i + 1] === "'") {
-    for (let j = i + 2; j < s.length; j++) {
-      if (s[j] === '\\') j++;
-      else if (s[j] === "'") return j + 1;
-    }
-    return s.length;
-  }
-  if (c === '`') {
-    for (let j = i + 1; j < s.length; j++) {
-      if (s[j] === '\\') j++;
-      else if (s[j] === '`') return j + 1;
-    }
-    return s.length;
-  }
-  if (c === '"') {
-    for (let j = i + 1; j < s.length; ) {
-      if (s[j] === '\\') j += 2;
-      else if (s[j] === '"') return j + 1;
-      else if (s[j] === '`' || (s[j] === '$' && (s[j + 1] === '(' || s[j + 1] === '{'))) j = skipQuoted(s, j);
-      else j++;
-    }
-    return s.length;
-  }
-  if (c === '$' && s[i + 1] === '(') return skipParen(s, i);
-  if (c === '$' && s[i + 1] === '{') {
-    // 치환 안: 여는 괄호 깊이를 세고, 인용·이스케이프·안쪽 치환은 통째로 건너뛴다 (공백·따옴표는 바깥 단어의 끝이 아니다)
-    let depth = 1;
-    for (let j = i + 2; j < s.length; ) {
-      const d = s[j];
-      if (d === '\\') j += 2;
-      else if (isQuote(s, j)) j = skipQuoted(s, j);
-      else {
-        if (d === '{') depth++;
-        else if (d === '}' && --depth === 0) return j + 1;
-        j++;
-      }
-    }
-    return s.length;
-  }
-  return -1;
-}
-
-const isQuote = (s, j) => s[j] === "'" || s[j] === '"' || s[j] === '`' || (s[j] === '$' && (s[j + 1] === "'" || s[j + 1] === '(' || s[j + 1] === '{'));
-const KEEP_CMD = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time']); // 뒤 단어가 여전히 명령 자리인 예약어
-const WORD = /[^\s;&|()<>'"`\\$]+/y;
-
-/**
- * s[i]의 $( … ) (또는 $(( … ))) 끝. 괄호 깊이를 세고 인용·이스케이프·안쪽 치환은 통째로 건너뛴다.
- * case … in의 패턴을 닫는 ')'(와 패턴 앞의 선택적 '(')는 치환의 괄호가 아니다: 명령 자리의 case부터 esac까지
- * 대상 단어 → in → 패턴 → 몸(;; ;& ;;& 뒤 다시 패턴)을 따라간다. 닫히지 않으면 s.length
- */
-function skipParen(s, i) {
-  let depth = 1;
-  const cases = []; // 열린 case: { depth, at: 'subj' | 'head' | 'pat' | 'body' }
-  let cmd = true; // 다음 단어가 명령 자리인가 (예약어로 읽힌다)
-  for (let j = i + 2; j < s.length; ) {
-    const d = s[j];
-    const c = cases.at(-1)?.depth === depth ? cases.at(-1) : null;
-    const subj = c?.at === 'subj' && !/[\s;&|()<>]/.test(d); // 대상 단어 (인용·치환이어도) — 예약어로 읽지 않는다
-    if (subj) c.at = 'head';
-    if (/\s/.test(d)) {
-      if (d === '\n') cmd = true;
-      j++;
-    } else if (d === ';') {
-      const n = s[j + 1] === ';' ? (s[j + 2] === '&' ? 3 : 2) : s[j + 1] === '&' ? 2 : 1;
-      if (n > 1 && c?.at === 'body') c.at = 'pat';
-      j += n;
-      cmd = true;
-    } else if (d === '&' || d === '|') {
-      j++;
-      cmd = true;
-    } else if (d === '(' || d === ')') {
-      if (c?.at === 'pat') {
-        if (d === ')') c.at = 'body'; // 패턴 끝
-      } else if (d === '(') depth++;
-      else if (--depth === 0) return j + 1;
-      j++;
-      cmd = true;
-    } else if (d === '\\' || isQuote(s, j)) {
-      j = d === '\\' ? j + 2 : skipQuoted(s, j);
-      cmd = false;
-    } else if (d === '<' || d === '>' || d === '$') {
-      j++;
-      cmd = false;
-    } else {
-      WORD.lastIndex = j;
-      const w = WORD.exec(s)[0];
-      const e = j + w.length;
-      const bare = (j === i + 2 || /[\s;&|()]/.test(s[j - 1])) && (e >= s.length || /[\s;&|()<>]/.test(s[e])); // 단어 전체
-      const at = subj ? 'subj' : c?.at;
-      if (bare && w === 'case' && cmd && at !== 'pat') cases.push({ depth, at: 'subj' });
-      else if (bare && w === 'in' && at === 'head') c.at = 'pat';
-      else if (bare && w === 'esac' && (at === 'pat' || (at === 'body' && cmd))) cases.pop();
-      cmd = bare && cmd && KEEP_CMD.has(w);
-      j = e;
-    }
-  }
-  return s.length;
-}
-
-/** here-string 인자(셸 단어 하나)의 끝: 인용 안 된 글자·인용·이스케이프·치환을 이어 붙인 것. 공백·; & | < > ( )에서 끝난다 */
-function wordEnd(s, i) {
-  while (i < s.length) {
-    if (s[i] === '\\') i += 2;
-    else if (/[\s;&|<>()]/.test(s[i])) break;
-    else {
-      const e = skipQuoted(s, i);
-      i = e < 0 ? i + 1 : e;
-    }
-  }
-  return Math.min(i, s.length);
-}
-
-/** here-string(<<<) 인자 단어를 통째로 '<<< …'로 */
-function maskHereStrings(s) {
-  let out = '';
-  let from = 0;
-  for (let at = s.indexOf('<<<'); at >= 0; at = s.indexOf('<<<', from)) {
-    const w = at + 3 + /^\s*/.exec(s.slice(at + 3))[0].length;
-    const end = wordEnd(s, w);
-    if (end === w) {
-      out += s.slice(from, w);
-      from = w;
-      continue;
-    }
-    out += `${s.slice(from, at)}<<< …`;
-    from = end;
-  }
-  return out + s.slice(from);
-}
-
-/**
- * 상단에 보일 명령 요약: here-string(<<<) 본문을 빼고 첫 줄까지만 (heredoc 본문은 다음 줄부터라 빠진다).
- * 길이 제한(cutTo)보다 먼저 해서 짧은 첫 줄 뒤 본문이 자리를 채우지 않게 한다. 뒤에 줄이 더 있으면 ' …'
+ * 상단에 보일 명령 요약: 첫 줄까지만 (heredoc 본문은 다음 줄부터라 빠진다). 뒤에 줄이 더 있으면 ' …'.
+ * here-string은 첫 <<<부터 그 줄 끝까지를 '<<< …'로 자른다(인용 안의 <<<도 같이 — 셸 문법은 해석하지 않는다).
+ * 길이 제한(cutTo)보다 먼저 해서 짧은 첫 줄 뒤 본문이 자리를 채우지 않게 한다
  */
 export function commandHead(cmd) {
-  const s = maskHereStrings(String(cmd ?? ''));
-  const ls = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const ls = String(cmd ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!ls.length) return '';
+  const at = ls[0].indexOf('<<<');
+  if (at >= 0) return `${ls[0].slice(0, at)}<<< …`;
   return ls.length > 1 ? `${ls[0]} …` : ls[0];
 }
 

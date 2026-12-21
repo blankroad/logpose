@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as D from '../src/derive.js';
 import * as E from '../src/engine.js';
-import { activityClock, commandHead, eventLines, relPath, toLines } from '../src/events.js';
+import { activity, activityClock, commandHead, eventLines, relPath, toLines } from '../src/events.js';
 import * as G from '../src/git.js';
 import { buildPrompt, validateResult } from '../src/prompts.js';
 import { startServer } from '../src/server.js';
@@ -375,6 +375,36 @@ test('C3(a)(F2): 사본 경로 — 설정 경로와 물리 경로를 완전한 �
   assert.equal(relPath(`${link}/a.c ${real}/a.c`, [link]), `a.c ${real}/a.c`);
 });
 
+test('L6 C3: 옵션에 바로 붙은 사본 경로(cppcheck -I…, --include=…)도 저장소 상대 경로로 — 셸 활동 줄과 명령 요약 모두', () => {
+  const ws = '/home/u/data/work/T-0004';
+  const real = '/mnt/disk/work/T-0004';
+  assert.equal(relPath(`cppcheck -I${ws}/include main.c`, ws), 'cppcheck -Iinclude main.c');
+  assert.equal(relPath(`cppcheck --include=${ws}/x.h -I${ws} "-I${ws}/a b"`, ws), 'cppcheck --include=x.h -I. "-Ia b"');
+  assert.equal(relPath(`cppcheck -I${real}/include ${ws}/main.c`, [ws, real]), 'cppcheck -Iinclude main.c', '실제 경로도');
+  // 이웃 사본(T-00045)·다른 경로 안에 든 같은 글자는 그대로
+  const other = `-I${ws}5/include /x-I${ws}/a a-I${ws}/b`;
+  assert.equal(relPath(other, ws), other);
+  // (F1) 옵션 값 안의 상대 경로(-generated/…)에 든 같은 글자는 사본이 아니다 — 붙여 쓰는 옵션은 -I 따위만
+  const relVal = `--include=-generated${ws}/x.h -Dgen${ws}/y`;
+  assert.equal(relPath(relVal, ws), relVal);
+  // 셸 활동 줄(검사·린트 출력)
+  const out = `cppcheck --addon=misra -I${ws}/include ${ws}/src/main.c --include=-generated${ws}/x.h\n${ws}/src/main.c:3:1: style: misra-c2012-8.4`;
+  assert.deepEqual(activity(toLines(out, { raw: true }), { root: [ws, real], shell: true }).steps.map((x) => x.text), [`cppcheck --addon=misra -Iinclude src/main.c --include=-generated${ws}/x.h`, 'src/main.c:3:1: style: misra-c2012-8.4']);
+  // 상단 명령 요약 (codex bash -lc)
+  const command = `/bin/bash -lc 'cppcheck -I${ws}/include --include=${ws}/cfg.h main.c'`;
+  const ev = { type: 'item.started', item: { id: 'c1', type: 'command_execution', command } };
+  assert.deepEqual(activity(eventLines(ev), { root: ws }).steps.map((x) => x.text), ['cppcheck -Iinclude --include=cfg.h main.c 실행 중']);
+  const ev2 = { type: 'item.started', item: { id: 'c2', type: 'command_execution', command: `/bin/bash -lc 'cppcheck --include=-g/w/T-0004/x.h a.c'` } };
+  assert.deepEqual(activity(eventLines(ev2), { root: '/w/T-0004' }).steps.map((x) => x.text), ['cppcheck --include=-g/w/T-0004/x.h a.c 실행 중']);
+  // (F1 2차) 등호로 시작한 옵션 값 안의 -I·-L은 독립 옵션이 아니다 — 셸 활동 줄과 bash -lc 상단 요약 모두 그대로
+  const inVal = '--include=-I/w/T-0004/x.h';
+  assert.equal(relPath(inVal, '/w/T-0004'), inVal);
+  assert.equal(relPath('--lib=-L/w/T-0004/lib', '/w/T-0004'), '--lib=-L/w/T-0004/lib');
+  assert.deepEqual(activity(toLines(`cppcheck ${inVal} a.c`, { raw: true }), { root: '/w/T-0004', shell: true }).steps.map((x) => x.text), [`cppcheck ${inVal} a.c`]);
+  const ev3 = { type: 'item.started', item: { id: 'c3', type: 'command_execution', command: `/bin/bash -lc 'cppcheck ${inVal} a.c'` } };
+  assert.deepEqual(activity(eventLines(ev3), { root: '/w/T-0004' }).steps.map((x) => x.text), [`cppcheck ${inVal} a.c 실행 중`]);
+});
+
 test('C3(a)(F2): 서버 — 심볼릭 링크 아래 둔 사본에서 검사가 물리 경로를 찍어도 저장소 상대 경로로 보인다', async (t) => {
   const root = tmpdir();
   const repo = makeRepo(path.join(root, 'repo'));
@@ -477,55 +507,18 @@ test('C3(b)(F2): 긴 이벤트의 최상위 시각이 잘려 나가는 가운데
   assert.equal(activityClock().read('k', h, at).activity.lastAt, new Date(at).toISOString());
 });
 
-test('C3(c): 명령 요약 — here-string 인자가 접두사와 인용 문자열을 이어 붙인 한 셸 단어여도 그 단어 전체를 <<< …로 가린다', () => {
-  assert.equal(commandHead('cat <<< foo"bar baz" | wc -l'), 'cat <<< … | wc -l');
-  assert.equal(commandHead("python3 - <<< pre'import os; print(1)'post && echo ok"), 'python3 - <<< … && echo ok');
-  assert.equal(commandHead('node <<< "$(cat a.js)"" tail"; echo done'), 'node <<< …; echo done');
-  assert.equal(commandHead("cmd <<< $'a\\nb c'x y"), 'cmd <<< … y');
-  assert.equal(commandHead('cmd <<<"단어 하나"'), 'cmd <<< …');
-  assert.equal(commandHead('cmd <<< "닫히지 않은 인용 끝까지'), 'cmd <<< …');
-  assert.equal(commandHead('grep x <<< plain rest'), 'grep x <<< … rest');
-});
-
-test('C3(c)(F3): here-string 인자 안 명령 치환의 공백·따옴표는 단어 끝이 아니다 — 접두사부터 치환 뒤 접미사까지 가리고 뒤 파이프·명령은 남긴다', () => {
-  // 검증 2의 재현 모양: 접두사 + 인용 안 명령 치환(공백·따옴표 포함) + 접미사
-  assert.equal(commandHead(`cat <<< pre"$(printf '%s %s' "a b" c)"post | wc -c`), 'cat <<< … | wc -c');
-  assert.equal(commandHead('cat <<< pre$(echo "a b" c)post | wc -c'), 'cat <<< … | wc -c');
-  assert.equal(commandHead('cat <<< x$(echo $(echo "y z") w)"q r"s | wc -c'), 'cat <<< … | wc -c');
-  assert.equal(commandHead('cat <<< a`echo "b c" d`e | wc -c'), 'cat <<< … | wc -c');
-  assert.equal(commandHead('cat <<< "$(cat <<< "a b")"c; echo ok'), 'cat <<< …; echo ok');
-  assert.equal(commandHead('cat <<< $((1 + 2))x && echo ok'), 'cat <<< … && echo ok');
-  assert.equal(commandHead('cat <<< ${v:-"a b"}x | wc -c'), 'cat <<< … | wc -c');
-  assert.equal(commandHead('cat <<< pre$(echo "a) b" \'c)\' \\) d)post | wc -c'), 'cat <<< … | wc -c');
-  assert.equal(commandHead('cat <<< $(닫히지 않은 치환 | 끝까지'), 'cat <<< …');
-  assert.equal(commandHead('a <<< x | b <<< "y z"w | c'), 'a <<< … | b <<< … | c');
-});
-
-test('C3(c)(F3 2차): here-string 인자 안 명령 치환의 case 패턴을 닫는 괄호는 치환을 닫지 않는다 — 직접 명령 요약과 codex 명령 이벤트 요약 모두 인자 조각이 남지 않는다', () => {
-  // 검증의 재현 모양: 접두사 + 인용된 명령 치환(안에 case 패턴 a) …) + 접미사, 뒤에 파이프와 명령
-  const cmds = [
-    [`cat <<< pre"$(case "$x" in a) printf '%s %s' "b c" d;; *) echo e;; esac)"post | wc -c`, 'cat <<< … | wc -c'],
-    // 여는 괄호가 있는 패턴·여러 패턴(|)·;& ;;& 끝·줄바꿈·중첩 case·패턴 몸의 부속 셸 괄호
-    [`cat <<< x"$(case $1 in (a|b) echo "1 2";& c) (cd /; echo 3);;& *) case $2 in z) echo 4;; esac;; esac)"y | grep -c 1`, 'cat <<< … | grep -c 1'],
-    ['cat <<< p$(case a in\na) echo "q r";;\nesac)s; echo done', 'cat <<< …; echo done'],
-    // 인용 안 된 치환, 'case'·'esac'는 인자·단어 일부로는 예약어가 아니다
-    ['cat <<< p$(echo case in a)s | wc -l', 'cat <<< … | wc -l'],
-    ['cat <<< p$(case a in a) echo esac;; esac)s | wc -l', 'cat <<< … | wc -l'],
-    ['cat <<< p$(showcase in a)q | wc -l', 'cat <<< … | wc -l'],
-  ];
+test('L6 C1: 명령 요약 — 첫 <<<부터 그 줄 끝까지를 <<< …로 자른다 (셸 문법은 해석하지 않는다). codex bash -lc 감싸기도 같다', () => {
+  assert.equal(commandHead('cat <<< "a b" | wc -c'), 'cat <<< …');
+  assert.equal(commandHead('cmd <<<"x" && echo ok'), 'cmd <<< …');
+  assert.equal(commandHead('echo "a <<< b" | wc -c'), 'echo "a <<< …', '따옴표 안의 <<<도 같이 잘린다');
+  assert.equal(commandHead('wc -c <<< "첫 줄\n둘째 줄"'), 'wc -c <<< …', '여러 줄 here-string은 덧붙임 없이');
+  assert.equal(commandHead('npm test\ncat <<< x'), 'npm test …', '첫 줄에 없으면 지금처럼');
   const at = '2026-12-21T01:00:00.000Z';
-  for (const [cmd, want] of cmds) {
-    assert.equal(commandHead(cmd), want, cmd);
-    // codex 명령 이벤트: 감싸지 않은 명령, bash -lc '…'('\'' 인용), bash -lc "…"(\\ 인용)로 감싼 명령
-    const sq = `/bin/bash -lc '${cmd.replace(/'/g, `'\\''`)}'`;
-    const dq = `bash -lc "${cmd.replace(/["\\$`]/g, '\\$&')}"`;
-    for (const command of [cmd, sq, dq]) {
-      const f = path.join(tmpdir(), 'cx.log');
-      fs.writeFileSync(f, `${JSON.stringify({ type: 'item.started', timestamp: at, item: { id: 'c1', type: 'command_execution', command, status: 'in_progress' } })}\n`);
-      const steps = activityClock().read('k', f, Date.parse(at)).activity.steps.map((x) => x.text);
-      assert.deepEqual(steps, [`${want} 실행 중`], command);
-      assert.deepEqual(eventLines({ type: 'item.started', item: { id: 'c1', type: 'command_execution', command } })[0].act.command, command, '원문은 상세용으로 그대로');
-    }
+  for (const command of ['cat <<< "a b" | wc -c', `/bin/bash -lc 'cat <<< "a b" | wc -c'`, 'bash -lc "cat <<< x | wc -c"']) {
+    const f = path.join(tmpdir(), 'cx.log');
+    fs.writeFileSync(f, `${JSON.stringify({ type: 'item.started', timestamp: at, item: { id: 'c1', type: 'command_execution', command, status: 'in_progress' } })}\n`);
+    assert.deepEqual(activityClock().read('k', f, Date.parse(at)).activity.steps.map((x) => x.text), ['cat <<< … 실행 중'], command);
+    assert.equal(eventLines({ type: 'item.started', item: { id: 'c1', type: 'command_execution', command } })[0].act.command, command, '원문은 상세용으로 그대로');
   }
 });
 
@@ -571,6 +564,24 @@ test('C4: 한도 도달(LIMIT)에서 가져온 작업 — 상태 상자·남은 
   save(dataDir, old);
   check(load(dataDir, id));
   assert.equal(D.beforeImport(load(dataDir, id)), 'LIMIT');
+});
+
+test('L6 C4: 한도 도달(LIMIT)에서 가져온 작업의 지적 표 지금 칸도 남은 수정 — 이전 기록(from 없음)도 같다', async () => {
+  const { dataDir, id } = await limitTask();
+  const st = await E.importTask(id, 'branch', { dataDir });
+  const check = (s) => {
+    const d = V.taskDetail(s);
+    assert.equal(d.findings.find((f) => f.id === 'R2-1-1').now, 'open');
+    const html = R.findingList(d);
+    const cell = /<td><span class="s [a-z]+">([^<]*)<\/span><\/td><\/tr>/.exec(html);
+    assert.equal(cell?.[1], '남은 수정', '표의 지금 칸');
+    assert.doesNotMatch(visible(html), /수정 대기/);
+    assert.match(visible(R.findingPanel(d, 'R2-1-1')), /지금 남은 수정/);
+  };
+  check(st);
+  const old = structuredClone(st);
+  delete old.imported.from;
+  check(old);
 });
 
 test('C4: 통합 준비됨(READY)에서 가져온 작업은 지금처럼 — 남은 것 없음 · 통합 준비됨', async () => {

@@ -37,8 +37,10 @@ const STATUS_TONE = { RUNNING: 'run', READY: 'ok', DONE: 'ok', LIMIT: 'bad', BLO
 const NOW_TONE = { resolved: 'ok', unresolved: 'bad', open: 'bad', checking: 'run', pending: 'run' };
 /** 화면 판정(view.shownStatus): 색은 충족(초록)·미충족(빨강)만, 판정 전·판정 갈림은 회색 */
 const SHOWN = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], split: ['판정 갈림', 'none'], wait: ['대기', 'none'] };
-/** 지적 상태 글자: 한도 도달에서 수정 대기는 '남은 수정' */
-const nowLabel = (d, f) => (d.status === 'LIMIT' && f.now === 'open' ? '남은 수정' : f.nowLabel);
+/** 남은 것의 기준 상태: 가져온 작업(DONE)은 가져오기 전 상태(d.imported.from) */
+const basisOf = (d) => (d.status === 'DONE' ? d.imported?.from : d.status);
+/** 지적 상태 글자: 한도 도달(에서 가져온 작업 포함)에서 수정 대기는 '남은 수정' */
+const nowLabel = (d, f) => (basisOf(d) === 'LIMIT' && f.now === 'open' ? '남은 수정' : f.nowLabel);
 const sevTag = (f) => `<span class="sev${f.severity === 'blocking' ? ' b' : ''}">${esc(SEV_KO[f.severity] || f.severity)}</span>`;
 const SEV_KO = { blocking: '차단', nonblocking: '비차단', outOfScope: '범위 밖' };
 
@@ -365,8 +367,7 @@ export function remainingLists(d, { open } = {}) {
     fixes.set(id, [...(fixes.get(id) || []), l]);
   }
   // 앞 표시는 '수정 대기'(한도 도달이면 '남은 수정'). 지적 상태가 그와 다를 때(확인 대기·해결 안 됨)만 뒤에 덧붙인다
-  // 가져온 작업(DONE)은 가져오기 전 상태 기준 (d.imported.from)
-  const basis = d.status === 'DONE' ? d.imported?.from : d.status;
+  const basis = basisOf(d);
   const pre = basis === 'LIMIT' ? '남은 수정' : '수정 대기';
   for (const [id, ls] of fixes) {
     const rows = ls.map((l) => d.findings.find((f) => f.id === l.id) || l);
@@ -596,7 +597,7 @@ export function findingPanel(d, id, { open } = {}) {
     const ev = f.followUp.evidence || {};
     const evs = ['rev1', 'rev2'].filter((r) => ev[r]?.brief).map((r) => line(`${ROLE_KO[r]}:`, ev[r], r));
     steps.push(`<li class="${NOW_TONE[f.now] || 'none'}"><div class="w">재검증 · ${f.followUp.round}회차</div>${esc(`검사 ${lab('check')} · 검증1 ${lab('rev1')} · 검증2 ${lab('rev2')}`)} → ${tag(f.nowLabel, NOW_TONE[f.now] || 'none')}${evs.join('')}</li>`);
-  } else steps.push(`<li class="${NOW_TONE[f.now] || 'none'}"><div class="w">지금</div>${tag(f.nowLabel, NOW_TONE[f.now] || 'none')}</li>`);
+  } else steps.push(`<li class="${NOW_TONE[f.now] || 'none'}"><div class="w">지금</div>${tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')}</li>`);
   return `<div class="ph"><div class="small sub">${esc(f.sourceLabel)} › 지적 ${esc(f.id)}</div><h2>${esc(f.say.brief)}</h2></div><ol class="tl">${steps.join('')}</ol>`;
 }
 

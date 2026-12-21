@@ -167,6 +167,23 @@ test('L5 C2: 고친 지적의 상태는 다음 회차 검증의 rechecks로만 �
   assert.equal(byId(D.findingLives(mk([oos, { ...base, rc1: { F9: 'unfixed' } }])))['R2-1-2'].now, 'unresolved');
 });
 
+test('L6 C2: 한 지적이 같은 회차 수정 항목 여럿에 걸리면 그 수정 id들의 재확인을 함께 본다 — 순서와 무관, rechecks 없는 이전 기록은 확인 대기', () => {
+  const two = (fixes) => ({ ...r1, med: { ...F1, fixes } });
+  const fa = { id: 'F1', findings: ['R2-1-1'], condition: 'C2', instruction: 'a' };
+  const fb = { id: 'F2', findings: ['R2-1-2', 'R2-1-1'], condition: 'C2', instruction: 'b' };
+  const base = { check: true, rev1: 'all', rev2: 'all' };
+  const now = (rc1, rc2, order = [fa, fb]) => byId(D.findingLives(mk([two(order), { ...base, ...(rc1 ? { rc1 } : {}), ...(rc2 ? { rc2 } : {}) }])))['R2-1-1'].now;
+  for (const order of [[fa, fb], [fb, fa]]) {
+    assert.equal(now({ F1: 'fixed', F2: 'unfixed' }, { F1: 'fixed', F2: 'fixed' }, order), 'unresolved', '두 번째 수정이 unfixed');
+    assert.equal(now({ F1: 'unknown', F2: 'fixed' }, { F1: 'unknown', F2: 'unknown' }, order), 'resolved', 'unfixed 없이 fixed가 하나');
+    assert.equal(now({ F1: 'unknown', F2: 'unknown' }, { F1: 'unknown', F2: 'unknown' }, order), 'checking');
+    assert.equal(now(null, null, order), 'checking', 'rechecks 없는 이전 기록');
+  }
+  // 걸린 수정이 하나뿐인 다른 지적(R2-1-2 → F2만)은 F1의 재확인을 보지 않는다
+  const st = mk([{ ...two([fa, fb]), med: { ...F1, decisions: [...F1.decisions.filter((d) => d.finding !== 'R2-1-2'), { finding: 'R2-1-2', decision: 'fix', criterion: 'a', reason: '' }], fixes: [fa, fb] } }, { ...base, rc1: { F1: 'unfixed', F2: 'fixed' } }]);
+  assert.deepEqual([byId(D.findingLives(st))['R2-1-1'].now, byId(D.findingLives(st))['R2-1-2'].now], ['unresolved', 'resolved']);
+});
+
 test('7: 회차 요약 — 풀려던 것, 거친 단계, 결과', () => {
   const st = mk([r1, { check: true, rev1: 'all', rev2: 'all', med: {} }], { status: 'READY' });
   const [a, b] = D.roundSummaries(st);

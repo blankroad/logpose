@@ -85,7 +85,8 @@ export function findingLives(st) {
     const nextRows = next ? next.snapshot || conditionRound(st, next.n) : null;
     for (const f of allFindings(st, round)) {
       const d = med?.decisions.find((x) => x.finding === f.id) || null;
-      const fx = med?.fixes.find((x) => x.findings.includes(f.id)) || null;
+      const fxs = med?.fixes.filter((x) => x.findings.includes(f.id)) || []; // 한 지적이 여러 수정 항목에 걸릴 수 있다
+      const fx = fxs[0] || null;
       const row = nextRows && f.condition ? nextRows.find((x) => x.id === f.condition) : null;
       let now;
       if (!med) now = 'pending';
@@ -93,7 +94,7 @@ export function findingLives(st) {
       else if (d.decision === 'hold') now = 'held';
       else if (d.decision === 'record') now = 'recorded';
       else if (!next) now = 'open';
-      else now = recheck(st, next, fx?.id);
+      else now = recheck(st, next, fxs.map((x) => x.id));
       out.push({
         id: f.id,
         round: round.n,
@@ -118,10 +119,11 @@ export function findingLives(st) {
 
 /**
  * 고친 지적의 재확인: 다음 회차 검증 반환의 rechecks(수정 id마다 fixed | unfixed | unknown)로만 정한다.
- * 한 검증이라도 unfixed면 unresolved, 아니고 fixed가 있으면 resolved, 그 밖(unknown, 아직 반환 전, rechecks가 없는 이전 기록)은 checking.
+ * fixIds: 그 지적이 걸린 같은 회차 수정 항목 id 모두 — 두 검증의 그 id들 재확인을 함께 본다(수정 항목 순서와 무관).
+ * 하나라도 unfixed면 unresolved, 아니고 fixed가 있으면 resolved, 그 밖(unknown, 아직 반환 전, rechecks가 없는 이전 기록)은 checking.
  */
-function recheck(st, next, fixId) {
-  const got = ['rev1', 'rev2'].flatMap((k) => (resultOf(st, next[k])?.rechecks || []).filter((x) => x.fix === fixId).map((x) => x.status));
+function recheck(st, next, fixIds) {
+  const got = ['rev1', 'rev2'].flatMap((k) => (resultOf(st, next[k])?.rechecks || []).filter((x) => fixIds.includes(x.fix)).map((x) => x.status));
   return got.includes('unfixed') ? 'unresolved' : got.includes('fixed') ? 'resolved' : 'checking';
 }
 
