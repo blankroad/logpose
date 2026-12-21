@@ -90,15 +90,25 @@ npm run app:pack                          # dist/에 logpose-win32-x64 같은 �
 | `nonScope` | 선택. 문자열 배열. 에이전트에게 비범위로 전한다 |
 | `check` | 필수. 검사 명령. 격리 사본에서 `/bin/sh -c`로 실행 |
 | `lint` | 선택. 비어 있지 않은 문자열(린트 명령, `/bin/sh -c`로 실행). 있으면 끝에 [린트 관문](#린트-관문)을 거친다. 필드를 빼면 린트 단계·표시가 없다(`null`·빈 문자열 같은 값을 적으면 400 필드 오류) |
-| `roles` | 필수. `impl`·`rev1`·`rev2`·`med` 각각 `{kind: claude \| codex, model, effort?}`. 수정 회차는 `impl` 설정으로 부른다. 앱은 받은 값으로만 띄운다(기본 모델 없음) |
-| `limits` | 선택. `maxRounds`(양의 정수, 기본 3), `maxUsd`(기본 5), `callTimeoutMin`(호출·검사 하나의 시간 한도 분, 기본 20) |
+| `roles` | 필수. `impl`·`rev1`·`rev2`·`med` 각각 `{kind: claude \| codex, model, effort?}`. 수정 회차는 `impl` 설정으로 부른다. 선택 `plan`(같은 모양): 있으면 구현 전에 [계획 단계](#계획-단계)를 돈다. 앱은 받은 값으로만 띄운다(기본 모델 없음) |
+| `plan` | 선택. 불리언. `false`면 `roles.plan`이 있어도 계획 단계 없이 바로 구현한다 |
+| `limits` | 선택. `maxRounds`(양의 정수, 기본 3), `maxUsd`(기본 5), `callTimeoutMin`(호출·검사 하나의 시간 한도 분, 기본 20). 계획 단계를 도는 작업은 적은 항목이 고정값이고, 적지 않은 항목은 계획 뒤 제안값을 사용자가 고쳐 승인한다 |
 
 `owned`·`nonScope`는 지시문으로만 전한다. 앱이 그 밖의 파일 변경을 막거나 되돌리지는 않는다(검증·중재가 지적할 수 있다).
+
+### 계획 단계
+
+`roles.plan`이 있고 `plan`이 `false`가 아니면, 구현 전에 계획 호출(역할 `plan`, 0회차) 하나를 격리 사본에서 읽기 전용으로 돈다(claude는 검증과 같은 도구, codex는 `read-only`). 반환은 `{approach, alternatives[{shape, whyNot}], files[{path, why}], steps[{conditions, change, verify}], risks, questions, size: small|medium|large, rounds(1~6), split(나누기 이유 | null)}`이고, 없는 조건 id를 쓰거나 조건을 빠뜨리면 형식 오류(한 번 다시, 또 틀리면 BLOCKED)다. 그 뒤 앱이 한도를 제안하고 `PLANNED`(계획 승인 대기)에서 멈춘다(에이전트 프로세스는 남지 않고 서버를 다시 띄워도 그대로).
+
+- **한도 제안**(모델에게 묻지 않는다): 회차는 계획의 `rounds`. 비용은 데이터 폴더의 지난 작업에서 이 작업의 claude 역할마다 같은 역할·같은 모델 호출의 평균 비용 × 회차당 호출 수 × 회차 × 1.5의 합(+ 계획 호출 비용). 기록이 없는 역할은 몫을 빼고 근거에 적고, 아무 기록도 없으면 기본값. codex 비용은 알 수 없어 빠진다. 호출 시간은 같은 모델들의 지난 최장 호출 × 2를 분으로 올림(최소 20분). 제안마다 근거 한 줄. 작업 파일에 적은 항목은 제안하지 않고 고정.
+- **승인**: 화면의 `승인하고 시작` 또는 `lp approve <id> [--rounds n] [--usd x] [--min m]`. 확정 한도는 `task.limits`와 `plan.limits`·`plan.approvedAt`에 남고 1회차 구현이 시작된다. PLANNED에서 중단할 수 있다.
+- **계획의 쓰임**: 구현·수정 지시문에 승인된 계획(approach·files·steps·risks)을, 검증 지시문에 계획의 바꿀 파일 목록을 넣는다. 검증은 목록에 없는 파일이 바뀌었으면 지적으로 낸다(막지는 않는다. 차단 여부는 검증·중재가 정한다).
 
 ## 흐름
 
 ```
-create → 회차 r:
+create → (roles.plan이 있으면) 계획 → PLANNED → 사용자 승인(한도 확정) →
+회차 r:
   구현(r=1) | 수정(r>1, 직전 중재의 수정 항목만)
   → 검사 (검사 명령, 종료 코드)
   → 검증1 ∥ 검증2 (병렬, 같은 변경본)
@@ -113,7 +123,8 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 
 | 상태 | 뜻 |
 | --- | --- |
-| `RUNNING` | 진행 중 |
+| `PLANNED` | 계획 승인 대기: 계획과 한도 제안을 보이고 사용자 승인(`approve`)이나 중단을 기다린다 |
+| `RUNNING` | 진행 중 (계획 호출 포함) |
 | `READY` | 통합 준비됨: 마지막 중재가 fix 판정도 수정 항목도 내지 않음 |
 | `LIMIT` | 한도 도달: `maxRounds`회차 중재 뒤에도 수정 항목이나 린트 새 위반이 남음 |
 | `BLOCKED` | 막힘. 사유 코드: `format` 형식 오류 2회 연속, `budget` 비용 한도, `timeout` 시간 초과, `restart` 재시작으로 끊김, `agent` 에이전트 진행 불가(반환의 `blocked` 또는 CLI 실패), `check` 검사 명령 실행 불가(띄울 수 없음, exit 126·127), `lint` 린트 명령 실행 불가(시작 상태 사본을 만들 수 없음, 띄울 수 없음, exit 126·127, 신호로 끝남, 린트가 기존 파일을 바꿈, 린트 전에 격리 사본이 회차 결과와 다름), `reap` 중단 정리 실패, `error` 그 밖의 오류 |
@@ -127,7 +138,7 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 - **검사**: 종료 코드 0이면 통과. 실패해도 검증·중재로 넘긴다(검증은 실패 원인을 차단 지적 (c)로 낸다). 명령을 띄울 수 없거나 exit 126·127이면 BLOCKED(`check`), 시간 초과면 BLOCKED(`timeout`).
 - **적대적 검증**: 두 검증은 서로 다른 가정에서 출발해 그것을 입증하려 한다. **검증 1**은 "완료 조건이 실제로는 충족되지 않았다"고 가정하고 경계값·오류 경로·실패를 성공으로 표시하는 곳·시험이 조건을 실제로 확인하는지를 깨려 한다. **검증 2**는 "변경이 기존 동작을 깼다"고 가정하고 바뀐 코드를 부르는 곳·건드리지 않은 경로·데이터 손실·다른 플랫폼과 설정을 깨려 한다. 차단 기준과 요구 밖 제안의 처리(비차단·범위 밖)는 둘 다 같다. 차단(`blocking`) 지적의 `repro`(재현)가 비어 있으면 앱이 형식 오류로 돌려보낸다.
 - **비용 한도**: 에이전트 호출을 띄우기 전에 알려진 비용(claude `total_cost_usd`) 합이 `maxUsd`를 넘으면 BLOCKED(`budget`). codex 호출은 비용을 알 수 없어 합에 들어가지 않는다.
-- **에이전트 권한**: claude `-p --output-format stream-json --verbose --permission-mode dontAsk --tools … --allowedTools … --json-schema … --model … [--effort …]`. 도구는 구현·수정 `Read, Edit, Write, Bash, Glob, Grep`, 검증 `Read, Bash, Glob, Grep`, 중재 `Read, Glob, Grep`. Bash가 있으면 `git commit·push·reset·checkout·switch·restore·stash·rebase·merge·clean·add·rm`을 `--disallowedTools`로 거부한다. codex `exec -m … [-c model_reasoning_effort=…] -s workspace-write(구현·수정) | read-only(검증·중재) -C <격리 사본> --skip-git-repo-check --color never --json --output-schema … -o … -`. 지시문은 표준 입력으로 보낸다.
+- **에이전트 권한**: claude `-p --output-format stream-json --verbose --permission-mode dontAsk --tools … --allowedTools … --json-schema … --model … [--effort …]`. 도구는 구현·수정 `Read, Edit, Write, Bash, Glob, Grep`, 검증·계획 `Read, Bash, Glob, Grep`, 중재 `Read, Glob, Grep`. Bash가 있으면 `git commit·push·reset·checkout·switch·restore·stash·rebase·merge·clean·add·rm`을 `--disallowedTools`로 거부한다. codex `exec -m … [-c model_reasoning_effort=…] -s workspace-write(구현·수정) | read-only(검증·중재·계획) -C <격리 사본> --skip-git-repo-check --color never --json --output-schema … -o … -`. 지시문은 표준 입력으로 보낸다.
 - **다시 시도**: BLOCKED 작업을 막힌 단계부터 이어 간다(이미 채택된 호출은 되풀이하지 않음). 작업 파일·한도는 바꿀 수 없다.
 - **재시작**: 서버가 시작할 때와 목록 요청 때(5초에 한 번) 실행하던 프로세스가 죽은 RUNNING 작업을 BLOCKED(`restart`)로 바꾸고, 남은 에이전트 프로세스 그룹은 리더의 시작 시각이 기록과 같을 때만 정리한다.
 
@@ -190,10 +201,11 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 | --- | --- |
 | `GET /api/tasks` | `{tasks: [{id, title, repo, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, usdUnknown, callCount, cleaned, createdAt, updatedAt, actions}]}` (`actions`: 그 상태에서 할 수 있는 동작 `[{op, mode?, label}]`, `headline.actions`와 같음. `cleaned`: 정리 기록 또는 `null`) |
 | `POST /api/tasks` (작업 파일) | 201 `{id, status: "RUNNING"}`. 작업 파일 오류는 400 `{error, errors: [{field, message}]}` |
-| `GET /api/tasks/:id` | 목록 한 줄 + `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작), `changes`, `imported`, `lint`(`lint`가 없는 작업은 `null`, 있으면 `{command, ran, round, call, new, existing, text, lines}`: 마지막 린트 결과와 새 위반 줄 원문) |
+| `GET /api/tasks/:id` | 목록 한 줄(`phase`: 계획 단계가 있는 작업이 1회차 전이면 `"plan"`) + `plan`(계획 단계가 없으면 `null`, 있으면 `{call, result, suggestion, approvedAt, limits, fixed}`), `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작), `changes`, `imported`, `lint`(`lint`가 없는 작업은 `null`, 있으면 `{command, ran, round, call, new, existing, text, lines}`: 마지막 린트 결과와 새 위반 줄 원문) |
 | `GET /api/tasks/:id/calls/:n` | `{call, prompt, result, raw, lines}` (`lines`: 로그 끝 64KiB) |
 | `GET /api/tasks/:id/diff[?file=]` | `{files: [{path, status, add, del, conditions}], add, del, tree, file, patch, truncated}` (시작 상태 대비, 마지막으로 저장된 회차까지). 정리한 작업은 410 `{error: "정리한 작업이라 diff를 볼 수 없습니다(격리 사본을 지움)", cleaned}` |
-| `POST /api/tasks/:id/abort` | RUNNING·BLOCKED → 200 목록 한 줄. `status`는 중단 처리 뒤의 실제 상태: BLOCKED는 바로 ABORTED, RUNNING은 엔진이 멈춘 뒤의 상태(보통 ABORTED, 프로세스 정리를 확인하지 못하면 BLOCKED(`reap`), 그 사이 끝났으면 그 상태) |
+| `POST /api/tasks/:id/approve` `{limits?: {maxRounds?, maxUsd?, callTimeoutMin?}}` | PLANNED → 202 `{id, status: "RUNNING", limits}`(확정 한도, 적지 않은 항목은 제안값). 고정 항목을 바꾸려 하거나 잘못된 값은 400, PLANNED가 아니면 409 |
+| `POST /api/tasks/:id/abort` | RUNNING·PLANNED·BLOCKED → 200 목록 한 줄. `status`는 중단 처리 뒤의 실제 상태: BLOCKED·PLANNED는 바로 ABORTED, RUNNING은 엔진이 멈춘 뒤의 상태(보통 ABORTED, 프로세스 정리를 확인하지 못하면 BLOCKED(`reap`), 그 사이 끝났으면 그 상태) |
 | `POST /api/tasks/:id/retry` | BLOCKED → 202 `{id, status: "RUNNING"}` |
 | `POST /api/tasks/:id/import` `{mode: "patch" \| "branch"}` | READY·LIMIT → 200 목록 한 줄 + `imported` |
 | `GET /api/tasks/:id/cleanup` | 정리 미리 보기(아무것도 바꾸지 않음): DONE·ABORTED → 200 `{id, status, cleaned, remove: [{what, path?, bytes?, branch?}], keep: [{what, reason}]}` (`bytes`: 격리 사본 크기, 3초 안에 못 재면 `null`) |

@@ -2,10 +2,11 @@
 // 가짜 claude·codex. 첫 인수가 exec면 codex, 아니면 claude 흉내.
 // 지시문 첫 줄 [logpose role=… round=… attempt=…]으로 역할을 알고, FAKE_SCENARIO(JSON)에서
 // `역할:회차:attempt` → `역할:회차` → `역할` 순으로 응답을 찾는다.
-// 응답: { result, raw, write:{상대경로:내용}, writeAbs:{절대경로:내용}, child:pid기록경로, sleepMs, delayStartMs, usd, exit, isError, noBrief }
+// 응답: { result, raw, write:{상대경로:내용}, writeAbs:{절대경로:내용}, child:pid기록경로, sleepMs, delayStartMs, usd, exit, isError, noBrief,
+//        tryWrite:{상대경로:내용}(실패해도 계속), tryShell:셸 명령(하위 프로세스, 실패해도 계속), ls(호출 기록에 cwd의 항목 목록) }
 // result에 한 줄 요약(brief)이 빠져 있으면 원문으로 채워 낸다(시나리오마다 되풀이해 쓰지 않게). noBrief면 받은 그대로 낸다.
 // 검증 반환에 rechecks가 빠져 있으면 지시문의 지난 회차 수정 항목마다 unknown 한 항목으로 채운다.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -23,7 +24,8 @@ const entry = sc[`${role}:${round}:${attempt}`] ?? sc[`${role}:${round}`] ?? sc[
 if (entry?.delayStartMs) await sleep(entry.delayStartMs); // 시작(호출 기록)이 늦는 가짜
 
 if (process.env.FAKE_ARGS) {
-  fs.appendFileSync(process.env.FAKE_ARGS, `${JSON.stringify({ kind: codex ? 'codex' : 'claude', argv, role, round: Number(round), attempt: Number(attempt), cwd: process.cwd(), prompt })}\n`);
+  const ls = entry?.ls ? { ls: fs.readdirSync('.').sort() } : {};
+  fs.appendFileSync(process.env.FAKE_ARGS, `${JSON.stringify({ kind: codex ? 'codex' : 'claude', argv, role, round: Number(round), attempt: Number(attempt), cwd: process.cwd(), prompt, ...ls })}\n`);
 }
 if (!entry) {
   process.stderr.write(`시나리오에 ${role}:${round}:${attempt} 응답이 없음\n`);
@@ -39,6 +41,13 @@ for (const [p, c] of Object.entries(entry.write || {})) {
   fs.writeFileSync(p, c);
 }
 for (const [p, c] of Object.entries(entry.writeAbs || {})) fs.writeFileSync(p, c);
+// 쓰기 시도(읽기 전용 경계 시험): 막혀도 계속한다
+for (const [p, c] of Object.entries(entry.tryWrite || {})) {
+  try {
+    fs.writeFileSync(p, c);
+  } catch {}
+}
+if (entry.tryShell) spawnSync('/bin/sh', ['-c', entry.tryShell], { stdio: 'ignore' });
 if (entry.child) {
   const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   fs.writeFileSync(entry.child, JSON.stringify({ leader: process.pid, child: c.pid }));
@@ -51,6 +60,7 @@ if (entry.sleepMs) await sleep(entry.sleepMs);
 function withBrief(r) {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return r;
   const each = (xs, from) => (Array.isArray(xs) ? xs.map((x) => (x && typeof x === 'object' ? { brief: String(x[from] ?? ''), ...x } : x)) : xs);
+  if (role === 'plan') return r; // 계획 반환에는 brief가 없다
   if (role === 'impl' || role === 'fix') return { brief: String(r.summary ?? ''), ...r };
   if (role === 'med') return { brief: String(r.summary ?? ''), ...r, decisions: each(r.decisions, 'reason'), fixes: each(r.fixes, 'instruction') };
   return { rechecks: prevFixes().map((x) => ({ fix: x.id, status: 'unknown', evidence: '' })), ...r, conditions: each(r.conditions, 'evidence'), findings: each(r.findings, 'text') };

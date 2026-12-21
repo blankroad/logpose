@@ -43,9 +43,21 @@ export const SCHEMAS = {
     fixes: { type: 'array', items: obj({ id: str, findings: strArr, condition: { type: ['string', 'null'] }, brief: str, instruction: str }) },
     summary: str,
   }),
+  // 계획(구현 전, 읽기 전용): 고른 설계·버린 대안·바꿀 파일·조건별 단계·위험·질문·규모·예상 회차·나누기 제안
+  plan: obj({
+    approach: str,
+    alternatives: { type: 'array', items: obj({ shape: str, whyNot: str }) },
+    files: { type: 'array', items: obj({ path: str, why: str }) },
+    steps: { type: 'array', items: obj({ conditions: strArr, change: str, verify: str }) },
+    risks: strArr,
+    questions: strArr,
+    size: { type: 'string', enum: ['small', 'medium', 'large'] },
+    rounds: { type: 'integer' },
+    split: { type: ['string', 'null'] },
+  }),
 };
 
-export const schemaFor = (role) => (role === 'impl' || role === 'fix' ? SCHEMAS.work : role === 'med' ? SCHEMAS.med : SCHEMAS.review);
+export const schemaFor = (role) => (role === 'impl' || role === 'fix' ? SCHEMAS.work : role === 'med' ? SCHEMAS.med : role === 'plan' ? SCHEMAS.plan : SCHEMAS.review);
 
 // ───────────── 검증 ─────────────
 
@@ -138,6 +150,41 @@ export function validateResult(role, out, ctx) {
       })),
       rechecks: out.rechecks.map(({ fix, status, evidence }) => ({ fix, status, evidence })),
     };
+  } else if (role === 'plan') {
+    if (blank(out.approach)) e('approach: 고른 설계가 비어 있음');
+    if (!out.alternatives.length) e('alternatives: 버린 대안이 하나 이상 있어야 함');
+    out.alternatives.forEach((a, i) => {
+      if (blank(a.shape)) e(`alternatives[${i}].shape: 대안이 비어 있음`);
+    });
+    out.files.forEach((f, i) => {
+      if (blank(f.path)) e(`files[${i}].path: 경로가 비어 있음`);
+    });
+    if (!out.steps.length) e('steps: 단계가 하나 이상 있어야 함');
+    const covered = new Set();
+    out.steps.forEach((x, i) => {
+      if (!x.conditions.length) e(`steps[${i}].conditions: 조건 id가 하나 이상 있어야 함`);
+      x.conditions.forEach((id, j) => {
+        if (!ids.has(id)) e(`steps[${i}].conditions[${j}]: 작업 파일에 없는 조건 id (${JSON.stringify(id)})`);
+        covered.add(id);
+      });
+      if (blank(x.change)) e(`steps[${i}].change: 바꿀 것이 비어 있음`);
+      if (blank(x.verify)) e(`steps[${i}].verify: 확인 방법이 비어 있음`);
+    });
+    for (const c of ctx.task.conditions) if (!covered.has(c.id)) e(`steps: 조건 ${c.id}를 다루는 단계가 없음 (모든 조건 id가 어느 단계에든 한 번 이상)`);
+    if (out.rounds < 1 || out.rounds > 6) e(`rounds: 1~6 정수여야 함 (받은 값 ${out.rounds})`);
+    if (out.split !== null && blank(out.split)) e('split: 나누지 않으면 null, 나누면 이유');
+    const { approach, alternatives, files, steps, risks, questions, size, rounds, split } = out;
+    value = {
+      approach,
+      alternatives: alternatives.map(({ shape, whyNot }) => ({ shape, whyNot })),
+      files: files.map(({ path, why }) => ({ path, why })),
+      steps: steps.map(({ conditions, change, verify }) => ({ conditions, change, verify })),
+      risks,
+      questions,
+      size,
+      rounds,
+      split,
+    };
   } else if (role === 'med') {
     const known = new Set((ctx.findings || []).map((f) => f.id));
     const decided = new Map();
@@ -223,6 +270,29 @@ function recheckPart(fixes, round) {
   ];
 }
 
+/** 구현·수정 지시문의 승인된 계획 절 (계획 단계가 있는 작업만) */
+function planPart(plan) {
+  if (!plan) return [];
+  const { approach, files, steps, risks } = plan;
+  return [
+    '',
+    '## 승인된 계획',
+    '사용자가 아래 계획을 읽고 승인했다. 이 계획대로 한다. 계획에 없는 파일을 바꿔야 하면 summary에 그 파일과 이유를 쓴다.',
+    json({ approach, files, steps, risks }),
+  ];
+}
+
+/** 검증 지시문의 계획 파일 목록 절 (계획 단계가 있는 작업만) */
+function planFilesPart(plan) {
+  if (!plan) return [];
+  return [
+    '',
+    '## 승인된 계획의 바꿀 파일',
+    (plan.files || []).map((f) => `- ${f.path}${f.why ? ` — ${f.why}` : ''}`).join('\n') || '(없음)',
+    '이 목록에 없는 파일이 바뀌었으면 그 파일과 이유를 지적(findings)으로 낸다(file에 그 경로). 차단 여부는 아래 차단 기준대로 정한다.',
+  ];
+}
+
 const BRIEF = (what) => `brief는 현황판에 원문 대신 보이는 요약이다: 한국어 한 줄, 60자 안팎, 파일 경로·코드 없이 ${what}. 자세한 내용은 다른 필드에 그대로 쓴다.`;
 
 /**
@@ -232,7 +302,15 @@ export function buildPrompt(role, ctx) {
   const { task, round, attempt = 1 } = ctx;
   const parts = [`[logpose role=${role} round=${round} attempt=${attempt}]`, common(task), ''];
   if (role === 'impl') {
-    parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: brief, summary, changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason.', BRIEF('이번에 무엇을 했는지'));
+    parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: brief, summary, changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
+  } else if (role === 'plan') {
+    parts.push(
+      '## 할 일 (계획)',
+      '구현하지 않는다. 코드·파일을 고치지 않고 읽기만 한다. 이 계획은 사용자가 읽고 승인한 뒤에야 구현이 시작된다.',
+      '저장소를 읽고 설계안을 두세 가지 견준 뒤 하나를 고른다. 완료 조건마다 무엇을 바꾸고 어떻게 확인할지 단계로 쓴다. 사소한 작업이면 모든 필드를 짧게 쓴다.',
+      '반환: approach(고른 설계 한두 문단), alternatives([{shape, whyNot}] 버린 대안 하나 이상), files([{path, why}] 바꿀 것으로 예상하는 파일), steps([{conditions: [조건 id], change, verify}] — 모든 조건 id가 어느 단계에든 한 번 이상), risks(문자열 배열), questions(사용자에게 물을 것, 없으면 []), size(small | medium | large), rounds(예상 회차 1~6 정수), split(작업을 나누는 게 낫다면 그 이유, 아니면 null).',
+      '작업 파일에 없는 조건 id를 쓰거나 조건을 빠뜨리면 형식 오류로 돌려보낸다.',
+    );
   } else if (role === 'fix') {
     const fixes = ctx.fixes || [];
     const lint = ctx.lintNew || [];
@@ -248,7 +326,7 @@ export function buildPrompt(role, ctx) {
         '```',
       );
     }
-    parts.push('반환 형식은 구현과 같다.', BRIEF('이번에 무엇을 했는지'));
+    parts.push('반환 형식은 구현과 같다.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
   } else if (role === 'rev1' || role === 'rev2') {
     parts.push(
       `## 할 일 (독립 검증 ${role === 'rev1' ? 1 : 2}, ${round}회차)`,
@@ -259,6 +337,7 @@ export function buildPrompt(role, ctx) {
       `검사 결과: exit ${ctx.check?.exit} (${ctx.check?.pass ? '통과' : '실패'})\n출력 끝:\n${(ctx.check?.tail || '').slice(-3000)}`,
       `구현 반환 요약: ${ctx.work?.summary || ''}`,
       ...recheckPart(ctx.prevFixes || [], round),
+      ...planFilesPart(ctx.plan),
       '',
       '반환: verdict(pass | changes), conditions(모든 review 조건의 met | unmet | unknown, brief, 근거 위치 evidence), findings(id는 이 반환 안에서 유일, condition은 조건 id(범위 밖만 null), severity, criterion, file, line, brief, text, reason, repro), rechecks(지난 회차 수정 id마다 정확히 한 항목 { fix, status: fixed | unfixed | unknown, evidence }. 재확인할 수정 항목이 없으면 빈 배열).',
       BRIEF('판정 근거가 무엇인지(conditions), 무엇이 문제인지(findings)'),

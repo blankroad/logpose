@@ -76,10 +76,10 @@ const tickC = (ms) => `<span class="el" data-f="c"${Number.isFinite(ms) ? ` data
 const ago = (ms) => (ms == null || !Number.isFinite(ms) ? '' : ms < 60_000 ? `${Math.floor(ms / 1000)}초 전` : `${Math.floor(ms / 60_000)}분 전`);
 
 // ───────────── 라벨 ─────────────
-export const ROLE_KO = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
+export const ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
 const CALL_KO = { running: '진행 중', ok: '완료', invalid: '형식 오류', failed: '실패', timeout: '시간 초과', aborted: '중단', interrupted: '끊김', blocked: '진행 불가' };
 const COND = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], checking: ['확인 중', 'run'], 'n/a': ['시작 전', 'none'] };
-const STATUS_TONE = { RUNNING: 'run', READY: 'ok', DONE: 'ok', LIMIT: 'bad', BLOCKED: 'bad', ABORTED: 'none' };
+const STATUS_TONE = { PLANNED: 'run', RUNNING: 'run', READY: 'ok', DONE: 'ok', LIMIT: 'bad', BLOCKED: 'bad', ABORTED: 'none' };
 const NOW_TONE = { resolved: 'ok', unresolved: 'bad', open: 'bad', checking: 'run', pending: 'run' };
 /** 화면 판정(view.shownStatus): 색은 충족(초록)·미충족(빨강)만, 판정 전·판정 갈림은 회색 */
 const SHOWN = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], split: ['판정 갈림', 'none'], wait: ['대기', 'none'] };
@@ -149,7 +149,7 @@ export function taskList(list, selected, open) {
   }
   const names = repoNames([...groups.keys()]);
   const item = (o) => {
-    const round = o.round ? `${o.round}회차` : '시작 전';
+    const round = o.round ? `${o.round}회차` : o.phase === 'plan' ? '계획' : '시작 전';
     return `<a class="${o.id === selected ? 'on' : ''}" href="#/${esc(o.id)}"><span class="tt">${esc(o.title)}</span><span class="small">${tag(`${o.statusText} · ${round}`, STATUS_TONE[o.status] || 'none')}${o.cleaned ? ' <span class="sub">정리함</span>' : ''}</span><span class="small sub">${esc(o.id)} · 조건 충족 ${o.met} / ${o.total}</span></a>`;
   };
   // 정리한 작업은 묶음 맨 아래 한 줄로 접는다. 사용자가 요약을 눌러 펼친 것(open: 펼친 칸 키)만 펼친 채 — 고른 작업이 그 안에 있어도 접는다
@@ -168,7 +168,7 @@ export function taskList(list, selected, open) {
 // ───────────── 맨 위 ─────────────
 export function header(d) {
   // 진행 중에는 상태·회차를 단계 띠가 보인다
-  const where = d.status === 'RUNNING' ? [] : [tag(d.statusText, STATUS_TONE[d.status] || 'none'), `${d.round}/${d.maxRounds}회차`];
+  const where = d.status === 'RUNNING' ? [] : [tag(d.statusText, STATUS_TONE[d.status] || 'none'), d.phase === 'plan' ? '계획' : `${d.round}/${d.maxRounds}회차`];
   const meta = [esc(d.id), ...where, `경과 ${esc(dur(d.elapsedMs))}`, esc(money(d.usd, d.usdUnknown))].join(' · ');
   const cleaned = d.cleaned ? `<div class="cleaned small"><span class="s none">정리함 · ${esc(stamp(d.cleaned.at))}</span> <span class="sub">${esc(cleanedText(d.cleaned))}</span></div>` : '';
   return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div>${cleaned}</div>`;
@@ -227,6 +227,7 @@ ${lintLine(d, { open })}</section>`;
 export function focusKey(tag, data = {}, parent = {}) {
   const q = (v) => `"${String(v).replace(/["\\]/g, '\\$&')}"`;
   if (tag === 'SUMMARY' && parent?.key != null) return `details[data-key=${q(parent.key)}] > summary`;
+  if (tag === 'INPUT' && data?.limit) return `input[data-limit=${q(data.limit)}]`;
   if (tag === 'BUTTON' && data?.act === 'action' && data.op) return `button[data-act="action"][data-op=${q(data.op)}]${data.mode ? `[data-mode=${q(data.mode)}]` : ':not([data-mode])'}${data.n ? `[data-n=${q(data.n)}]` : ''}`;
   return null;
 }
@@ -240,7 +241,7 @@ const stageOf = (role) => (WORKR(role) ? 'work' : REVR(role) ? 'rev' : LINTR(rol
 const STAGE_KO = { check: '검사', rev: '검증', med: '중재', lint: '린트' };
 const stageKo = (k, round) => (k === 'work' ? (round === 1 ? '구현' : '수정') : STAGE_KO[k] || k);
 /** 지금 칸 머리의 역할 */
-const DOING_KO = { impl: '구현 중', fix: '수정 중', check: '검사 중', rev1: '검증1 중', rev2: '검증2 중', med: '중재 중', lint: '린트 중', lintStart: '시작 상태 린트 중' };
+const DOING_KO = { plan: '계획 중', impl: '구현 중', fix: '수정 중', check: '검사 중', rev1: '검증1 중', rev2: '검증2 중', med: '중재 중', lint: '린트 중', lintStart: '시작 상태 린트 중' };
 const chip = (label, cls) => `<span class="chip ${cls}">${label}</span>`;
 const roundLabel = (d, n) => `${n}회차${n === d.maxRounds ? ' · 마지막' : ''}`;
 const liveCalls = (d) => (d.headline?.live || []).flatMap((l) => l.calls);
@@ -309,13 +310,34 @@ function roundChips(d, r, isCur) {
   return [...done, ...now, ...todo.map((k) => chip(esc(stageKo(k, r.round)), 'todo'))].join('');
 }
 
-/** 단계 띠(진행 중): 제목 아래 한 줄. 끝난 회차마다 단계 칩, 이번 회차는 끝난·지금·남은 단계. 좁으면 줄바꿈 */
+/**
+ * 계획 단계 칩(계획 단계가 있는 작업만): 계획 호출(끝남·지금·남음) → 승인(끝남·대기·남음).
+ * 계획 단계가 없으면 ''
+ */
+function planChips(d) {
+  const p = d.plan;
+  if (!p) return '';
+  const live = liveCalls(d).filter((c) => c.role === 'plan');
+  const calls = d.calls.filter((c) => c.role === 'plan');
+  let first;
+  if (live.length) first = chip(`계획 중 ${tickC(Math.max(...live.map((c) => c.elapsedMs ?? 0)))}`, 'live');
+  else if (p.result) {
+    const c = calls.find((x) => x.n === p.call);
+    first = chip(esc(`계획${c?.ms != null ? ` ${koDur(c.ms)}` : ''}`), 'done');
+  } else if (calls.length) first = chip(esc(`계획 ${CALL_KO[calls.at(-1).status] || calls.at(-1).status}`), 'done bad');
+  else first = chip('계획', 'todo');
+  const second = p.approvedAt ? chip('승인', 'done') : d.status === 'PLANNED' ? chip('승인 대기', 'live') : chip('승인', 'todo');
+  return `<span class="rg"><span class="r">계획</span>${first}${second}</span>`;
+}
+
+/** 단계 띠(진행 중·계획 승인 대기): 제목 아래 한 줄. 계획 단계(있으면), 끝난 회차마다 단계 칩, 이번 회차는 끝난·지금·남은 단계. 좁으면 줄바꿈 */
 export function stageStrip(d) {
-  if (d.status !== 'RUNNING') return '';
+  if (d.status !== 'RUNNING' && d.status !== 'PLANNED') return '';
   const real = d.rounds.filter((r) => !r.planned);
   const cur = real.find((r) => r.current) || d.rounds.find((r) => r.planned);
   const shown = [...real.filter((r) => r !== cur), ...(cur ? [cur] : [])];
-  const groups = shown.map((r) => `<span class="rg"><span class="r">${esc(roundLabel(d, r.round))}</span>${roundChips(d, r, r === cur)}</span>`);
+  const plan = planChips(d);
+  const groups = [...(plan ? [plan] : []), ...shown.map((r) => `<span class="rg"><span class="r">${esc(roundLabel(d, r.round))}</span>${roundChips(d, r, r === cur)}</span>`)];
   return `<div class="strip" aria-label="진행 단계">${groups.join('<span class="sep"></span>')}</div>`;
 }
 
@@ -807,11 +829,12 @@ ${scroll(`<table class="t"><thead><tr><th>시각</th><th>회차</th><th>역할</
 
 // ───────────── 오른쪽 칸 ─────────────
 /** 변경 파일이 없으면 오른쪽 열을 접어 본문에 폭을 돌려준다 (app.js가 .layout에 붙이는 클래스) */
-export const layoutClass = (d) => (d && d.status !== 'RUNNING' && !d.changes?.files?.length ? 'noside' : ''); // 진행 중에는 오른쪽 열에 조건 요약이 있다
+export const layoutClass = (d) => (d && d.status !== 'RUNNING' && d.status !== 'PLANNED' && !d.changes?.files?.length ? 'noside' : ''); // 진행 중에는 조건 요약, 계획 승인 대기에는 한도 입력이 오른쪽 열에 있다
 
 /** 변경 파일만 보이고 작업 파일·역할·한도·위치는 접힌 칸 */
-export function aside(d, { open } = {}) {
+export function aside(d, { open, edits } = {}) {
   if (d.status === 'RUNNING') return runAside(d, { open });
+  if (d.status === 'PLANNED') return planAside(d, { open, edits });
   const t = d.task;
   const role = (r) => [t.roles[r].kind, t.roles[r].model, t.roles[r].effort].filter(Boolean).join(' · ');
   const ch = d.changes;
@@ -850,7 +873,7 @@ ${row('검사 명령', t.check, { cls: 'm' })}
 ${t.lint ? row('린트 명령', t.lint, { cls: 'm' }) : ''}
 </dl></section>
 <section><h2>역할 · 한도</h2><dl>
-${['impl', 'rev1', 'rev2', 'med'].map((r) => row(ROLE_KO[r], role(r))).join('\n')}
+${['plan', 'impl', 'rev1', 'rev2', 'med'].filter((r) => t.roles[r]).map((r) => row(ROLE_KO[r], role(r))).join('\n')}
 ${row('회차', `${d.round} / 최대 ${t.limits.maxRounds}`)}
 ${row('비용', `${money(d.usd, d.usdUnknown)} / $${t.limits.maxUsd}`)}
 ${row('호출 제한', `${t.limits.callTimeoutMin}분`)}
@@ -864,12 +887,114 @@ ${d.imported ? row('가져옴', [d.imported.mode, d.imported.branch].filter(Bool
   return fold('info', open, '작업 정보', `<div class="info">${info}</div>`);
 }
 
+// ───────────── 계획 ─────────────
+const SIZE_KO = { small: '작음', medium: '보통', large: '큼' };
+const LIMIT_ROWS = [
+  ['maxRounds', '회차', '회차', { min: 1, step: 1 }],
+  ['maxUsd', '비용', '$', { min: 0.01, step: 0.01 }],
+  ['callTimeoutMin', '호출 시간', '분', { min: 1, step: 1 }],
+];
+const limitText = (k, v) => (k === 'maxUsd' ? `$${v}` : k === 'maxRounds' ? `${v}회차` : `${v}분`);
+
+/** 계획 반환 → 본문 칸들(질문·규모·나누기 제안·고른 설계·버린 대안·바꿀 파일·조건별 단계·위험) */
+function planContent(d, p) {
+  const ul = (items) => `<ul class="plain">${items.join('') || '<li class="sub">없음</li>'}</ul>`;
+  const q = p.questions || [];
+  const questions = q.length ? `<div class="planq" role="note"><b>계획의 질문 ${q.length}건 — 승인 전에 확인하세요</b><ul>${q.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '';
+  const split = p.split ? `<div class="kv2 plansplit"><span class="k">나누기 제안</span><span>${esc(p.split)}</span></div>` : '';
+  const size = `<div class="kv2"><span class="k">규모</span><span>${esc(SIZE_KO[p.size] || p.size)} · 예상 ${esc(p.rounds)}회차</span></div>`;
+  const cond = (id) => {
+    const c = d.task?.conditions?.find((x) => x.id === id);
+    return `<b title="${esc(c?.text ?? '')}">${esc(id)}</b>`;
+  };
+  const steps = (p.steps || []).map((x) => `<tr><td class="m">${x.conditions.map(cond).join(' ')}</td><td class="pre">${esc(x.change)}</td><td class="pre">${esc(x.verify)}</td></tr>`).join('');
+  return `${questions}${size}${split}
+<h3>고른 설계</h3><div class="approach">${esc(p.approach)}</div>
+<h3>버린 대안</h3>${ul((p.alternatives || []).map((a) => `<li><div class="bi"><span class="pre">${esc(a.shape)}</span><span class="sub">— ${esc(a.whyNot)}</span></div></li>`))}
+<h3>바꿀 파일 ${(p.files || []).length}개</h3>${ul((p.files || []).map((f) => `<li><span class="m">${esc(f.path)}</span>${f.why ? ` <span class="sub">— ${esc(f.why)}</span>` : ''}</li>`))}
+<h3>조건별 단계</h3>${scroll(`<table class="t plansteps"><thead><tr><th style="width:12%">조건</th><th style="width:48%">바꿀 것</th><th style="width:40%">확인 방법</th></tr></thead><tbody>${steps}</tbody></table>`)}
+<h3>위험</h3>${ul((p.risks || []).map((r) => `<li>${esc(r)}</li>`))}`;
+}
+
+/** 계획 승인 대기 본문: 계획 전체 */
+export function planBody(d) {
+  const p = d.plan?.result;
+  if (!p) return '<section class="block plan" aria-label="계획"><h2>계획</h2><div class="small sub">계획 없음</div></section>';
+  const c = d.plan.call;
+  return `<section class="block plan" aria-label="계획"><div class="h2row"><h2>계획</h2><span class="small sub">읽고 한도를 정해 승인하면 1회차 구현을 시작합니다${c ? ` · ${callLink(c, `호출 #${c}`)}` : ''}</span></div>
+${planContent(d, p)}</section>`;
+}
+
+/** 승인된 계획(접힌 칸). 계획 단계가 없거나 아직 승인 전이면 '' */
+export function planFold(d, { open } = {}) {
+  const p = d.plan;
+  if (!p?.result || !p.approvedAt) return '';
+  const lim = p.limits ? ` · 한도 ${LIMIT_ROWS.map(([k]) => limitText(k, p.limits[k])).join(' · ')}` : '';
+  return fold('plan', open, `승인된 계획 <span class="small sub">${esc(stamp(p.approvedAt))} 승인${esc(lim)}</span>`, `<div class="plan">${planContent(d, p.result)}</div>`, d.status === 'RUNNING');
+}
+
+/**
+ * 사용자가 고친 한도 입력값: { id(작업), values: { 한도 키: 입력 글 } }. 다른 작업의 값은 버리고 새로 시작한다(작업을 바꾸면 이전 입력이 따라오지 않게)
+ */
+export function editLimit(edits, id, key, value) {
+  const base = edits?.id === id ? edits.values : {};
+  return { id, values: { ...base, [key]: String(value) } };
+}
+
+/** 승인 요청(작업 id)이 성공한 뒤의 고친 값: 그 작업의 것이면 버리고, 응답을 기다리는 사이 다른 작업에서 고친 값은 그대로 둔다 */
+export function afterApprove(edits, id) {
+  return edits?.id === id ? null : edits;
+}
+
+/** 이 작업의 한도 칸에 보일 값: 고친 값(같은 작업일 때만) 아니면 제안값. 고정 항목은 null(입력 없음) */
+function limitInputs(d, edits) {
+  const sg = d.plan?.suggestion || {};
+  const mine = edits?.id === d.id ? edits.values : {};
+  return LIMIT_ROWS.map(([k, label, unit, at]) => {
+    const s = sg[k] || { value: d.task.limits[k], fixed: false, basis: '제안 없음 — 지금 값' };
+    return { k, label, unit, at, s, shown: s.fixed ? null : (mine[k] ?? String(s.value)) };
+  });
+}
+
+/**
+ * 승인 본문: 이 작업의 고친 값(없으면 제안값)으로 고정이 아닌 항목들. → { ok: true, limits } | { ok: false, error }
+ * 화면을 다시 그려도 보이는 값과 보내는 값이 같다(둘 다 limitInputs에서 나온다)
+ */
+export function approveBody(d, edits) {
+  const limits = {};
+  for (const x of limitInputs(d, edits)) {
+    if (x.shown == null) continue;
+    const v = Number(x.shown);
+    if (!x.shown.trim() || !Number.isFinite(v)) return { ok: false, error: `${x.label}: 숫자를 넣는다` };
+    limits[x.k] = v;
+  }
+  return { ok: true, limits };
+}
+
+/** 오른쪽 열(계획 승인 대기): 한도 세 칸(제안값 또는 사용자가 고친 값을 채운 입력과 근거, 고정 항목은 값과 '작업 파일에 고정') · 승인하고 시작 · 중단 · 작업 정보 */
+function planAside(d, { open, edits } = {}) {
+  const rows = limitInputs(d, edits).map(({ k, label, unit, at, s, shown }) => {
+    if (s.fixed) return `<div class="lim fixed" data-key="${k}"><span class="k">${esc(label)}</span><b>${esc(limitText(k, s.value))}</b><div class="basis small sub">작업 파일에 고정</div></div>`;
+    const id = `lim-${k}`;
+    const input = `<input id="${id}" type="number" inputmode="decimal" min="${at.min}" step="${at.step}" data-limit="${k}" data-label="${esc(label)}" value="${esc(shown)}">`;
+    return `<div class="lim" data-key="${k}"><label class="k" for="${id}">${esc(label)}</label><span class="in">${k === 'maxUsd' ? `${esc(unit)} ${input}` : `${input} ${esc(unit)}`}</span><div class="basis small sub" title="${esc(s.basis)}">${esc(s.basis)}</div></div>`;
+  }).join('');
+  const abort = (d.headline?.actions || []).find((a) => a.op === 'abort');
+  return `<section class="limits" aria-label="한도"><h2>한도</h2>${rows}
+<div class="actions"><button type="button" class="primary" data-act="approve">승인하고 시작</button>${abort ? `<button type="button" class="quiet" data-act="action" data-op="abort">${esc(abort.label)}</button>` : ''}</div></section>
+${infoFold(d, { open })}`;
+}
+
 // ───────────── 본문 ─────────────
 /** 본문의 칸들(위에서 아래로). 화면은 바뀐 칸만 다시 그린다 */
 export function dashboardParts(d, { open, logs } = {}) {
   // 진행 중: 제목 · 단계 띠 · 지금(호출마다 칸) · 지적 한 줄 · 지난 회차 한 줄. 조건 표·남은 것은 빼고 조건 요약은 오른쪽 열에
-  if (d.status === 'RUNNING') return [header(d), stageStrip(d), nowBox(d, { open }), findingsLine(d, { open }), roundsLine(d, { open }), runningFold(d, { logs, open }), historyFold(d, { open })];
-  return [header(d), nowBox(d, { open }), conditionTable(d, { open }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), runningFold(d, { logs, open }), historyFold(d, { open })];
+  // 계획 승인 대기: 제목 · 단계 띠 · 계획 전체(한도 입력과 승인은 오른쪽 열) · 기록
+  if (d.status === 'PLANNED') return [header(d), stageStrip(d), planBody(d, { open }), historyFold(d, { open })];
+  // 승인된 계획은 접힌 칸으로 남긴다 (계획 단계가 없는 작업은 칸이 없다)
+  const plan = planFold(d, { open });
+  if (d.status === 'RUNNING') return [header(d), stageStrip(d), nowBox(d, { open }), findingsLine(d, { open }), roundsLine(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
+  return [header(d), nowBox(d, { open }), conditionTable(d, { open }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
 }
 export const dashboard = (d, opts) => dashboardParts(d, opts).join('\n');
 

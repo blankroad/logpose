@@ -221,7 +221,7 @@ test('3: 열림 상태 — 모든 접힌 칸에 겹치지 않는 키가 있고 o
   const again = R.dashboard(live, { open }) + R.aside(live, { open });
   assert.ok(again.match(/<details\b[^>]*>/g).every((t) => / open>/.test(t)));
   const app = fs.readFileSync(path.join(UI, 'app.js'), 'utf8');
-  assert.match(app, /R\.aside\(S\.detail, \{ open: S\.open \}\)/);
+  assert.match(app, /R\.aside\(S\.detail, \{ open: S\.open(, edits: S\.limitEdits)? \}\)/);
 });
 
 const call = (st, role, round) => {

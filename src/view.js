@@ -32,8 +32,8 @@ function labeled(label, sep, brief, full) {
 }
 const same = (s) => ({ brief: s, full: s });
 
-export const ROLE_KO = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
-export const STATUS_KO = { RUNNING: '진행 중', READY: '통합 준비됨', LIMIT: '한도 도달', BLOCKED: '막힘', ABORTED: '중단됨', DONE: '가져옴' };
+export const ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
+export const STATUS_KO = { PLANNED: '계획 승인 대기', RUNNING: '진행 중', READY: '통합 준비됨', LIMIT: '한도 도달', BLOCKED: '막힘', ABORTED: '중단됨', DONE: '가져옴' };
 export const NOW_KO = {
   pending: '중재 전',
   held: '보류',
@@ -46,6 +46,7 @@ export const NOW_KO = {
 export const DECISION_KO = { fix: '수정', hold: '보류', record: '기록' };
 export const SEV_KO = { blocking: '차단', nonblocking: '비차단', outOfScope: '범위 밖' };
 export const CALL_KO = { running: '진행 중', ok: '완료', invalid: '형식 오류', failed: '실패', timeout: '시간 초과', aborted: '중단', interrupted: '끊김', blocked: '진행 불가' };
+export const SIZE_KO = { small: '작음', medium: '보통', large: '큼' };
 const JUDGE_KO = { met: '충족', unmet: '미충족', unknown: '판정 없음' };
 const RECHECK_KO = { fixed: '고쳐짐', unfixed: '고쳐지지 않음', unknown: '확인 못 함' };
 
@@ -108,6 +109,8 @@ function actionsFor(st) {
   switch (st.status) {
     case 'RUNNING':
       return [abort];
+    case 'PLANNED':
+      return [{ op: 'approve', label: '승인하고 시작' }, abort];
     case 'BLOCKED':
       return [{ op: 'retry', label: '다시 시도' }, abort];
     case 'READY':
@@ -140,6 +143,8 @@ export function listItem(saved, now = Date.now()) {
     statusText: statusText(st),
     blocked: st.blocked?.label ? { label: st.blocked.label, reason: st.blocked.reason } : null,
     round: o.round,
+    // 계획 단계: 계획 단계가 있는 작업이 아직 1회차를 열지 않았으면 'plan' (목록·단계 띠가 '계획'으로 보인다), 아니면 null
+    phase: st.task.plan && !st.rounds.length ? 'plan' : null,
     maxRounds: st.task.limits.maxRounds,
     met: c.met,
     checking: c.checking,
@@ -176,7 +181,7 @@ export function headline(st, opts = {}) {
   return { waits: [same(h.waiting)], ...h };
 }
 
-const DOING = { impl: '구현 중', fix: '수정 중', check: '검사 명령 실행 중', lint: '린트 실행 중', lintStart: '시작 상태 린트 실행 중', rev: '판정 중', med: '중재 중' };
+const DOING = { plan: '계획 중', impl: '구현 중', fix: '수정 중', check: '검사 명령 실행 중', lint: '린트 실행 중', lintStart: '시작 상태 린트 실행 중', rev: '판정 중', med: '중재 중' };
 
 /**
  * 상태 상자 첫 줄들: 실행 중인 역할과 그 호출의 경과(호출마다 그 호출의 시작 기준). 같은 회차의 검증1·2는 한 줄로 묶고, 한 명이 끝나면 남은 역할만.
@@ -241,6 +246,8 @@ function endText(st) {
     }
     case 'ABORTED':
       return same('중단됨 — 더 기다리는 것 없음');
+    case 'PLANNED':
+      return same('계획 승인 대기 — 계획을 읽고 한도를 정해 승인하면 1회차 구현을 시작한다');
     case 'DONE': {
       // 한도 도달에서 가져왔으면 그때의 종료 사유(남은 수정)를 그대로 잇는다
       const limit = D.beforeImport(st) === 'LIMIT' ? ` · ${endText({ ...st, status: 'LIMIT' }).brief}` : '';
@@ -273,6 +280,7 @@ function headlineText(st) {
           const ids = rows.filter((x) => x.verify === 'review' && x.judges[role] == null).map((x) => x.id);
           return ids.length ? `${subj(role)} ${ids.join('·')} 판정 반환 대기` : `${subj(role)} 반환 대기`;
         }
+        if (role === 'plan') return '계획이 반환 대기';
         if (role === 'impl') return `구현(${call.round}회차)이 반환 대기`;
         if (role === 'fix') {
           const fx = (prevMed?.fixes || []).map((f) => `${f.id}${f.condition ? `(${f.condition})` : ''}`);
@@ -293,6 +301,7 @@ function headlineText(st) {
       const end = st.task.lint ? `차단이 없으면 린트 → 새 위반도 없으면 통합 준비됨, ${tail}` : `차단이 없으면 통합 준비됨, ${tail}`;
       if (!waits.length) waits.push('다음 호출 준비 중');
       const base = { tone: 'run', summary, waiting: waits.join(' · '), waits: waits.map(same) };
+      if (st.task.plan && !st.plan?.approvedAt) return { ...base, next: '계획 → 사용자가 계획·한도 승인 → 1회차 구현' };
       if (cur && cur.med != null) {
         const med = resultOf(st, cur.med);
         const left = med ? med.decisions.filter((d) => d.decision === 'fix').length + med.fixes.length : 0;
@@ -309,6 +318,15 @@ function headlineText(st) {
       if (revs.length) steps.push(revs.map((k) => ROLE_KO[k]).join('·'));
       if (todo('med')) steps.push('중재');
       return { ...base, next: [...steps, end].join(' → ') };
+    }
+    case 'PLANNED': {
+      const q = st.plan?.result?.questions?.length || 0;
+      return {
+        tone: 'run',
+        summary,
+        waiting: `계획 승인 대기 — 계획을 읽고 한도를 정해 승인하면 1회차 구현을 시작한다${q ? ` · 계획의 질문 ${q}건` : ''}`,
+        next: `승인(lp approve ${st.id} [--rounds n] [--usd x] [--min m]) 또는 중단`,
+      };
     }
     case 'READY':
       return { tone: 'ok', summary, waiting: '기다리는 것 없음 — 통합 준비됨', next: `변경을 원본에 가져온다: patch(원본 작업 트리에 적용) 또는 branch(logpose/${st.id} 브랜치)` };
@@ -373,7 +391,7 @@ export function conditionStory(st, cond) {
   const out = [];
   const review = cond.verify === 'review';
   for (const c of st.calls) {
-    if (LINT(c.role) || (!review && !WORK(c.role) && c.role !== 'check')) continue;
+    if (LINT(c.role) || c.role === 'plan' || (!review && !WORK(c.role) && c.role !== 'check')) continue;
     const at = c.status === 'running' ? null : c.endedAt || c.startedAt || null;
     const push = (tone, say) => out.push({ call: c.n, round: c.round, role: c.role, at, tone, ...(typeof say === 'string' ? same(say) : say) });
     const tested = (label, tests) => ({ brief: `${label} — 시험 ${tests.length}건`, full: `${label} — ${testsText(tests)}` });
@@ -558,6 +576,7 @@ export function callBrief(c) {
   if (c.status === 'running') return '진행 중';
   if (c.status !== 'ok') return CALL_KO[c.status] || c.status;
   const r = c.result || {};
+  if (c.role === 'plan') return `단계 ${(r.steps || []).length} · 파일 ${(r.files || []).length} · 규모 ${SIZE_KO[r.size] || r.size} · 예상 ${r.rounds}회차`;
   if (WORK(c.role)) return `파일 ${(r.changedFiles || []).length} · 시험 ${(r.tests || []).length}`;
   if (c.role === 'check') return r.pass ? '통과' : `실패 (exit ${r.exit})`;
   if (c.role === 'lintStart') return `시작 상태 위반 ${r.total ?? 0}`;
@@ -581,6 +600,7 @@ export function callBrief(c) {
 function callDigest(c) {
   const r = c.result;
   if (!r || c.role === 'check' || LINT(c.role)) return null;
+  if (c.role === 'plan') return { say: pair(`규모 ${SIZE_KO[r.size] || r.size} · 예상 ${r.rounds}회차`, r.approach) };
   if (WORK(c.role)) return { say: pair(r.brief, r.summary), files: r.changedFiles || [], tests: r.tests || [], outOfScope: (r.outOfScope || []).map((x) => pair(null, x)) };
   if (REV(c.role)) {
     return {
@@ -662,6 +682,17 @@ export function roundRows(st) {
   return rows;
 }
 
+/**
+ * 계획 단계: 계획 단계가 없는 작업은 null. 있으면
+ * { call(계획 호출 번호|null), result(계획 반환|null), suggestion({ maxRounds|maxUsd|callTimeoutMin: { value, fixed, basis } }|null),
+ *   approvedAt, limits(확정 한도|null), fixed(작업 파일에 적은 한도 항목) }
+ */
+export function planView(st) {
+  if (!st.task.plan) return null;
+  const p = st.plan || {};
+  return { call: p.call ?? null, result: p.result ?? null, suggestion: p.suggestion ?? null, approvedAt: p.approvedAt ?? null, limits: p.limits ?? null, fixed: st.task.limitsFixed || [] };
+}
+
 /** 상세: 목록 한 줄 + 작업 파일·호출·조건·지적·회차·남은 것·지금 남은 것·변경 파일. home: 이 기기의 홈(화면이 셸 로그 경로를 ~로) */
 export function taskDetail(saved, { changes: given = null, now = Date.now(), live = {}, home = os.homedir() } = {}) {
   const st = withoutOldBlock(saved);
@@ -689,6 +720,7 @@ export function taskDetail(saved, { changes: given = null, now = Date.now(), liv
     rounds: roundRows(st),
     remaining: { ...left, toReady: { ...left.toReady, openFixes: left.toReady.openFixes.map(withSay) }, outside: left.outside.map(withSay) },
     lint: lintSummary(st),
+    plan: planView(st),
     headline: headline(st, { now, live }),
     tally: tally(st, conditions),
     checkHead: checkHead(st),

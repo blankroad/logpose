@@ -303,3 +303,16 @@ ul.clist .cx > .full { margin-top: 4px; font-size: 13px; color: var(--sub); over
 ul.clist .v { font-size: 12px; white-space: nowrap; }
 .v.ok { color: var(--ok); } .v.bad { color: var(--bad); } .v.wait { color: var(--faint); } .v.run { color: var(--run); }
 .decide { padding: 10px 12px; border-radius: 6px; background: var(--soft); border: 1px solid var(--line); }
+
+/* 계획 단계 (계획 승인 대기 화면, 승인된 계획 칸) */
+.plan h3 { margin: 12px 0 2px; font-size: 13px; font-weight: 700; }
+.plan .approach { white-space: pre-wrap; line-height: 1.55; }
+.plan td.pre { white-space: pre-wrap; }
+.planq { border: 1px solid #fcd9b6; background: #fff7ed; border-radius: 6px; padding: 8px 12px; color: var(--bad); }
+.planq ul { margin: 4px 0 0; padding-left: 18px; color: var(--ink); }
+.plansplit span:last-child { color: var(--bad); }
+.limits { display: flex; flex-direction: column; gap: 10px; }
+.limits .lim { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 2px 8px; align-items: center; }
+.limits .lim .k { color: var(--sub); }
+.limits .lim .basis { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.limits input { font: inherit; width: 88px; min-height: 30px; padding: 0 6px; border: 1px solid #d4d4ce; border-radius: 6px; }

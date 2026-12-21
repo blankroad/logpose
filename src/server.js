@@ -114,8 +114,15 @@ export function createHandler({ dataDir } = {}) {
           await E.recover({ dataDir: dir });
         }
         const now = Date.now();
+        // 파싱할 수 없는 상태 기록은 목록에서 건너뛴다 (그 작업을 직접 조회하면 오류가 그대로 드러난다)
         const tasks = S.list(dir)
-          .map((id) => S.load(dir, id))
+          .map((id) => {
+            try {
+              return S.load(dir, id);
+            } catch {
+              return null;
+            }
+          })
           .filter(Boolean)
           .map((st) => V.listItem(st, now))
           .reverse();
@@ -199,6 +206,23 @@ export function createHandler({ dataDir } = {}) {
         const st = await E.cleanupTask(id, { dataDir: dir });
         return [200, V.listItem(st)];
       } catch (e) {
+        if (e instanceof E.UserError) throw new HttpError(409, { error: e.message });
+        throw e;
+      }
+    }
+    // POST /api/tasks/:id/approve { limits?: { maxRounds?, maxUsd?, callTimeoutMin? } }: PLANNED → 확정 한도로 1회차 구현 시작
+    if (parts.length === 3 && method === 'POST' && parts[2] === 'approve') {
+      load(id);
+      const body = await readJson(req, {});
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, { error: '본문은 { limits? } 객체여야 함' });
+      try {
+        await E.recover({ dataDir: dir });
+        if (runs.has(id)) throw new E.UserError(`${id}는 이미 실행 중`);
+        const st = E.approveTask(id, { limits: body.limits }, { dataDir: dir });
+        background(id);
+        return [202, { id, status: 'RUNNING', limits: st.task.limits }];
+      } catch (e) {
+        if (e instanceof E.ApproveError) throw new HttpError(400, { error: e.message });
         if (e instanceof E.UserError) throw new HttpError(409, { error: e.message });
         throw e;
       }

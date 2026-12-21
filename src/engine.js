@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runAgent } from './agents.js';
 import { conditionRound } from './derive.js';
+import { approveLimits, suggestLimits } from './limits.js';
 import { compareLint, violationLines } from './lint.js';
 import * as G from './git.js';
 import { groupGone, killStale, leaderStart, processAlive, runProcess } from './proc.js';
@@ -132,8 +133,30 @@ class Runner {
     return S.callPath(this.dir, this.st.id, n, ext);
   }
 
+  /** 계획 단계가 있는 작업이 아직 승인되지 않았나 */
+  planning() {
+    return !!this.st.task.plan && !this.st.plan?.approvedAt;
+  }
+
+  /**
+   * 계획 단계: 계획 호출(읽기 전용, round 0)을 채택한 뒤 한도를 제안하고 PLANNED로 멈춘다.
+   * 이미 채택된 계획이 있으면(다시 시도) 호출하지 않고 제안만 다시 계산한다
+   */
+  async planStep() {
+    const { st } = this;
+    if (st.plan?.call == null) await this.agentStep({ n: 0 }, 'plan');
+    const spent = st.calls.reduce((s, x) => s + (typeof x.usd === 'number' ? x.usd : 0), 0);
+    st.plan.suggestion = suggestLimits({ task: st.task, plan: st.plan.result, history: limitHistory(this.dir, st.id), spent });
+    this.save();
+    return 'PLANNED';
+  }
+
   async loop() {
     const { st } = this;
+    if (this.planning()) {
+      this.checkAbort();
+      return this.planStep();
+    }
     for (;;) {
       this.checkAbort();
       let round = st.rounds.at(-1);
@@ -191,6 +214,8 @@ class Runner {
   context(round, role) {
     const { st } = this;
     const ctx = { task: st.task, round: round.n };
+    // 승인된 계획: 구현·수정 지시문에 계획, 검증 지시문에 계획의 파일 목록
+    if (st.plan?.approvedAt && ['impl', 'fix', 'rev1', 'rev2'].includes(role)) ctx.plan = st.plan.result;
     if (role === 'fix') {
       const prev = st.rounds[round.n - 2];
       ctx.fixes = this.result(prev.med).fixes;
@@ -243,6 +268,7 @@ class Runner {
         timeoutMs: this.timeoutMs,
         signal: this.signal,
         onSpawn: (pgid) => this.spawned(c, pgid),
+        readOnly: role === 'plan', // 계획: 격리 사본 쓰기를 OS 경계로 막는다 (준비할 수 없으면 실패 → BLOCKED)
       });
       Object.assign(c, { endedAt: now(), exit: r.exit, tokens: r.tokens, usd: r.usd, sessionId: r.sessionId });
       if (r.timedOut && r.reaped === false) c.error = `프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못함`;
@@ -272,6 +298,10 @@ class Runner {
   accept(round, role, c, value) {
     c.status = 'ok';
     c.result = value;
+    if (role === 'plan') {
+      this.st.plan = { call: c.n, result: value, suggestion: null, approvedAt: null, limits: null };
+      return;
+    }
     round[slot(role)] = c.n;
     if (WORK(role)) round.tree = G.snapshot(this.st.workspace);
     if (role === 'med') this.endRound(round);
@@ -596,6 +626,31 @@ function rootsOf(dir) {
   return [...new Set([abs, real])];
 }
 
+/**
+ * 한도 제안용 지난 작업 기록: 데이터 폴더의 다른 작업들의 호출(역할·종류·모델·비용·시각·회차).
+ * 읽을 수 없는 상태 파일은 세어 broken으로. → { tasks: [{ id, calls }], broken }
+ */
+export function limitHistory(dir, exceptId) {
+  const tasks = [];
+  let broken = 0;
+  for (const id of S.list(dir)) {
+    if (id === exceptId) continue;
+    let st;
+    try {
+      st = S.load(dir, id);
+    } catch {
+      broken++;
+      continue;
+    }
+    if (!st || !Array.isArray(st.calls)) {
+      if (st) broken++;
+      continue;
+    }
+    tasks.push({ id, calls: st.calls.map(({ role, kind, model, usd, startedAt, endedAt, round, status }) => ({ role, kind, model, usd, startedAt, endedAt, round, status })) });
+  }
+  return { tasks, broken };
+}
+
 /** 사용자 입력 오류 (없는 작업, 그 상태에서 할 수 없는 명령) */
 export class UserError extends Error {}
 
@@ -690,12 +745,12 @@ export async function abortTask(id, { dataDir, waitMs = 60_000 } = {}) {
   const dir = S.dataDir(dataDir);
   await recover({ dataDir: dir });
   const st = mustLoad(dir, id);
-  if (st.status === 'BLOCKED') {
+  if (st.status === 'BLOCKED' || st.status === 'PLANNED') {
     st.status = 'ABORTED';
     S.save(dir, st);
     return st;
   }
-  if (st.status !== 'RUNNING') throw new UserError(`${id}는 ${st.status} 상태라 중단할 수 없음 (RUNNING·BLOCKED만)`);
+  if (st.status !== 'RUNNING') throw new UserError(`${id}는 ${st.status} 상태라 중단할 수 없음 (RUNNING·PLANNED·BLOCKED만)`);
   requestAbort(id, { dataDir: dir });
   const end = Date.now() + waitMs;
   for (;;) {
@@ -704,6 +759,30 @@ export async function abortTask(id, { dataDir, waitMs = 60_000 } = {}) {
     if (Date.now() > end) throw new Error(`${id}: ${waitMs / 1000}초 안에 중단되지 않음`);
     await new Promise((r) => setTimeout(r, 100));
   }
+}
+
+/** 승인 본문 오류 (고정 한도 변경, 잘못된 값) */
+export class ApproveError extends Error {}
+
+/**
+ * 계획 승인: PLANNED 작업의 확정 한도(본문 limits: 적지 않은 항목은 제안값, 고정 항목은 바꿀 수 없음)를
+ * 상태 기록(plan.approvedAt·plan.limits, task.limits)에 남기고 RUNNING으로 둔다. 실행(1회차 구현)은 runTask.
+ * PLANNED가 아니면 UserError, 한도 오류는 ApproveError. → 상태
+ */
+export function approveTask(id, { limits } = {}, { dataDir } = {}) {
+  const dir = S.dataDir(dataDir);
+  const st = mustLoad(dir, id);
+  if (st.status !== 'PLANNED') throw new UserError(`${id}는 ${st.status} 상태라 승인할 수 없음 (PLANNED만)`);
+  // 이미 쓴 비용(계획 호출): 확정 비용 한도가 첫 구현 호출의 비용 검사를 통과해야 한다
+  const spent = st.calls.reduce((s, x) => s + (x.usd ?? 0), 0);
+  const r = approveLimits(st.task, st.plan?.suggestion, limits, { spent });
+  if (!r.ok) throw new ApproveError(r.error);
+  st.task.limits = r.limits;
+  Object.assign(st.plan, { approvedAt: now(), limits: r.limits });
+  // 만든 프로세스가 이어서 실행한다 (그 사이 recover가 끊김으로 보지 않게)
+  Object.assign(st, { status: 'RUNNING', blocked: null, runner: { pid: process.pid, startedAt: now() } });
+  S.save(dir, st);
+  return st;
 }
 
 /** 다시 시도: BLOCKED 작업을 막힌 단계부터 이어 간다 */
@@ -723,7 +802,13 @@ export async function recover({ dataDir } = {}) {
   const dir = S.dataDir(dataDir);
   const changed = [];
   for (const id of S.list(dir)) {
-    const st = S.load(dir, id);
+    // 파싱할 수 없는 상태 기록은 건너뛰고 나머지 작업을 계속 처리한다 (그 작업의 직접 조회는 오류를 그대로 드러낸다)
+    let st;
+    try {
+      st = S.load(dir, id);
+    } catch {
+      continue;
+    }
     if (!st || st.status !== 'RUNNING' || (st.runner && processAlive(st.runner.pid))) continue;
     const cut = st.calls.filter((c) => c.status === 'running');
     const cleanErrs = [];

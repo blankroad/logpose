@@ -17,6 +17,7 @@ const S = {
   timer: null,
   html: { list: '', main: '', aside: '' },
   parts: [], // 본문 칸별로 그려 둔 HTML
+  limitEdits: null, // 계획 승인 대기 작업에서 고친 한도 입력 { id, values } (다시 그려도 유지, 작업을 바꾸거나 승인하면 버림)
 };
 
 async function req(path, { method = 'GET', body } = {}) {
@@ -106,7 +107,7 @@ function draw() {
   }
   if (!S.detail) return;
   setParts($('#main'), R.dashboardParts(S.detail, { open: S.open, logs: S.logs }));
-  setHtml($('#aside'), 'aside', R.aside(S.detail, { open: S.open }));
+  setHtml($('#aside'), 'aside', R.aside(S.detail, { open: S.open, edits: S.limitEdits }));
   if (S.panel?.type === 'finding') drawPanel(R.findingPanel(S.detail, S.panel.id, { open: S.open }));
 }
 
@@ -224,11 +225,32 @@ async function openDiff(file) {
 async function action(op, mode, id = S.detail?.id) {
   if (!id) return;
   if (op === 'cleanup') return cleanup(id);
+  if (op === 'approve') return approve(id);
   const ask = { abort: `${id}를 중단할까? 진행 중 호출의 프로세스를 정리한다.`, retry: `${id}를 막힌 단계부터 다시 시도할까?`, import: `${id}의 변경을 원본에 가져올까? (${mode})` }[op];
   if (!confirm(ask)) return;
   try {
     const r = await req(`/api/tasks/${id}/${op}`, { method: 'POST', body: op === 'import' ? { mode } : {} });
     toast(op === 'import' ? `가져옴 — ${r.imported?.branch ? `브랜치 ${r.imported.branch}` : '원본 작업 트리에 적용'}` : `${id} ${r.statusText || r.status}`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+  refresh();
+}
+
+/** 계획 승인: 오른쪽 열의 한도 입력값으로 approve (고정 항목은 입력이 없어 보내지 않는다). 다른 작업이면 그 작업을 연다 */
+async function approve(id = S.detail?.id) {
+  if (!id) return;
+  if (S.detail?.id !== id || S.detail.status !== 'PLANNED') {
+    location.hash = `#/${id}`;
+    return toast('계획을 읽고 한도를 정한 뒤 승인하고 시작을 누른다');
+  }
+  // 보이는 값과 같은 출처(고친 값, 없으면 제안값): 오른쪽 열을 다시 그려도 고친 값이 간다
+  const body = R.approveBody(S.detail, S.limitEdits);
+  if (!body.ok) return toast(body.error, true);
+  try {
+    const r = await req(`/api/tasks/${id}/approve`, { method: 'POST', body: { limits: body.limits } });
+    S.limitEdits = R.afterApprove(S.limitEdits, id);
+    toast(`${id} 승인 — 1회차 구현 시작 (한도 ${r.limits.maxRounds}회차 · $${r.limits.maxUsd} · ${r.limits.callTimeoutMin}분)`);
   } catch (e) {
     toast(e.message, true);
   }
@@ -502,6 +524,8 @@ function run(act, v) {
     }
     case 'action':
       return action(v.op, v.mode, v.id);
+    case 'approve':
+      return approve();
     case 'cleanup-repo':
       return cleanupRepo(v.repo);
     case 'close':
@@ -527,6 +551,14 @@ document.addEventListener(
   true,
 );
 
+// 한도 입력: 고친 값을 작업 id와 함께 기억해 다시 그려도 남긴다. 그린 글도 맞춰 두어 입력 중에 같은 글로 다시 그리지 않는다
+document.addEventListener('input', (ev) => {
+  const el = ev.target;
+  if (!el?.dataset?.limit || !el.closest('#aside') || S.detail?.status !== 'PLANNED') return;
+  S.limitEdits = R.editLimit(S.limitEdits, S.detail.id, el.dataset.limit, el.value);
+  S.html.aside = R.aside(S.detail, { open: S.open, edits: S.limitEdits });
+});
+
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey)) {
     ev.preventDefault();
@@ -546,6 +578,7 @@ window.addEventListener('hashchange', () => {
   if (id === S.id) return;
   S.id = id;
   S.detail = null;
+  S.limitEdits = null;
   S.open = new Set();
   S.logs = {};
   S.parts = [];

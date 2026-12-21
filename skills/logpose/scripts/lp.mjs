@@ -3,9 +3,11 @@
 // 사용법: node lp.mjs [--port 4777] <명령> ...
 //   status [id]                  서버 확인과 작업 목록. id를 주면 완료 조건 표·남은 것·막힌 사유·할 수 있는 동작
 //   create <작업 파일.json | ->   작업 만들기 (POST /api/tasks) → 작업 id
-//   wait <id> [--timeout 초]      RUNNING이 끝날 때(READY·LIMIT·BLOCKED·ABORTED·DONE)까지 기다린 뒤 status <id>
+//   wait <id> [--timeout 초]      RUNNING이 끝나거나 멈출 때(PLANNED·READY·LIMIT·BLOCKED·ABORTED·DONE)까지 기다린 뒤 status <id>
 //                                시간 초과는 종료 코드 2 (실패 아님, 다시 건다). 기본 3600초, 확인 간격 --interval 초(기본 5)
-//   abort <id>                   중단 (RUNNING·BLOCKED)
+//   approve <id> [--rounds n] [--usd x] [--min m]
+//                                PLANNED 작업의 계획을 승인하고 1회차 구현 시작 (적지 않은 한도는 제안값, 고정 한도는 바꿀 수 없음)
+//   abort <id>                   중단 (RUNNING·PLANNED·BLOCKED)
 //   retry <id>                   BLOCKED 작업을 막힌 단계부터 다시
 //   import <id> patch|branch     READY·LIMIT 작업을 원본에 가져오기
 //   cleanup <id>                 끝난 작업(DONE·ABORTED) 정리: 격리 사본과 원본에 합쳐진 가져오기 브랜치를 지운다(기록은 남김)
@@ -28,8 +30,22 @@ const take = (name, def) => {
 const port = take('port', process.env.LOGPOSE_PORT || '4777');
 const timeoutSec = Number(take('timeout', '3600'));
 const intervalSec = Number(take('interval', '5'));
+// 승인 한도 옵션: 생략은 undefined, 옵션만 있고 값이 없으면(끝이거나 다음이 옵션) MISSING — 옵션만 지우고 다음 옵션은 남긴다
+const MISSING = Symbol('값 없음');
+const takeValue = (name) => {
+  const i = args.indexOf(`--${name}`);
+  if (i < 0) return undefined;
+  const v = args[i + 1];
+  if (v === undefined || v.startsWith('--')) {
+    args.splice(i, 1);
+    return MISSING;
+  }
+  args.splice(i, 2);
+  return v;
+};
+const approveFlags = { maxRounds: takeValue('rounds'), maxUsd: takeValue('usd'), callTimeoutMin: takeValue('min') };
 const base = `http://127.0.0.1:${port}`;
-const END = new Set(['READY', 'LIMIT', 'BLOCKED', 'ABORTED', 'DONE']);
+const END = new Set(['PLANNED', 'READY', 'LIMIT', 'BLOCKED', 'ABORTED', 'DONE']);
 
 function die(msg, code = 1) {
   console.error(msg);
@@ -88,7 +104,7 @@ const dur = (ms) => {
 const COND = { met: '충족', unmet: '미충족', checking: '확인 중', 'n/a': '-' };
 const JUDGE = { met: '✓', unmet: '✗', unknown: '?' };
 const judge = (v) => (v == null ? '·' : JUDGE[v] || v);
-const ROLE = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
+const ROLE = { plan: '계획', impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
 const screen = (id) => (id ? `${base}/#/${id}` : base);
 
 /** 줄바꿈(과 그 앞뒤 공백)을 공백 하나로: 여러 줄 오류 메시지도 한 줄에 */
@@ -98,7 +114,34 @@ const cleanedText = (c) => `${c.removed?.length ? `지움: ${c.removed.map(oneLi
 
 function actionLine(id, a) {
   if (a.op === 'import') return `lp import ${id} ${a.mode}`;
+  if (a.op === 'approve') return `lp approve ${id} [--rounds n] [--usd x] [--min m]`;
   return `lp ${a.op} ${id}`;
+}
+
+const SIZE = { small: '작음', medium: '보통', large: '큼' };
+const LIMIT = [
+  ['maxRounds', '회차', (v) => `${v}회차`],
+  ['maxUsd', '비용', (v) => `$${v}`],
+  ['callTimeoutMin', '호출 시간', (v) => `${v}분`],
+];
+
+/** 계획 전체(원문 그대로)와 한도 제안(근거). PLANNED에서 사용자에게 보이고 승인을 받는다 */
+function showPlan(d) {
+  const p = d.plan?.result;
+  if (!p) return ['', '계획: (없음)'];
+  const out = ['', `계획 (호출 #${d.plan.call}) — 규모 ${SIZE[p.size] || p.size} · 예상 ${p.rounds}회차`];
+  if (p.questions.length) out.push('', `질문 ${p.questions.length}건 (승인 전에 사용자에게 묻는다)`, ...p.questions.map((q) => `- ${q}`));
+  if (p.split) out.push('', `나누기 제안: ${p.split}`);
+  out.push('', '고른 설계:', p.approach);
+  out.push('', '버린 대안:', ...p.alternatives.map((a) => `- ${a.shape} — ${a.whyNot}`));
+  out.push('', `바꿀 파일 (${p.files.length}):`, ...(p.files.length ? p.files.map((f) => `- ${f.path}${f.why ? ` — ${f.why}` : ''}`) : ['(없음)']));
+  out.push('', '조건별 단계:');
+  for (const x of p.steps) out.push(`- [${x.conditions.join(', ')}] 바꿀 것: ${x.change}`, `  확인: ${x.verify}`);
+  out.push('', '위험:', ...(p.risks.length ? p.risks.map((r) => `- ${r}`) : ['(없음)']));
+  const sg = d.plan.suggestion || {};
+  out.push('', '한도 제안');
+  out.push(table(['한도', '값', '근거'], LIMIT.map(([k, label, f]) => [label, sg[k] ? `${f(sg[k].value)}${sg[k].fixed ? ' (고정)' : ''}` : f(d.task.limits[k]), sg[k] ? (sg[k].fixed ? '작업 파일에 고정' : sg[k].basis) : '-'])));
+  return out;
 }
 
 /** 작업 상세 → 터미널 글: 머리, 완료 조건 표, 남은 것 두 목록, 지적, 할 수 있는 동작 */
@@ -107,7 +150,7 @@ function show(d) {
   const h = d.headline || {};
   out.push(`${d.id} · ${d.statusText} · ${d.title}`);
   out.push(`목적: ${d.task.purpose}`);
-  out.push(`저장소: ${d.origin} · ${d.round}/${d.maxRounds}회차 · 비용 ${money(d.usd, d.usdUnknown)} / 한도 $${d.task.limits.maxUsd} · 경과 ${dur(d.elapsedMs)}`);
+  out.push(`저장소: ${d.origin} · ${d.phase === 'plan' ? '계획' : `${d.round}/${d.maxRounds}회차`} · 비용 ${money(d.usd, d.usdUnknown)} / 한도 $${d.task.limits.maxUsd} · 경과 ${dur(d.elapsedMs)}`);
   out.push(`화면: ${screen(d.id)}`);
   if (d.blocked) out.push(`막힌 사유: [${d.blocked.label}] ${d.blocked.reason}${d.blocked.files?.length ? ` (${d.blocked.files.join(', ')})` : ''}`);
   if (d.cleaned) out.push(`정리함: ${d.cleaned.at} — ${cleanedText(d.cleaned)}`);
@@ -115,6 +158,8 @@ function show(d) {
   out.push(`지금: ${h.waiting || '-'}`);
   if (h.next) out.push(`다음: ${h.next}`);
   // 린트 관문(작업에 lint가 있을 때만): 마지막 린트 결과 한 줄
+  if (d.status === 'PLANNED') out.push(...showPlan(d));
+  else if (d.plan?.approvedAt) out.push(`계획: ${d.plan.approvedAt} 승인 — 한도 ${LIMIT.map(([k, , f]) => f(d.plan.limits[k])).join(' · ')} (호출 #${d.plan.call})`);
   if (d.lint) out.push(`린트: ${d.lint.ran ? `${d.lint.text} (${d.lint.round}회차, 호출 #${d.lint.call})` : d.lint.text} — 명령 ${d.lint.command}`);
 
   const met = d.conditions.filter((c) => c.now.status === 'met').length;
@@ -159,6 +204,7 @@ function show(d) {
   const acts = (h.actions || []).map((a) => actionLine(d.id, a));
   out.push('', acts.length ? `할 수 있는 동작 (사용자 확인 뒤): ${acts.join(' | ')}` : '할 수 있는 동작: 없음');
   if (d.status === 'RUNNING') out.push(`진행 중 — 기다리려면 lp wait ${d.id}`);
+  if (d.status === 'PLANNED') out.push(`계획 승인 대기 — 계획 요약과 한도 제안을 사용자에게 보이고, 한도와 승인을 받은 뒤에만 lp approve ${d.id}`);
   return out.join('\n');
 }
 
@@ -192,7 +238,7 @@ switch (cmd) {
     console.log(`서버: ${base} (응답함)`);
     console.log(
       tasks.length
-        ? table(['작업', '상태', '회차', '조건 충족', '비용', '경과', '제목'], tasks.map((t) => [t.id, t.cleaned ? `${t.statusText} · 정리함` : t.statusText, `${t.round}/${t.maxRounds}`, `${t.met}/${t.total}`, money(t.usd, t.usdUnknown), dur(t.elapsedMs), t.title]))
+        ? table(['작업', '상태', '회차', '조건 충족', '비용', '경과', '제목'], tasks.map((t) => [t.id, t.cleaned ? `${t.statusText} · 정리함` : t.statusText, t.phase === 'plan' ? '계획' : `${t.round}/${t.maxRounds}`, `${t.met}/${t.total}`, money(t.usd, t.usdUnknown), dur(t.elapsedMs), t.title]))
         : '(작업 없음)',
     );
     break;
@@ -221,6 +267,22 @@ switch (cmd) {
       }
       await sleep(intervalSec * 1000);
     }
+    break;
+  }
+  case 'approve': {
+    const id = need(rest[0], '작업 id');
+    const limits = {};
+    const FLAG = { maxRounds: 'rounds', maxUsd: 'usd', callTimeoutMin: 'min' };
+    // 모든 옵션을 검사한 뒤에만 요청을 보낸다
+    for (const [k, v] of Object.entries(approveFlags)) {
+      if (v === undefined) continue;
+      if (v === MISSING) die(`--${FLAG[k]} 뒤에 값이 없음\n사용법: lp approve <id> [--rounds n] [--usd x] [--min m]`);
+      const n = Number(v);
+      if (!v || !Number.isFinite(n)) die(`--${FLAG[k]}은 숫자여야 함 (${v})`);
+      limits[k] = n;
+    }
+    const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/approve`, { limits });
+    console.log(`${id} 승인 — 한도 ${LIMIT.map(([k, , f]) => f(r.limits[k])).join(' · ')}, 1회차 구현 시작 (${r.status}) — lp wait ${id}`);
     break;
   }
   case 'abort':
@@ -290,5 +352,5 @@ switch (cmd) {
     console.log(screen(rest[0]));
     break;
   default:
-    die(`알 수 없는 명령: ${cmd ?? '(없음)'}\n명령: status [id] | create <파일|-> | wait <id> | abort <id> | retry <id> | import <id> patch|branch | cleanup <id> | cleanup --done <저장소> | diff <id> [파일] | call <id> <n> | url [id]`);
+    die(`알 수 없는 명령: ${cmd ?? '(없음)'}\n명령: status [id] | create <파일|-> | wait <id> | approve <id> [--rounds n] [--usd x] [--min m] | abort <id> | retry <id> | import <id> patch|branch | cleanup <id> | cleanup --done <저장소> | diff <id> [파일] | call <id> <n> | url [id]`);
 }

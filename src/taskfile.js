@@ -4,6 +4,8 @@ import path from 'node:path';
 import { toplevel } from './git.js';
 
 export const ROLES = ['impl', 'rev1', 'rev2', 'med'];
+/** 선택 역할: 있으면(그리고 plan이 false가 아니면) 구현 전에 계획 단계를 돈다 */
+export const OPTIONAL_ROLES = ['plan'];
 export const DEFAULT_LIMITS = { maxRounds: 3, maxUsd: 5, callTimeoutMin: 20 };
 /** 조건의 짧은 이름(선택 필드 name) 최대 글자 수: 진행 중 화면 오른쪽 조건 목록의 한 줄 */
 export const NAME_MAX = 30;
@@ -69,9 +71,10 @@ export function validateTask(raw, { cwd = process.cwd() } = {}) {
 
   const roles = {};
   if (isObj(raw.roles)) {
-    for (const r of ROLES) {
+    for (const r of [...ROLES, ...OPTIONAL_ROLES]) {
       const v = raw.roles[r];
       const f = `roles.${r}`;
+      if (v === undefined && OPTIONAL_ROLES.includes(r)) continue;
       if (!isObj(v)) {
         err(f, v === undefined ? '필수 필드가 없음' : '객체여야 함');
         continue;
@@ -84,6 +87,7 @@ export function validateTask(raw, { cwd = process.cwd() } = {}) {
   }
 
   const limits = { ...DEFAULT_LIMITS };
+  const fixed = []; // 작업 파일에 적은 한도 항목: 계획 단계가 있으면 고정값, 나머지는 계획 뒤 제안값으로 채운다
   if (raw.limits !== undefined) {
     if (!isObj(raw.limits)) err('limits', '객체여야 함');
     else {
@@ -92,7 +96,10 @@ export function validateTask(raw, { cwd = process.cwd() } = {}) {
         if (v === undefined) continue;
         const okv = typeof v === 'number' && Number.isFinite(v) && v > 0 && (k !== 'maxRounds' || Number.isInteger(v));
         if (!okv) err(`limits.${k}`, `양수${k === 'maxRounds' ? ' 정수' : ''}여야 함 (${JSON.stringify(v)})`);
-        else limits[k] = v;
+        else {
+          limits[k] = v;
+          fixed.push(k);
+        }
       }
     }
   }
@@ -110,10 +117,14 @@ export function validateTask(raw, { cwd = process.cwd() } = {}) {
     else lint = raw.lint;
   }
 
+  // 계획 단계(선택): roles.plan이 있고 plan이 false가 아니면 돈다. plan은 적으면 불리언이어야 한다
+  if (raw.plan !== undefined && typeof raw.plan !== 'boolean') err('plan', `true | false 중 하나여야 함 (${JSON.stringify(raw.plan)})`);
+  const planStage = !!roles.plan && raw.plan !== false;
+
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
     errors: [],
-    task: { title: raw.title, repo, purpose: raw.purpose, conditions, nonScope, owned: raw.owned, check: raw.check, ...(lint ? { lint } : {}), roles, limits },
+    task: { title: raw.title, repo, purpose: raw.purpose, conditions, nonScope, owned: raw.owned, check: raw.check, ...(lint ? { lint } : {}), roles, limits, ...(planStage ? { plan: true, limitsFixed: fixed } : {}) },
   };
 }
