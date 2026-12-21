@@ -62,9 +62,10 @@ export async function killStale(pgid, start) {
 
 /**
  * 띄우고 끝날 때까지 기다린다. stdout·stderr는 logFile에 이어 쓴다(다른 프로세스가 읽을 수 있음).
- * → { code, timedOut, aborted, reaped, out(stdout 전체), tail(출력 끝 4000자), spawnError }
+ * → { code, signal(신호로 끝났으면 그 이름, 아니면 null), timedOut, aborted, reaped, out(stdout 전체), tail(출력 끝 4000자), spawnError }
+ * capture면 stdout·stderr 전체를 바이트로 모아 끝에 UTF-8로 풀어 stdoutAll·stderrAll로도 준다(조각 경계에서 글자가 깨지지 않게).
  */
-export function runProcess({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal, onSpawn, graceMs = 1500 }) {
+export function runProcess({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal, onSpawn, graceMs = 1500, capture = false }) {
   return new Promise((resolve) => {
     const fd = logFile ? fs.openSync(logFile, 'a') : null;
     let out = '';
@@ -74,6 +75,7 @@ export function runProcess({ bin, args, cwd, input = '', env, logFile, timeoutMs
     let settled = false;
     let timer = null;
     let killTimer = null;
+    const bufs = { out: [], err: [] };
     const write = (d) => {
       if (fd !== null) fs.writeSync(fd, d);
       tail = (tail + d).slice(-4000);
@@ -100,7 +102,8 @@ export function runProcess({ bin, args, cwd, input = '', env, logFile, timeoutMs
       const reaped = pgid ? await reapGroup(pgid) : true;
       clearTimeout(killTimer);
       if (fd !== null) fs.closeSync(fd);
-      resolve({ ...r, out, tail, timedOut, aborted, reaped });
+      const all = capture ? { stdoutAll: Buffer.concat(bufs.out).toString('utf8'), stderrAll: Buffer.concat(bufs.err).toString('utf8') } : {};
+      resolve({ ...r, ...all, out, tail, timedOut, aborted, reaped });
     };
     if (pgid) onSpawn?.(pgid);
     if (signal?.aborted) stop();
@@ -114,13 +117,17 @@ export function runProcess({ bin, args, cwd, input = '', env, logFile, timeoutMs
     // 리더가 끝나면 남은 백그라운드 자식을 정리한다(파이프를 쥔 손자 때문에 close가 늦지 않게). 중단 중에는 유예 뒤 SIGKILL에 맡긴다.
     child.on('exit', () => pgid && !aborted && signalGroup(pgid, 'SIGKILL'));
     child.stdout.on('data', (d) => {
+      if (capture) bufs.out.push(d);
       out += d;
       write(d);
     });
-    child.stderr.on('data', write);
+    child.stderr.on('data', (d) => {
+      if (capture) bufs.err.push(d);
+      write(d);
+    });
     child.stdin.on('error', () => {});
     child.on('error', (e) => finish({ code: null, spawnError: e.message }));
-    child.on('close', (code) => finish({ code }));
+    child.on('close', (code, sig) => finish({ code, signal: sig ?? null }));
     child.stdin.end(input);
   });
 }

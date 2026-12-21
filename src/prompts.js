@@ -107,6 +107,7 @@ export function validateResult(role, out, ctx) {
         if (f.severity !== 'outOfScope') e(`${p}.condition: 조건 id가 없음 (범위 밖 지적만 null 가능)`);
       } else if (!ids.has(f.condition)) e(`${p}.condition: 작업 파일에 없는 조건 id (${JSON.stringify(f.condition)})`);
       if (f.line !== null && f.line < 0) e(`${p}.line: 0 이상이어야 함`);
+      if (f.severity === 'blocking' && blank(f.repro)) e(`${p}.repro: 차단(blocking) 지적인데 재현이 비어 있음 (재현 명령·입력과 기대·실제를 쓴다)`);
     });
     value = {
       verdict: out.verdict,
@@ -177,6 +178,7 @@ function common(task) {
     `비범위: ${task.nonScope.length ? task.nonScope.join(' / ') : '없음'}`,
     `소유 대상(이 밖은 고치지 않는다): ${task.owned.join(', ')}`,
     `검사 명령: \`${task.check}\``,
+    ...(task.lint ? [`린트 명령: \`${task.lint}\` (끝 관문: 중재가 고칠 것을 남기지 않으면 시작 상태와 결과에 각각 돌려, 이번 변경이 만든 새 위반이 없을 때만 통합 준비)`] : []),
     '',
     '규칙: 지금 폴더(격리 사본) 안에서만 일한다. git commit·push·reset·checkout·switch·restore·stash·rebase·merge·clean·add를 쓰지 않는다. 사용자에게 묻지 않는다. 마지막 반환은 주어진 JSON 스키마를 따른다.',
     '이 지시는 logpose 앱이 보낸 한 단계다. 앱을 다루는 logpose 스킬·`lp` 도우미·logpose 서버는 이 일과 관계없으니 읽거나 쓰지 않는다.',
@@ -184,6 +186,19 @@ function common(task) {
 }
 
 const CRITERIA = '차단 기준: (a) 완료 조건 미충족 (b) 정상 흐름 회귀·데이터 손실·실패를 성공으로 표시 (c) 검사 실패 또는 이전 회차 차단이 풀리지 않음 (d) 이번 회차 수정이 만든 회귀. 그 밖(스타일·더 나은 설계·요구 밖 방어)은 nonblocking 또는 outOfScope.';
+
+// 적대적 검증: 두 검증은 서로 다른 가정에서 출발해 그 가정을 입증하려 한다
+const STANCE = {
+  rev1: [
+    '관점(검증 1): "완료 조건이 실제로는 충족되지 않았다"고 가정하고 그것을 입증하려 한다.',
+    '경계값(0·빈 값·최대·바로 앞뒤), 오류 경로(실패·예외·입력 오류), 실패를 성공으로 표시하는 곳, 시험이 조건을 실제로 확인하는지(조건이 깨져도 통과하는 시험인지)를 직접 실행하거나 읽어서 깨 본다.',
+  ],
+  rev2: [
+    '관점(검증 2): "변경이 기존 동작을 깼다"고 가정하고 그것을 입증하려 한다.',
+    '바뀐 코드를 부르는 곳, 이번에 건드리지 않은 경로, 데이터 손실(저장·삭제·덮어쓰기), 다른 플랫폼과 설정(OS·셸·경로·환경 변수·선택 필드가 없을 때)을 직접 실행하거나 읽어서 깨 본다.',
+  ],
+};
+const REPRO = '차단(blocking) 지적은 repro에 재현(실행할 명령이나 입력, 기대와 실제)을 반드시 쓴다. 재현이 비어 있는 차단 지적은 형식 오류로 돌려보낸다. 깨지 못한 가정은 지적으로 지어내지 않는다.';
 
 const BRIEF = (what) => `brief는 현황판에 원문 대신 보이는 요약이다: 한국어 한 줄, 60자 안팎, 파일 경로·코드 없이 ${what}. 자세한 내용은 다른 필드에 그대로 쓴다.`;
 
@@ -196,17 +211,26 @@ export function buildPrompt(role, ctx) {
   if (role === 'impl') {
     parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: brief, summary, changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason.', BRIEF('이번에 무엇을 했는지'));
   } else if (role === 'fix') {
-    parts.push(
-      `## 할 일 (수정 ${round - 1}차)`,
-      '아래 수정 항목만 반영한다. 항목에 없는 것은 고치지 않는다. 항목마다 재현 시험을 먼저 쓰고 고친다.',
-      json(ctx.fixes || []),
-      '반환 형식은 구현과 같다.',
-      BRIEF('이번에 무엇을 했는지'),
-    );
+    const fixes = ctx.fixes || [];
+    const lint = ctx.lintNew || [];
+    parts.push(`## 할 일 (수정 ${round - 1}차)`, '아래 수정 항목만 반영한다. 항목에 없는 것은 고치지 않는다. 항목마다 재현 시험을 먼저 쓰고 고친다.');
+    if (fixes.length || !lint.length) parts.push(json(fixes));
+    if (lint.length) {
+      parts.push(
+        '',
+        `### 린트 새 위반 (고칠 항목 ${lint.length}건)`,
+        `린트 명령 \`${ctx.lintCommand || task.lint}\`이 시작 상태에 없던 위반을 냈다. 아래 줄(린트 출력 원문, 줄 번호 포함)마다 그 위반이 사라지게 고친다. 시작 상태에도 있던 기존 위반은 고치지 않는다.`,
+        '```',
+        ...lint,
+        '```',
+      );
+    }
+    parts.push('반환 형식은 구현과 같다.', BRIEF('이번에 무엇을 했는지'));
   } else if (role === 'rev1' || role === 'rev2') {
     parts.push(
       `## 할 일 (독립 검증 ${role === 'rev1' ? 1 : 2}, ${round}회차)`,
       '코드는 고치지 않는다. 변경을 읽고 검사 결과를 보고 완료 조건마다 판정한다. 다른 검증자의 판단은 보지 않는다.',
+      ...STANCE[role],
       `시작 상태 대비 바뀐 파일:\n${(ctx.changed || []).join('\n') || '(없음)'}`,
       '시작 상태 커밋은 `refs/logpose/start`다 (`git diff refs/logpose/start`, 새 파일은 직접 읽는다).',
       `검사 결과: exit ${ctx.check?.exit} (${ctx.check?.pass ? '통과' : '실패'})\n출력 끝:\n${(ctx.check?.tail || '').slice(-3000)}`,
@@ -215,6 +239,7 @@ export function buildPrompt(role, ctx) {
       '반환: verdict(pass | changes), conditions(모든 review 조건의 met | unmet | unknown, brief, 근거 위치 evidence), findings(id는 이 반환 안에서 유일, condition은 조건 id(범위 밖만 null), severity, criterion, file, line, brief, text, reason, repro).',
       BRIEF('판정 근거가 무엇인지(conditions), 무엇이 문제인지(findings)'),
       CRITERIA,
+      REPRO,
       '검사가 실패했으면 그 원인을 차단 지적(c)으로 낸다.',
     );
   } else if (role === 'med') {

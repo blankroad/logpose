@@ -7,6 +7,15 @@ const resultOf = (st, n) => {
   return c && c.status === 'ok' ? c.result : null;
 };
 
+/** 린트 관문 결과(그 회차의 lint 호출 result) 또는 null */
+export const lintResult = (st, round) => (round ? resultOf(st, round.lint) : null);
+
+/** 마지막 린트 결과: { round, call, result } | null (lint가 있는 작업에서 관문을 지난 마지막 회차) */
+export function lastLint(st) {
+  const round = [...st.rounds].reverse().find((r) => lintResult(st, r));
+  return round ? { round: round.n, call: round.lint, result: lintResult(st, round) } : null;
+}
+
 /** 그 회차 중재에서 fix로 남은 차단 지적의 조건 id 집합 */
 function fixedBlocking(st, round) {
   const med = resultOf(st, round.med);
@@ -121,10 +130,11 @@ export function roundSummaries(st) {
     const calls = st.calls.filter((c) => c.round === round.n);
     const prevMed = round.n > 1 ? resultOf(st, st.rounds.find((x) => x.n === round.n - 1)?.med) : null;
     const fixes = prevMed?.fixes || [];
+    const lint = round.n > 1 ? lintResult(st, st.rounds.find((x) => x.n === round.n - 1))?.new || [] : [];
     const aimed =
       round.n === 1
         ? { kind: 'impl', fixes: [], conditions: st.task.conditions.map((c) => c.id) }
-        : { kind: 'fix', fixes, conditions: [...new Set(fixes.map((f) => f.condition).filter(Boolean))] };
+        : { kind: 'fix', fixes, ...(st.task.lint ? { lint } : {}), conditions: [...new Set(fixes.map((f) => f.condition).filter(Boolean))] };
     const rows = round.snapshot || conditionRound(st, round.n);
     const cur = statusMap(rows);
     const changes = Object.entries(cur)
@@ -143,6 +153,7 @@ export function roundSummaries(st) {
       usd: sumUsd(calls),
       usdUnknown: calls.filter((c) => c.kind === 'codex' && c.usd == null).length,
       result: {
+        ...(st.task.lint ? { lint: lintResult(st, round) ? { new: lintResult(st, round).new.length, existing: lintResult(st, round).existing } : null } : {}),
         conditions: cur,
         changes,
         newFindings: fs.length,
@@ -155,7 +166,8 @@ export function roundSummaries(st) {
 }
 
 /**
- * 남은 것: { now:{status, round, running, blocked}, toReady:{ waiting:[{id, missing}], openFixes:[지적] }, outside:[지적 + why] }
+ * 남은 것: { now:{status, round, running, blocked}, toReady:{ waiting:[{id, missing}], openFixes:[지적], lint?:[{round, call, line}] }, outside:[지적 + why] }
+ * lint는 작업에 린트 명령이 있을 때만: 지금 채택된 중재 회차의 린트 결과에서 새 위반 줄(원문). 앞 회차 린트 결과는 넣지 않는다.
  * toReady는 READY까지 남은 것(지금 회차의 대기 판정, 마지막 중재에서 fix로 남은 지적), outside는 조건 밖으로 남는 것.
  */
 export function remaining(st) {
@@ -174,12 +186,16 @@ export function remaining(st) {
   }
   const mediated = [...st.rounds].reverse().find((r) => resultOf(st, r.med));
   const openFixes = !done && mediated && mediated.outcome !== 'READY' ? lives.filter((l) => l.round === mediated.n && l.decision?.decision === 'fix') : [];
+  // 린트 새 위반: 지금 채택된 중재 회차(openFixes와 같은 회차)의 린트 결과만. 그 회차가 린트 없이 끝났으면(중재가 고칠 것을 남김)
+  // 앞 회차 린트 결과는 집계하지 않는다(마지막 린트 요약에만 회차와 함께 남는다). 통합 준비됨·가져옴이면 없다
+  const lr = !done && mediated ? lintResult(st, mediated) : null;
+  const lint = lr ? lr.new.map((line) => ({ round: mediated.n, call: mediated.lint, line })) : [];
   const outside = lives
     .filter((l) => l.decision?.decision !== 'fix' && (l.decision || l.severity !== 'blocking'))
     .map((l) => ({ ...l, why: l.decision ? l.decision.decision : l.severity }));
   return {
     now: { status: st.status, round: cur?.n ?? 0, running: st.calls.filter((c) => c.status === 'running').map((c) => c.role), blocked: st.blocked ?? null },
-    toReady: { waiting, openFixes },
+    toReady: { waiting, openFixes, ...(st.task.lint ? { lint } : {}) },
     outside,
   };
 }

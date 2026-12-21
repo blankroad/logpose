@@ -30,7 +30,7 @@ function labeled(label, sep, brief, full) {
 }
 const same = (s) => ({ brief: s, full: s });
 
-export const ROLE_KO = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재' };
+export const ROLE_KO = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
 export const STATUS_KO = { RUNNING: '진행 중', READY: '통합 준비됨', LIMIT: '한도 도달', BLOCKED: '막힘', ABORTED: '중단됨', DONE: '가져옴' };
 export const NOW_KO = {
   pending: '중재 전',
@@ -49,6 +49,19 @@ const JUDGE_KO = { met: '충족', unmet: '미충족', unknown: '판정 없음' }
 
 const WORK = (role) => role === 'impl' || role === 'fix';
 const REV = (role) => role === 'rev1' || role === 'rev2';
+const LINT = (role) => role === 'lint' || role === 'lintStart';
+
+/**
+ * 마지막 린트 결과 한 줄. 작업에 린트 명령이 없으면 null.
+ * → { command, ran, round, call, new, existing, text, lines:[새 위반 원문] }
+ */
+export function lintSummary(st) {
+  if (!st.task.lint) return null;
+  const ll = D.lastLint(st);
+  if (!ll) return { command: st.task.lint, ran: false, round: null, call: null, new: 0, existing: 0, text: '아직 안 돎', lines: [] };
+  const r = ll.result;
+  return { command: st.task.lint, ran: true, round: ll.round, call: ll.call, new: r.new.length, existing: r.existing, text: `새 위반 ${r.new.length} · 기존 위반 ${r.existing}`, lines: r.new };
+}
 const subj = (role) => `${ROLE_KO[role]}${role === 'rev2' ? '가' : '이'}`; // 검증1이 / 검증2가 / 구현이 / 수정이 / 검사가(쓰지 않음)
 
 const callOf = (st, n) => (n == null ? null : st.calls.find((c) => c.n === n) || null);
@@ -168,9 +181,12 @@ function headlineText(st) {
         if (role === 'impl') return `구현(${call.round}회차)이 반환 대기`;
         if (role === 'fix') {
           const fx = (prevMed?.fixes || []).map((f) => `${f.id}${f.condition ? `(${f.condition})` : ''}`);
+          const ln = cur && cur.n > 1 ? D.lintResult(st, roundOf(st, cur.n - 1))?.new.length || 0 : 0;
+          if (ln) fx.push(`린트 새 위반 ${ln}건`);
           return `수정(${call.round}회차)이 반환 대기${fx.length ? ` — ${fx.join(', ')}` : ''}`;
         }
         if (role === 'check') return `검사 명령(${st.task.check}) 결과 대기`;
+        if (LINT(role)) return `린트 명령(${st.task.lint})${role === 'lintStart' ? '을 시작 상태에서' : ''} 결과 대기`;
         if (role === 'med') {
           const round = roundOf(st, call.round);
           const n = ['rev1', 'rev2'].reduce((s, k) => s + (resultOf(st, round?.[k])?.findings.length || 0), 0);
@@ -179,10 +195,15 @@ function headlineText(st) {
         return `${ROLE_KO[role] || role} 반환 대기`;
       });
       const tail = r < max ? `있으면 ${r + 1}회차${r + 1 === max ? '(마지막)' : ''}` : '있으면 한도 도달';
-      const end = `차단이 없으면 통합 준비됨, ${tail}`;
+      const end = st.task.lint ? `차단이 없으면 린트 → 새 위반도 없으면 통합 준비됨, ${tail}` : `차단이 없으면 통합 준비됨, ${tail}`;
       if (!waits.length) waits.push('다음 호출 준비 중');
       const base = { tone: 'run', summary, waiting: waits.join(' · '), waits: waits.map(same) };
-      if (cur && cur.med != null) return { ...base, next: `${r + 1}회차 수정` };
+      if (cur && cur.med != null) {
+        const med = resultOf(st, cur.med);
+        const left = med ? med.decisions.filter((d) => d.decision === 'fix').length + med.fixes.length : 0;
+        if (st.task.lint && !left) return { ...base, next: `린트 → 새 위반이 없으면 통합 준비됨, ${tail}` };
+        return { ...base, next: `${r + 1}회차 수정` };
+      }
       // 다음 단계 = 아직 채택되지 않았고 지금 돌고 있지도 않은 단계 (구현이 끝나고 검사 호출 전이면 검사부터)
       const live = new Set(runningCalls(st).filter((c) => !cur || c.round === cur.n).map((c) => (WORK(c.role) ? 'work' : c.role)));
       const todo = (k) => (!cur || cur[k] == null) && !live.has(k);
@@ -197,8 +218,10 @@ function headlineText(st) {
     case 'READY':
       return { tone: 'ok', summary, waiting: '기다리는 것 없음 — 통합 준비됨', next: `변경을 원본에 가져온다: patch(원본 작업 트리에 적용) 또는 branch(logpose/${st.id} 브랜치)` };
     case 'LIMIT': {
-      const left = D.remaining(st).toReady.openFixes.length;
-      return { tone: 'bad', summary, waiting: `회차 한도(${max}회차)에 도달 — 차단 지적 ${left}건이 남음`, next: '남은 지적을 확인하고 가져오거나(patch·branch) 그대로 둔다' };
+      const R = D.remaining(st).toReady;
+      const left = R.openFixes.length;
+      const lint = R.lint?.length ? ` · 린트 새 위반 ${R.lint.length}건` : '';
+      return { tone: 'bad', summary, waiting: `회차 한도(${max}회차)에 도달 — 차단 지적 ${left}건${lint}이 남음`, next: '남은 지적을 확인하고 가져오거나(patch·branch) 그대로 둔다' };
     }
     case 'BLOCKED': {
       const b = st.blocked || {};
@@ -253,7 +276,7 @@ export function conditionStory(st, cond) {
   const out = [];
   const review = cond.verify === 'review';
   for (const c of st.calls) {
-    if (!review && !WORK(c.role) && c.role !== 'check') continue;
+    if (LINT(c.role) || (!review && !WORK(c.role) && c.role !== 'check')) continue;
     const at = c.status === 'running' ? null : c.endedAt || c.startedAt || null;
     const push = (tone, say) => out.push({ call: c.n, round: c.round, role: c.role, at, tone, ...(typeof say === 'string' ? same(say) : say) });
     const tested = (label, tests) => ({ brief: `${label} — 시험 ${tests.length}건`, full: `${label} — ${testsText(tests)}` });
@@ -381,6 +404,8 @@ export function callBrief(c) {
   const r = c.result || {};
   if (WORK(c.role)) return `파일 ${(r.changedFiles || []).length} · 시험 ${(r.tests || []).length}`;
   if (c.role === 'check') return r.pass ? '통과' : `실패 (exit ${r.exit})`;
+  if (c.role === 'lintStart') return `시작 상태 위반 ${r.total ?? 0}`;
+  if (c.role === 'lint') return `새 위반 ${(r.new || []).length} · 기존 위반 ${r.existing ?? 0}`;
   if (REV(c.role)) {
     const fs = r.findings || [];
     const b = fs.filter((f) => f.severity === 'blocking').length;
@@ -399,7 +424,7 @@ export function callBrief(c) {
 /** 호출 패널의 요약: 반환(status ok·blocked)을 짝으로. 검사·반환 없는 호출은 null */
 function callDigest(c) {
   const r = c.result;
-  if (!r || c.role === 'check') return null;
+  if (!r || c.role === 'check' || LINT(c.role)) return null;
   if (WORK(c.role)) return { say: pair(r.brief, r.summary), files: r.changedFiles || [], tests: r.tests || [], outOfScope: (r.outOfScope || []).map((x) => pair(null, x)) };
   if (REV(c.role)) {
     return {
@@ -496,6 +521,7 @@ export function taskDetail(saved, { changes = null, now = Date.now() } = {}) {
     findings: findingRows(st),
     rounds: roundRows(st),
     remaining: { ...left, toReady: { ...left.toReady, openFixes: left.toReady.openFixes.map(withSay) }, outside: left.outside.map(withSay) },
+    lint: lintSummary(st),
     headline: headline(st),
     changes: { files, add: changes?.add ?? 0, del: changes?.del ?? 0 },
   };

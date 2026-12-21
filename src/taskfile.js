@@ -98,10 +98,17 @@ export function validateTask(raw, { cwd = process.cwd() } = {}) {
     else nonScope = raw.nonScope;
   }
 
+  // 린트 명령(선택): 끝 관문에서 시작 상태와 결과에 각각 돌려 새 위반만 막는다. 생략만 없음이고, 적은 값(null 포함)은 비어 있지 않은 문자열이어야 한다
+  let lint = null;
+  if (raw.lint !== undefined) {
+    if (!isStr(raw.lint)) err('lint', `비어 있지 않은 문자열(린트 명령)이어야 함 (${JSON.stringify(raw.lint)})`);
+    else lint = raw.lint;
+  }
+
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
     errors: [],
-    task: { title: raw.title, repo, purpose: raw.purpose, conditions, nonScope, owned: raw.owned, check: raw.check, roles, limits },
+    task: { title: raw.title, repo, purpose: raw.purpose, conditions, nonScope, owned: raw.owned, check: raw.check, ...(lint ? { lint } : {}), roles, limits },
   };
 }

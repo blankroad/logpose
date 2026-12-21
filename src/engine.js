@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runAgent } from './agents.js';
 import { conditionRound } from './derive.js';
+import { compareLint, violationLines } from './lint.js';
 import * as G from './git.js';
 import { killStale, leaderStart, processAlive, runProcess } from './proc.js';
 import { buildPrompt, schemaFor, validateResult } from './prompts.js';
@@ -64,6 +65,7 @@ export const BLOCK_LABELS = {
   restart: '재시작으로 끊김',
   agent: '에이전트 진행 불가',
   check: '검사 명령 실행 불가',
+  lint: '린트 명령 실행 불가',
   reap: '중단 정리 실패',
   error: '오류',
 };
@@ -79,6 +81,7 @@ class Stop extends Error {
 const blockErr = (code, reason, extra = {}) => new Stop('BLOCKED', { code, label: BLOCK_LABELS[code], reason, ...extra });
 
 const WORK = (role) => role === 'impl' || role === 'fix';
+const LINT = (role) => role === 'lint' || role === 'lintStart';
 const slot = (role) => (WORK(role) ? 'work' : role);
 
 class Runner {
@@ -142,7 +145,16 @@ class Runner {
       else {
         const med = this.result(round.med);
         const left = med.decisions.filter((d) => d.decision === 'fix').length + med.fixes.length;
-        if (!left) {
+        let lintLeft = 0;
+        if (!left && st.task.lint) {
+          // 린트 관문: 중재가 고칠 것을 남기지 않은 회차만. 새 위반이 있으면 다음 회차 수정이 그 줄을 고칠 항목으로 받는다
+          if (round.lint == null) {
+            await this.lintStep(round);
+            continue;
+          }
+          lintLeft = this.result(round.lint).new.length;
+        }
+        if (!left && !lintLeft) {
           round.outcome = 'READY';
           return 'READY';
         }
@@ -179,7 +191,12 @@ class Runner {
   context(round, role) {
     const { st } = this;
     const ctx = { task: st.task, round: round.n };
-    if (role === 'fix') ctx.fixes = this.result(st.rounds[round.n - 2].med).fixes;
+    if (role === 'fix') {
+      const prev = st.rounds[round.n - 2];
+      ctx.fixes = this.result(prev.med).fixes;
+      ctx.lintNew = prev.lint != null ? this.result(prev.lint).new : [];
+      if (ctx.lintNew.length) ctx.lintCommand = st.task.lint;
+    }
     if (role === 'rev1' || role === 'rev2' || role === 'med') ctx.check = this.result(round.check);
     if (role === 'rev1' || role === 'rev2') {
       ctx.work = this.result(round.work);
@@ -280,7 +297,7 @@ class Runner {
       c.status = 'failed';
       c.error = r.failed;
       this.save();
-      throw blockErr(role === 'check' ? 'check' : 'agent', r.failed, { round: round.n, role });
+      throw blockErr(role === 'check' ? 'check' : LINT(role) ? 'lint' : 'agent', r.failed, { round: round.n, role });
     }
   }
 
@@ -289,24 +306,114 @@ class Runner {
     round.snapshot = conditionRound(this.st, round.n);
   }
 
-  async checkStep(round) {
-    const { st } = this;
-    const c = this.newCall(round.n, 'check', 'shell', null, 1);
+  /** 셸 명령 하나를 호출로 기록하며 돌린다 (검사 명령과 같은 기록·시간 한도·중단). → { c, p } */
+  async shellCall(round, role, command, cwd, what) {
+    const c = this.newCall(round.n, role, 'shell', null, 1);
     c.usd = 0;
-    fs.writeFileSync(this.file(c.n, 'prompt.txt'), st.task.check);
+    fs.writeFileSync(this.file(c.n, 'prompt.txt'), command);
     const p = await runProcess({
       bin: '/bin/sh',
-      args: ['-c', st.task.check],
-      cwd: st.workspace,
+      args: ['-c', command],
+      cwd,
       logFile: this.file(c.n, 'log'),
       timeoutMs: this.timeoutMs,
       signal: this.signal,
       onSpawn: (pgid) => this.spawned(c, pgid),
+      capture: LINT(role),
     });
-    Object.assign(c, { endedAt: now(), exit: p.code });
-    const cant = p.spawnError ? `검사 명령을 띄울 수 없음: ${p.spawnError}` : p.code === 126 || p.code === 127 ? `검사 명령을 실행할 수 없음 (exit ${p.code}): ${p.tail.slice(-500)}` : null;
-    this.afterProcess(c, { aborted: p.aborted, reaped: p.reaped, timedOut: p.timedOut, failed: cant }, round, 'check');
+    Object.assign(c, { endedAt: now(), exit: p.code, ...(p.signal ? { signal: p.signal } : {}) });
+    // 린트는 신호로 끝난 실행도 실행 불가로 본다(출력이 잘렸을 수 있어 판정에 쓰지 않는다). 시간 초과·중단은 afterProcess가 먼저 가린다
+    const cant = p.spawnError
+      ? `${what}을 띄울 수 없음: ${p.spawnError}`
+      : p.code === 126 || p.code === 127
+        ? `${what}을 실행할 수 없음 (exit ${p.code}): ${p.tail.slice(-500)}`
+        : LINT(role) && p.signal
+          ? `${what}이 신호 ${p.signal}로 끝남: ${p.tail.slice(-500)}`
+          : null;
+    this.afterProcess(c, { aborted: p.aborted, reaped: p.reaped, timedOut: p.timedOut, failed: cant }, round, role);
     c.status = 'ok';
+    return { c, p };
+  }
+
+  /**
+   * 시작 상태 린트 결과(기준선)를 다시 쓴다: 작업당 한 번 구한 호출의 기록 파일. → { lines, roots } | null(없거나 읽을 수 없음)
+   * roots는 그 실행의 사본 루트 절대 경로들(비교 키를 같게 만들려고 함께 보관한다)
+   */
+  lintStartLines() {
+    const n = this.st.lintStart;
+    if (n == null || this.call(n)?.status !== 'ok') return null;
+    try {
+      const j = JSON.parse(fs.readFileSync(this.file(n, 'json'), 'utf8'));
+      return Array.isArray(j.lines) && Array.isArray(j.roots) ? { lines: j.lines, roots: j.roots } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 격리 사본의 작업 트리가 회차의 가져오기 대상 트리(round.tree)와 같은지. 다르거나 확인할 수 없으면 사유 문장, 같으면 null */
+  treeDrift(round, when) {
+    try {
+      const cur = G.snapshot(this.st.workspace);
+      if (cur === round.tree) return null;
+      const files = G.changes(this.st.workspace, round.tree, cur).slice(0, 20).map((x) => `${x.status} ${x.path}`);
+      return `린트 ${when} 격리 사본이 ${round.n}회차 가져오기 대상과 다름${files.length ? `: ${files.join(', ')}` : ''} (린트 명령은 격리 사본의 파일을 바꾸지 않아야 함)`;
+    } catch (e) {
+      return `린트 ${when} 격리 사본 상태를 확인할 수 없음: ${e.message}`;
+    }
+  }
+
+  /**
+   * 린트 관문: 시작 상태 사본(작업당 한 번)과 격리 사본에서 같은 린트 명령을 돌려 새 위반을 가린다. 종료 코드는 판정에 쓰지 않는다.
+   * 결과 쪽 실행 전후로 격리 사본이 회차의 가져오기 대상 트리와 같아야 한다(다르면 BLOCKED, 대상 트리는 바꾸지 않는다).
+   * 결과는 round.lint 호출의 result { exit, total, new:[원문], existing(개수), startCall }.
+   */
+  async lintStep(round) {
+    const { st } = this;
+    const cmd = st.task.lint;
+    const block = (reason, role = 'lint') => blockErr('lint', reason, { round: round.n, role });
+    let start = this.lintStartLines();
+    if (!start) {
+      const dir = S.lintStartDir(this.dir, st.id);
+      try {
+        let roots;
+        try {
+          G.checkoutCopy(st.workspace, dir, 'refs/logpose/start', st.base.commit);
+          roots = rootsOf(dir);
+        } catch (e) {
+          throw block(`시작 상태 사본을 만들 수 없음: ${e.message}`, 'lintStart');
+        }
+        const { c, p } = await this.shellCall(round, 'lintStart', cmd, dir, '린트 명령(시작 상태)');
+        const lines = violationLines(p.stdoutAll, p.stderrAll);
+        c.result = { exit: p.code, total: lines.length, tail: p.tail.slice(-2000) };
+        fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify({ ...c.result, roots, lines }, null, 2));
+        st.lintStart = c.n;
+        start = { lines, roots };
+        this.save();
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    const before = this.treeDrift(round, '실행 전');
+    if (before) throw block(before);
+    const roots = rootsOf(st.workspace);
+    const { c, p } = await this.shellCall(round, 'lint', cmd, st.workspace, '린트 명령');
+    const after = this.treeDrift(round, '실행 뒤');
+    if (after) {
+      Object.assign(c, { status: 'failed', error: after });
+      this.save();
+      throw block(after);
+    }
+    const lines = violationLines(p.stdoutAll, p.stderrAll);
+    const { fresh, existing } = compareLint(start.lines, lines, { startRoots: start.roots, resultRoots: roots });
+    c.result = { exit: p.code, total: lines.length, new: fresh, existing: existing.length, startCall: st.lintStart };
+    fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify({ ...c.result, roots, existingLines: existing, tail: p.tail.slice(-2000) }, null, 2));
+    round.lint = c.n;
+    this.save();
+  }
+
+  async checkStep(round) {
+    const { st } = this;
+    const { c, p } = await this.shellCall(round, 'check', st.task.check, st.workspace, '검사 명령');
     c.result = { exit: p.code, pass: p.code === 0, tail: p.tail.slice(-2000) };
     fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify(c.result, null, 2));
     round.check = c.n;
@@ -314,6 +421,16 @@ class Runner {
     round.tree = G.snapshot(st.workspace);
     this.save();
   }
+}
+
+/** 사본 루트의 절대 경로들: 실행 경로와 실제 경로(심볼릭 링크를 푼 것) */
+function rootsOf(dir) {
+  const abs = path.resolve(dir);
+  let real = abs;
+  try {
+    real = fs.realpathSync(abs);
+  } catch {}
+  return [...new Set([abs, real])];
 }
 
 /** 사용자 입력 오류 (없는 작업, 그 상태에서 할 수 없는 명령) */

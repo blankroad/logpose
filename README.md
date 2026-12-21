@@ -70,6 +70,7 @@ npm run app:pack                          # dist/에 logpose-win32-x64 같은 �
   "nonScope": ["add 함수 변경", "의존성 추가"],
   "owned": ["math.js", "test/**"],
   "check": "npm test",
+  "lint": "cppcheck --addon=misra --quiet --template='{file}:{line}: {id} {message}' src",
   "roles": {
     "impl": { "kind": "claude", "model": "claude-sonnet-5-5", "effort": "low" },
     "rev1": { "kind": "claude", "model": "claude-sonnet-5-5", "effort": "low" },
@@ -88,6 +89,7 @@ npm run app:pack                          # dist/에 logpose-win32-x64 같은 �
 | `owned` | 필수. 문자열 배열(빈 배열 가능). 에이전트에게 "이 밖은 고치지 않는다"로 전한다 |
 | `nonScope` | 선택. 문자열 배열. 에이전트에게 비범위로 전한다 |
 | `check` | 필수. 검사 명령. 격리 사본에서 `/bin/sh -c`로 실행 |
+| `lint` | 선택. 비어 있지 않은 문자열(린트 명령, `/bin/sh -c`로 실행). 있으면 끝에 [린트 관문](#린트-관문)을 거친다. 필드를 빼면 린트 단계·표시가 없다(`null`·빈 문자열 같은 값을 적으면 400 필드 오류) |
 | `roles` | 필수. `impl`·`rev1`·`rev2`·`med` 각각 `{kind: claude \| codex, model, effort?}`. 수정 회차는 `impl` 설정으로 부른다. 앱은 받은 값으로만 띄운다(기본 모델 없음) |
 | `limits` | 선택. `maxRounds`(양의 정수, 기본 3), `maxUsd`(기본 5), `callTimeoutMin`(호출·검사 하나의 시간 한도 분, 기본 20) |
 
@@ -101,8 +103,8 @@ create → 회차 r:
   → 검사 (검사 명령, 종료 코드)
   → 검증1 ∥ 검증2 (병렬, 같은 변경본)
   → 중재 (두 검증 결과 + 검사 결과 → 지적마다 fix | hold | record, 수정 항목)
-  → 수정 항목이 없으면 READY
-    있으면 r < maxRounds → 회차 r+1, r = maxRounds → LIMIT
+  → 수정 항목이 없으면 (lint가 있으면 린트 관문: 새 위반이 없을 때만) READY
+    수정 항목이나 린트 새 위반이 있으면 r < maxRounds → 회차 r+1, r = maxRounds → LIMIT
 오류·시간 초과·진행 불가·비용 한도 → BLOCKED (사유, 다시 시도 또는 중단)
 중단 → ABORTED (프로세스 그룹이 사라진 것을 확인한 뒤)
 READY·LIMIT → 가져오기 (patch | branch) → DONE
@@ -112,8 +114,8 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 | --- | --- |
 | `RUNNING` | 진행 중 |
 | `READY` | 통합 준비됨: 마지막 중재가 fix 판정도 수정 항목도 내지 않음 |
-| `LIMIT` | 한도 도달: `maxRounds`회차 중재 뒤에도 수정 항목이 남음 |
-| `BLOCKED` | 막힘. 사유 코드: `format` 형식 오류 2회 연속, `budget` 비용 한도, `timeout` 시간 초과, `restart` 재시작으로 끊김, `agent` 에이전트 진행 불가(반환의 `blocked` 또는 CLI 실패), `check` 검사 명령 실행 불가(띄울 수 없음, exit 126·127), `reap` 중단 정리 실패, `error` 그 밖의 오류 |
+| `LIMIT` | 한도 도달: `maxRounds`회차 중재 뒤에도 수정 항목이나 린트 새 위반이 남음 |
+| `BLOCKED` | 막힘. 사유 코드: `format` 형식 오류 2회 연속, `budget` 비용 한도, `timeout` 시간 초과, `restart` 재시작으로 끊김, `agent` 에이전트 진행 불가(반환의 `blocked` 또는 CLI 실패), `check` 검사 명령 실행 불가(띄울 수 없음, exit 126·127), `lint` 린트 명령 실행 불가(시작 상태 사본을 만들 수 없음, 띄울 수 없음, exit 126·127), `reap` 중단 정리 실패, `error` 그 밖의 오류 |
 | `ABORTED` | 중단됨 (격리 사본은 남음) |
 | `DONE` | 가져옴 |
 
@@ -121,10 +123,21 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 - **구조화 반환**: 구현·수정 `{brief, summary, changedFiles, tests[{condition, file, name}], outOfScope, blocked, blockedReason}`, 검증 `{verdict, conditions[{id, status: met|unmet|unknown, brief, evidence}], findings[{id, condition, severity: blocking|nonblocking|outOfScope, criterion, file, line, brief, text, reason, repro}]}`, 중재 `{brief, decisions[{finding, decision: fix|hold|record, criterion, brief, reason}], fixes[{id, findings, condition, brief, instruction}], summary}`. `brief`는 현황판이 원문 대신 보이는 한 줄 요약(60자 안팎, 길이는 검사하지 않음)이다. 스키마(`src/prompts.js`)는 claude `--json-schema`와 codex `--output-schema`에 그대로 넘긴다.
 - **형식 검사**: 스키마(필수·타입·추가 필드)와 참조(작업 파일에 있는 조건 id, review 조건마다 판정, 그 회차의 지적 id, fix 판정 지적은 모두 수정 항목에)를 본다. 틀리면 오류 목록을 붙여 같은 호출을 한 번 더 부르고, 또 틀리면 BLOCKED(`format`). 검증 지적 id는 앱이 `R<검증자>-<회차>-<순번>`으로 다시 매긴다.
 - **검사**: 종료 코드 0이면 통과. 실패해도 검증·중재로 넘긴다(검증은 실패 원인을 차단 지적 (c)로 낸다). 명령을 띄울 수 없거나 exit 126·127이면 BLOCKED(`check`), 시간 초과면 BLOCKED(`timeout`).
+- **적대적 검증**: 두 검증은 서로 다른 가정에서 출발해 그것을 입증하려 한다. **검증 1**은 "완료 조건이 실제로는 충족되지 않았다"고 가정하고 경계값·오류 경로·실패를 성공으로 표시하는 곳·시험이 조건을 실제로 확인하는지를 깨려 한다. **검증 2**는 "변경이 기존 동작을 깼다"고 가정하고 바뀐 코드를 부르는 곳·건드리지 않은 경로·데이터 손실·다른 플랫폼과 설정을 깨려 한다. 차단 기준과 요구 밖 제안의 처리(비차단·범위 밖)는 둘 다 같다. 차단(`blocking`) 지적의 `repro`(재현)가 비어 있으면 앱이 형식 오류로 돌려보낸다.
 - **비용 한도**: 에이전트 호출을 띄우기 전에 알려진 비용(claude `total_cost_usd`) 합이 `maxUsd`를 넘으면 BLOCKED(`budget`). codex 호출은 비용을 알 수 없어 합에 들어가지 않는다.
 - **에이전트 권한**: claude `-p --output-format stream-json --verbose --permission-mode dontAsk --tools … --allowedTools … --json-schema … --model … [--effort …]`. 도구는 구현·수정 `Read, Edit, Write, Bash, Glob, Grep`, 검증 `Read, Bash, Glob, Grep`, 중재 `Read, Glob, Grep`. Bash가 있으면 `git commit·push·reset·checkout·switch·restore·stash·rebase·merge·clean·add·rm`을 `--disallowedTools`로 거부한다. codex `exec -m … [-c model_reasoning_effort=…] -s workspace-write(구현·수정) | read-only(검증·중재) -C <격리 사본> --skip-git-repo-check --color never --json --output-schema … -o … -`. 지시문은 표준 입력으로 보낸다.
 - **다시 시도**: BLOCKED 작업을 막힌 단계부터 이어 간다(이미 채택된 호출은 되풀이하지 않음). 작업 파일·한도는 바꿀 수 없다.
 - **재시작**: 서버가 시작할 때와 목록 요청 때(5초에 한 번) 실행하던 프로세스가 죽은 RUNNING 작업을 BLOCKED(`restart`)로 바꾸고, 남은 에이전트 프로세스 그룹은 리더의 시작 시각이 기록과 같을 때만 정리한다.
+
+## 린트 관문
+
+작업 파일에 `lint`가 있으면, 어떤 회차의 중재가 고칠 것을 남기지 않았을 때(원래 READY가 되는 때) 앱이 READY 전에 린트를 돌린다. 이번 변경이 만든 **새 위반**이 없을 때만 READY다.
+
+- **실행**: 같은 명령을 시작 상태(`refs/logpose/start`)의 별도 사본(`<데이터 폴더>/work/<id>.lint-start`, 격리 사본을 건드리지 않고 끝나면 지움. 작업 트리와 index는 시작 상태, HEAD는 격리 사본처럼 작업을 만들 때의 원본 HEAD 커밋이라 HEAD 대비 차이를 보는 명령도 두 사본에서 같게 돈다. 원본에 커밋이 없었으면 HEAD도 커밋이 없다)과 격리 사본(결과)에서 각각 `/bin/sh -c`로 돌린다. 시작 상태 결과는 작업당 한 번 구해 다시 쓴다. 두 실행 모두 검사 명령처럼 호출(역할 `lintStart`·`lint`, 명령·출력 로그)로 남고 `callTimeoutMin`·중단을 따른다. 명령을 띄울 수 없거나 exit 126·127이거나 신호로 끝나면(출력이 잘렸을 수 있어서) BLOCKED(`lint`)이고, 다시 시도하면 그 단계부터 한다(이미 구한 시작 상태 결과는 다시 쓴다). 시간 초과·중단은 다른 호출처럼 `timeout`·ABORTED다.
+- **격리 사본은 그대로여야 한다**: 결과 쪽 린트를 돌리기 직전과 끝난 직후에 격리 사본이 그 회차의 가져오기 대상 트리와 같은지 확인한다. 다르면(린트가 파일을 고치거나 캐시·보고서 파일을 남김) 또는 확인할 수 없으면 BLOCKED(`lint`)이고 가져오기 대상은 바꾸지 않는다. 다시 시도해도 실행 전 확인을 다시 하므로, 린트 명령은 격리 사본에 아무것도 쓰지 않게 한다(캐시는 끄거나 무시 규칙에 걸리는 곳에).
+- **새 위반 판정**: 출력(stdout·stderr)의 비어 있지 않은 줄 하나가 위반 하나다. 비교 전에 줄에서 위치 필드의 줄·열 번호(`:12`, `:12:5`처럼 콜론 뒤 숫자로, 바로 뒤가 `:`·공백·`]`·`)`·`,`·줄 끝인 첫 자리)와 끝 공백을 지운다. 파일명 속 콜론·숫자(`src/port:1.c:12: …`의 `port:1.c`)와 위치 필드 뒤의 메시지는 그대로 둔다. 두 실행은 서로 다른 폴더에서 돌므로, 그 실행의 사본 루트를 가리키는 절대 경로(실행 경로와 심볼릭 링크를 푼 실제 경로 모두)도 비교 전에 저장소 상대 경로로 바꾼다(`<사본>/src/a.c` → `src/a.c`). 루트 바로 뒤가 `/`·줄 끝·경로에 쓰지 않는 글자일 때만 바꾸므로 `<사본>-old/a.c`처럼 이름만 비슷한 바깥 경로는 그대로다. 시작 상태 결과에는 그 사본 루트를 함께 보관해 다시 시도·다음 회차에도 같은 비교 키를 만든다. 정규화한 줄마다 결과 쪽 개수가 시작 상태 개수보다 많은 만큼이 새 위반이다. 종료 코드는 판정에 쓰지 않는다(위반이 있으면 0이 아닌 도구가 많다). 시작 상태에도 있던 위반(기존 위반)은 기록만 한다(개수, 호출의 결과 파일). 줄 원문은 줄 구분자로만 나누고 앞뒤 공백·탭을 그대로 두어 수정 지시·현황판·`lp status`에 그대로 보인다(공백뿐인 줄은 뺀다).
+- **새 위반이 있으면**: 회차가 `maxRounds` 미만이면 다음 회차를 열고, 수정 단계가 새 위반 줄(원문 그대로, 줄 번호 포함)을 고칠 항목으로 받는다. 그 회차도 검사 → 검증 → 중재를 거쳐 다시 관문에 온다. 회차가 상한이면 LIMIT이고 남은 새 위반은 남은 것 목록에 원문으로 보인다.
+- **명령 쓰는 법**: 위반을 한 줄에 하나씩, 파일·줄 번호·규칙·메시지를 함께 찍게 한다. 도구별 출력 형식(SARIF 등)은 해석하지 않는다. 진행 표시·요약 줄도 위반 한 줄로 세므로 끄거나 거른다. 예: cppcheck MISRA 애드온 `cppcheck --addon=misra --quiet --template='{file}:{line}: {id} {message}' src`는 위반마다 `src/filter.c:21: misra-c2012-10.4 Unpermitted operand types in arithmetic conversion` 같은 한 줄을 찍는다
 
 ## 앱이 계산하는 것
 
@@ -135,7 +148,7 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
   - `review` 조건: 판정 셋(검사·검증1·검증2). 하나라도 `unmet`이거나 그 회차 중재가 이 조건의 차단 지적에 fix를 냈으면 `unmet`, 셋 다 `met`이면 `met`, 그 밖(아직, `unknown` 포함)은 `checking`. 증거 n/3 = 받은 판정 수.
 - **지적의 일생**: 검증 → 중재 판정 → 수정 항목 → 다음 회차의 검사·검증. 지금 상태: `pending` 중재 전, `held` 보류, `recorded` 기록만, `open` 수정 대기, `applied` 조건 없는 지적의 수정이 반영됨, `checking` 재확인 중, `resolved` 다음 회차에 그 조건 충족, `unresolved` 다음 회차에도 미충족.
 - **회차 요약**: 풀려던 것(1회차는 조건 전체, 그 뒤는 수정 항목), 거친 단계(호출·시간·비용), 결과(조건 변화, 새 지적·차단 수, 수정 항목 수, 끝).
-- **남은 것**: 통합 준비됨까지(지금 회차에서 아직 오지 않은 판정, 마지막 중재의 fix 지적)와 조건 밖으로 남는 것(보류·기록만·비차단·범위 밖 지적).
+- **남은 것**: 통합 준비됨까지(지금 회차에서 아직 오지 않은 판정, 마지막 중재의 fix 지적, `lint`가 있으면 마지막 중재 회차의 린트 결과에서 새 위반 줄 — 그 회차가 중재의 수정 항목 때문에 린트 없이 끝났으면 앞 회차 린트 결과는 넣지 않는다)와 조건 밖으로 남는 것(보류·기록만·비차단·범위 밖 지적).
 
 ## 현황판 읽는 법
 
@@ -143,9 +156,9 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 
 - **왼쪽**: 저장소(작업 파일의 `repo`)마다 묶음 하나와 그 밑의 작업(상태·회차·작업 id·조건 충족 수). 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위. 묶음 제목은 저장소 이름(겹치면 상위 폴더까지), 마우스를 올리면 저장소 경로.
 - **요약과 원문**: 판정 근거·지적·중재 이유·수정 지시는 에이전트가 쓴 한 줄 요약(`brief`)으로 보인다. 글 끝에 ▸가 있으면 원문이 따로 있다: 마우스를 올리면 툴팁으로, 누르거나 키보드(Tab → Enter·Space)로 펼치면 그 아래에 전체가 보인다. `brief`가 없는 예전 작업은 원문 첫 줄을 60자에서 잘라 보인다. 펼친 칸은 다시 읽어도 열려 있다.
-- **맨 위**: 제목과 메타 한 줄(작업 id·상태·회차 n/최대·경과·비용), **지금** 칸 — 조건 충족 수, 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch).
+- **맨 위**: 제목과 메타 한 줄(작업 id·상태·회차 n/최대·경과·비용), **지금** 칸 — 조건 충족 수, 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch). `lint`가 있는 작업은 **린트** 한 줄(마지막 린트 결과 "새 위반 n · 기존 위반 m · k회차" 또는 "아직 안 돎")이 더 보이고, 새 위반이 있으면 펼쳐서 줄 원문을 본다.
 - **완료 조건**: 조건마다 한 줄 — 지금 상태, 증거 n/m, 지금 회차의 검사·검증1·검증2. 줄을 펼치면 조건 원문, 그 조건의 과정(시각순: 구현의 시험, 검사, 검증 판정·지적, 중재, 수정 지시)과 연결된 파일(누르면 diff).
-- **통합 준비됨까지 남은 것**: 기다리는 판정과 아직 풀리지 않은 수정 항목. "조건 밖으로 남는 것 n건"(보류·기록·비차단·범위 밖)은 접힌 칸.
+- **통합 준비됨까지 남은 것**: 기다리는 판정과 아직 풀리지 않은 수정 항목, 린트 새 위반(줄 원문). "조건 밖으로 남는 것 n건"(보류·기록·비차단·범위 밖)은 접힌 칸.
 - **지적**: 지금 손이 가는 것(중재 전·수정 대기·재확인 중·해결 안 됨)만. 전체 표(조건·위치·출처·중재 판정·지금)는 "지적 전체 n건" 접힌 칸. 요약을 누르면 원문이 펼쳐지고, 번호를 누르면 상세 패널이 열린다.
 - **회차**: 회차마다 한 줄(시간·거친 단계·비용). 펼치면 풀려던 것, 한 일, 중재, 단계(누르면 그 호출), 결과.
 - 접힌 칸: **지금 실행 중**(실시간 출력), **기록**(호출 전체, 최근 먼저).
@@ -167,7 +180,7 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
 | --- | --- |
 | `GET /api/tasks` | `{tasks: [{id, title, repo, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, usdUnknown, callCount, createdAt, updatedAt, actions}]}` (`actions`: 그 상태에서 할 수 있는 동작 `[{op, mode?, label}]`, `headline.actions`와 같음) |
 | `POST /api/tasks` (작업 파일) | 201 `{id, status: "RUNNING"}`. 작업 파일 오류는 400 `{error, errors: [{field, message}]}` |
-| `GET /api/tasks/:id` | 목록 한 줄 + `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작), `changes`, `imported` |
+| `GET /api/tasks/:id` | 목록 한 줄 + `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작), `changes`, `imported`, `lint`(`lint`가 없는 작업은 `null`, 있으면 `{command, ran, round, call, new, existing, text, lines}`: 마지막 린트 결과와 새 위반 줄 원문) |
 | `GET /api/tasks/:id/calls/:n` | `{call, prompt, result, raw, lines}` (`lines`: 로그 끝 64KiB) |
 | `GET /api/tasks/:id/diff[?file=]` | `{files: [{path, status, add, del, conditions}], add, del, tree, file, patch, truncated}` (시작 상태 대비, 마지막으로 저장된 회차까지) |
 | `POST /api/tasks/:id/abort` | RUNNING·BLOCKED → 200 목록 한 줄. `status`는 중단 처리 뒤의 실제 상태: BLOCKED는 바로 ABORTED, RUNNING은 엔진이 멈춘 뒤의 상태(보통 ABORTED, 프로세스 정리를 확인하지 못하면 BLOCKED(`reap`), 그 사이 끝났으면 그 상태) |
@@ -186,6 +199,7 @@ READY·LIMIT → 가져오기 (patch | branch) → DONE
   tasks/<id>/calls/<n>.json       구조화 반환 (해석 실패면 원문)
   tasks/<id>/calls/<n>.schema.json, <n>.out.txt   codex의 --output-schema 파일과 -o 마지막 메시지
   work/<id>/                      격리 사본 (git 저장소)
+  work/<id>.lint-start/           린트 관문의 시작 상태 사본 (시작 상태 린트를 돌리는 동안만)
 ```
 
 작업 id는 `T-0001`부터 차례로 붙는다. 데이터 폴더가 대상 저장소 안에 있으면 그 경로는 원본 지문에서 뺀다.

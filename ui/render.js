@@ -20,7 +20,7 @@ export function clock(iso) {
 const short = (sha) => (sha ? String(sha).slice(0, 7) : '—');
 
 // ───────────── 라벨 ─────────────
-export const ROLE_KO = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재' };
+export const ROLE_KO = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
 const CALL_KO = { running: '진행 중', ok: '완료', invalid: '형식 오류', failed: '실패', timeout: '시간 초과', aborted: '중단', interrupted: '끊김', blocked: '진행 불가' };
 const COND = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], checking: ['확인 중', 'run'], 'n/a': ['시작 전', 'none'] };
 const STATUS_TONE = { RUNNING: 'run', READY: 'ok', DONE: 'ok', LIMIT: 'bad', BLOCKED: 'bad', ABORTED: 'none' };
@@ -98,6 +98,16 @@ export function header(d) {
   return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div></div>`;
 }
 
+/** 마지막 린트 결과 한 줄: "새 위반 n · 기존 위반 m · k회차". 새 위반 줄 원문은 펼치기 안에. 린트가 없는 작업이면 '' */
+export function lintLine(d, { open } = {}) {
+  const L = d.lint;
+  if (!L) return '';
+  const shown = L.ran ? `${L.text} · ${L.round}회차` : L.text;
+  // 펼친 칸은 줄 원문 그대로(앞뒤 공백·탭 포함): 다듬지 않고 공백을 보존하는 칸에 넣는다
+  const body = L.lines.length ? fold('lint:new', open, esc(shown), `<pre class="lintraw">${esc(L.lines.join('\n'))}</pre>`) : `<span>${esc(shown)}</span>`;
+  return `<div class="kv2"><span class="k">린트</span><div class="${L.new ? 'lint bad' : 'lint'}">${body}</div></div>`;
+}
+
 export function nowBox(d, { open } = {}) {
   const h = d.headline;
   const buttons = h.actions
@@ -107,7 +117,7 @@ export function nowBox(d, { open } = {}) {
 <div class="nowh"><div class="big">조건 충족 ${d.met} / ${d.total} <span class="sub">확인 중 ${d.checking} · 미충족 ${d.unmet}</span></div>${buttons ? `<div class="actions">${buttons}</div>` : ''}</div>
 <div class="kv2"><span class="k">지금 기다리는 것</span><ul class="plain">${h.waits.map((w, i) => `<li>${more(w, `wait:${i}`, open)}</li>`).join('')}</ul></div>
 <div class="kv2"><span class="k">다음 단계</span><span>${esc(h.next)}</span></div>
-</section>`;
+${lintLine(d, { open })}</section>`;
 }
 
 // ───────────── diff ─────────────
@@ -189,6 +199,7 @@ function stepLine(r) {
     last.check && say('check', ` ${last.check.brief}`),
     revs.length && (revs.length === 2 && revs.every((k) => last[k].status === 'ok') ? '검증 2' : revs.map((k) => say(k, ' 완료')).join(', ')),
     last.med && say('med', `: 수정 ${r.result.fixes ?? 0}건`),
+    last.lint && say('lint', ` ${last.lint.brief}`),
   ]
     .filter(Boolean)
     .join(' → ');
@@ -212,7 +223,7 @@ export function roundText(d, r) {
     .concat(r.pending.map((p) => `${ROLE_KO[p] || p} 대기`));
   const changes = changeText(r);
   return [
-    ['풀려던 것', r.aimed.kind === 'impl' ? '완료 조건 전체 (첫 구현)' : r.aimed.fixes.map((f) => `${fixName(f)} ${full(f.say)}`).join('\n')],
+    ['풀려던 것', r.aimed.kind === 'impl' ? '완료 조건 전체 (첫 구현)' : [...r.aimed.fixes.map((f) => `${fixName(f)} ${full(f.say)}`), ...(r.aimed.lint || []).map((l) => `린트 새 위반 ${l}`)].join('\n')],
     ['한 일', r.work && full(r.work)],
     ['중재', r.med && full(r.med)],
     ['단계', steps.join(' → ')],
@@ -232,7 +243,7 @@ export function roundList(d, { open } = {}) {
       const aimed =
         r.aimed.kind === 'impl'
           ? '완료 조건 전체 (첫 구현)'
-          : `<ul class="plain">${r.aimed.fixes.map((f) => bullet(f.say, `${key}:${f.id}`, open, { pre: esc(fixName(f)) })).join('')}</ul>`;
+          : `<ul class="plain">${r.aimed.fixes.map((f) => bullet(f.say, `${key}:${f.id}`, open, { pre: esc(fixName(f)) })).join('')}${lintBullets(r.aimed.lint, `${key}:lint`, open)}</ul>`;
       const steps = r.steps
         .map((s) => `<span>${callLink(s.n, stepName(s))} ${s.status === 'running' ? tag('진행 중', 'run') : esc(s.brief)}${s.ms != null ? ` <span class="sub">${esc(dur(s.ms))}</span>` : ''}</span>`)
         .concat(r.pending.map((p) => `<span class="sub">${esc(ROLE_KO[p] || p)} 대기</span>`))
@@ -255,6 +266,18 @@ export function roundList(d, { open } = {}) {
     .join('');
   return `<section class="block" aria-label="회차"><h2>회차</h2>${rows ? `<div class="rounds">${rows}</div>` : '<div class="small sub">아직 회차 없음</div>'}</section>`;
 }
+
+const LINT_SHOWN = 5;
+/** 린트 위반 줄 하나: 원문 그대로(앞뒤 공백·탭 포함, 다듬지 않음). 길면 앞부분만 보이고 펼치면 전체 */
+function lintRaw(line, key, open) {
+  const l = String(line ?? '');
+  const shown = cut(l);
+  if (shown === l) return `<span class="lintln">${esc(l)}</span>`;
+  return `<details class="more" data-key="${esc(key)}"${openAttr(open, key)}><summary class="lintln" title="${esc(l)}">${esc(shown)}</summary><div class="full lintln">${esc(l)}</div></details>`;
+}
+/** 린트 새 위반 줄들: 한 줄 불릿(원문 그대로, 길면 펼치기) */
+const lintBullets = (lines, key, open) =>
+  (lines || []).map((l, i) => `<li><div class="bi"><span class="pre">린트 새 위반</span>${lintRaw(l, `${key}:${i}`, open)}</div></li>`).join('');
 
 // ───────────── 남은 것 ─────────────
 export function remainingLists(d, { open } = {}) {
@@ -282,6 +305,12 @@ export function remainingLists(d, { open } = {}) {
     const conds = uniq(ls.map((l) => l.condition).filter(Boolean)).join('·');
     const now = uniq(ls.map((l) => l.now)).map((s) => tag(d.findings.find((f) => f.now === s)?.nowLabel || s, NOW_TONE[s] || 'none'));
     toReady.push(bullet(ls[0].fix?.say ?? ls[0].say, `left:${id}`, open, { meta: [findingLink(ls[0].id, id), esc(conds), ...now].filter(Boolean).join(' · ') }));
+  }
+  // 린트 새 위반: 지금 채택된 중재 회차의 린트 결과 줄마다 원문 (READY·DONE이면 서버가 비워 보낸다). 많으면 앞 몇 줄만, 나머지는 접힌 칸
+  const lintLeft = (R.toReady.lint || []).map((x) => x.line);
+  toReady.push(lintBullets(lintLeft.slice(0, LINT_SHOWN), 'left:lint', open));
+  if (lintLeft.length > LINT_SHOWN) {
+    toReady.push(`<li>${fold('left:lint:all', open, `린트 새 위반 전체 ${lintLeft.length}줄`, `<ul class="plain">${lintBullets(lintLeft, 'left:lint:all', open)}</ul>`)}</li>`);
   }
   if (d.status === 'BLOCKED') toReady.push(`<li>${esc(`막힘 해결 뒤 다시 시도${d.blocked ? ` (${d.blocked.label})` : ''}`)}</li>`);
   const outside = R.outside.map((l) => bullet(l.say, `outside:${l.id}`, open, { meta: [findingLink(l.id), esc(l.condition ?? '조건 없음'), esc(WHY_KO[l.why] || l.why)].join(' · ') }));
@@ -355,6 +384,7 @@ ${row('목적', t.purpose)}
 ${row('비범위', t.nonScope.join(', ') || '없음', { value: t.nonScope.join('\n') })}
 ${row('소유 경로', t.owned.join(' · '), { value: t.owned.join('\n'), cls: 'm' })}
 ${row('검사 명령', t.check, { cls: 'm' })}
+${t.lint ? row('린트 명령', t.lint, { cls: 'm' }) : ''}
 </dl></section>
 <section><h2>역할 · 한도</h2><dl>
 ${['impl', 'rev1', 'rev2', 'med'].map((r) => row(ROLE_KO[r], role(r))).join('\n')}
@@ -413,7 +443,7 @@ export function callPanel(cd, { open } = {}) {
   const shell = c.kind === 'shell';
   const line = [
     tag(CALL_KO[c.status] || c.status, c.status === 'ok' ? 'ok' : live ? 'run' : 'bad'),
-    esc(shell ? '검사 명령' : c.model),
+    esc(shell ? (c.role === 'check' ? '검사 명령' : '린트 명령') : c.model),
     esc(c.effort),
     esc(live ? `시작 ${clock(c.startedAt)}` : dur(c.ms)),
     !shell && !live && esc(c.usd != null ? `$${c.usd.toFixed(2)}` : '비용 미상'),
@@ -425,6 +455,8 @@ export function callPanel(cd, { open } = {}) {
     c.errorSay ? bullet(c.errorSay, k('error'), open) : '',
     c.digest ? digestBullets(c.digest, k, open) : '',
     c.role === 'check' && cd.result ? `<li>검사 ${cd.result.pass ? tag('통과', 'ok') : tag('실패', 'bad')} (exit ${esc(cd.result.exit)})</li>` : '',
+    c.role === 'lintStart' && cd.result ? `<li>시작 상태 위반 ${esc(cd.result.total)}줄 (exit ${esc(cd.result.exit)}, 종료 코드는 판정에 쓰지 않음)</li>` : '',
+    c.role === 'lint' && cd.result ? `<li>${tag(`새 위반 ${(cd.result.new || []).length}`, (cd.result.new || []).length ? 'bad' : 'ok')} · 기존 위반 ${esc(cd.result.existing)} (exit ${esc(cd.result.exit)}, 종료 코드는 판정에 쓰지 않음)</li>${lintBullets(cd.result.new, k('lint'), open)}` : '',
   ].join('');
   return `<div class="ph"><div class="small sub">${c.round}회차 › ${esc(ROLE_KO[c.role] || c.role)}${c.attempt > 1 ? ` (재시도 ${c.attempt})` : ''}</div><h2>${esc(ROLE_KO[c.role] || c.role)} 호출 #${c.n}</h2></div>
 <ul class="plain digest">${bullets}</ul>

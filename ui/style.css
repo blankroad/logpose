@@ -193,3 +193,6 @@ details.fold > *:not(summary) { margin-top: 8px; }
   .story { grid-template-columns: minmax(0, 1fr); padding-left: 16px; }
   .kv2 { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+/* 린트 위반 줄: 원문 그대로 (앞뒤 공백·탭 보존) */
+.lintln { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; tab-size: 4; }
+pre.lintraw { margin: 4px 0 6px; tab-size: 4; }

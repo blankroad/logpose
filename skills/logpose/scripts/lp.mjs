@@ -78,7 +78,7 @@ const dur = (ms) => (ms == null ? '-' : ms < 60_000 ? `${Math.round(ms / 1000)}s
 const COND = { met: '충족', unmet: '미충족', checking: '확인 중', 'n/a': '-' };
 const JUDGE = { met: '✓', unmet: '✗', unknown: '?' };
 const judge = (v) => (v == null ? '·' : JUDGE[v] || v);
-const ROLE = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재' };
+const ROLE = { impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
 const screen = (id) => (id ? `${base}/#/${id}` : base);
 
 function actionLine(id, a) {
@@ -98,6 +98,8 @@ function show(d) {
   if (d.imported) out.push(`가져옴: ${d.imported.mode === 'branch' ? `브랜치 ${d.imported.branch}` : `작업 트리에 적용 (${(d.imported.files || []).join(', ') || '변경 없음'})`}`);
   out.push(`지금: ${h.waiting || '-'}`);
   if (h.next) out.push(`다음: ${h.next}`);
+  // 린트 관문(작업에 lint가 있을 때만): 마지막 린트 결과 한 줄
+  if (d.lint) out.push(`린트: ${d.lint.ran ? `${d.lint.text} (${d.lint.round}회차, 호출 #${d.lint.call})` : d.lint.text} — 명령 ${d.lint.command}`);
 
   const met = d.conditions.filter((c) => c.now.status === 'met').length;
   out.push('', `완료 조건 (충족 ${met}/${d.conditions.length}) — 판정 ✓ 충족 · ✗ 미충족 · ? 판정 없음 · · 아직`);
@@ -118,9 +120,12 @@ function show(d) {
   const toReady = [
     ...R.toReady.waiting.map((w) => [w.id, '판정 대기', w.missing.map((m) => ROLE[m] || m).join('·')]),
     ...R.toReady.openFixes.map((l) => [l.id, `${l.condition ?? '-'} 수정 대기`, one(`${l.fix ? `${l.fix.id}: ${l.fix.instruction}` : l.text}`)]),
+    ...(R.toReady.lint || []).map((x, i) => [`L${i + 1}`, `린트 새 위반 (${x.round}회차)`, x.line]),
   ];
   out.push('', `남은 것 — 통합 준비됨까지${R.now.running.length ? ` (진행 중: ${R.now.running.map((r) => ROLE[r] || r).join('·')})` : ''}`);
   out.push(toReady.length ? table(['항목', '상태', '내용'], toReady) : '(없음)');
+  // 린트 새 위반 원문: 린트 출력 줄 그대로 (사용자에게 인용할 때는 이 절을 쓴다)
+  if (d.lint?.lines.length) out.push('', `린트 새 위반 원문 (${d.lint.round}회차)`, ...d.lint.lines);
   const WHY = { hold: '보류', record: '기록만', nonblocking: '비차단', outOfScope: '범위 밖', blocking: '차단(중재 전)' };
   out.push('', '남은 것 — 조건 밖으로 남는 것');
   out.push(R.outside.length ? table(['지적', '조건', '구분', '출처', '내용'], R.outside.map((l) => [l.id, l.condition ?? '-', WHY[l.why] || l.why, `${l.round}회차 ${ROLE[l.source] || l.source}`, one(l.text)])) : '(없음)');

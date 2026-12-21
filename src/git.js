@@ -118,6 +118,13 @@ export function stateDiff(root, a, b) {
   return out;
 }
 
+/** 저장소의 객체 형식 (sha1 | sha256). 알 수 없으면 오류 */
+export function objectFormat(root) {
+  const f = git(root, ['rev-parse', '--show-object-format']).stdout.trim();
+  if (!/^sha(1|256)$/.test(f)) throw new Error(`저장소 객체 형식을 알 수 없음 (${f || '빈 출력'})`);
+  return f;
+}
+
 export function commonDir(root) {
   return path.resolve(root, git(root, ['rev-parse', '--git-common-dir']).stdout.trim());
 }
@@ -186,4 +193,30 @@ export function applyPatch(root, patch, { check = false } = {}) {
 /** 격리 사본의 ref를 원본의 브랜치로 가져온다 (현재 브랜치·HEAD·index·작업 트리는 그대로) */
 export function fetchBranch(origin, ws, srcRef, dstRef) {
   git(origin, ['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--', ws, `${srcRef}:${dstRef}`]);
+}
+
+/**
+ * src 저장소의 ref(예: refs/logpose/start) 상태를 dir에 별도 사본으로 펼친다: 새 저장소에 그 ref만 가져와 작업 트리와 index를 ref의 tree로 채운다.
+ * HEAD는 headCommit(작업 생성 때 원본 HEAD 커밋)에 분리한다: 격리 사본처럼 HEAD 대비 index 차이가 작업 생성 전 바뀐 파일이 되게.
+ * headCommit이 없으면(시작 커밋이 없는 저장소) HEAD도 커밋이 없는 상태로 둔다. headCommit 객체가 ref를 따라 오지 않았으면 이 사본으로 따로 가져온다.
+ * src는 읽기만 한다(가져오기는 src 쪽에 아무것도 쓰지 않는다). src의 info/exclude도 복사한다. dir에 있던 것은 지운다.
+ * 새 저장소는 src와 같은 객체 형식(sha1·sha256)으로 만든다: git 기본 형식이 달라도 src의 객체를 가져올 수 있게.
+ */
+export function checkoutCopy(src, dir, ref, headCommit = null) {
+  const format = objectFormat(src);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, ['-c', 'init.defaultBranch=main', 'init', '-q', `--object-format=${format}`]);
+  git(dir, ['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--', src, `+${ref}:${ref}`]);
+  const ex = path.join(commonDir(src), 'info', 'exclude');
+  if (fs.existsSync(ex)) {
+    fs.mkdirSync(path.join(dir, '.git', 'info'), { recursive: true });
+    fs.copyFileSync(ex, path.join(dir, '.git', 'info', 'exclude'));
+  }
+  git(dir, ['read-tree', '-u', '--reset', ref]);
+  if (!headCommit) return; // HEAD는 init 그대로(아직 커밋이 없는 브랜치)
+  if (git(dir, ['cat-file', '-e', `${headCommit}^{commit}`], { allowFail: true }).status !== 0) {
+    git(dir, ['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--', src, `+${headCommit}:refs/logpose/base`]);
+  }
+  git(dir, ['update-ref', '--no-deref', 'HEAD', headCommit]);
 }
