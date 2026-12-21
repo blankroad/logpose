@@ -1,4 +1,4 @@
-// 현황판 동작: 목록·상세 폴링(진행 중이면 2초), 해시 #/<id>, 펼침 유지, 상세 패널(Esc·닫기), 진행 중 출력, 우클릭 메뉴(항목 계산은 menu.js).
+// 현황판 동작: 목록·상세 폴링(진행 중이면 2초 — 상태 상자의 경과·라이브 활동도 이 주기로), 해시 #/<id>, 펼침 유지, 상세 패널(Esc·닫기), 진행 중 출력, 우클릭 메뉴(항목 계산은 menu.js).
 import { menuHtml, menuItems, place, rightClick } from './menu.js';
 import * as R from './render.js';
 
@@ -49,13 +49,16 @@ function markDrawing() {
   requestAnimationFrame(() => requestAnimationFrame(() => drawing--));
 }
 
-/** 내용을 바꾸고, 키보드 초점이 접힌 칸의 제목(summary)에 있었으면 같은 칸으로 돌려준다 */
+/**
+ * 내용을 바꾸고, 키보드 초점이 이 칸 안의 접힌 칸 제목(summary)이나 동작 버튼(중단 등)에 있었으면 새로 그린 같은 것으로 돌려준다
+ * (경과·활동이 2초마다 바뀌어 상태 상자를 다시 그려도 중단 버튼의 초점이 남는다). 이 칸 밖의 초점은 건드리지 않는다
+ */
 function replace(el, html) {
   markDrawing();
   const a = document.activeElement;
-  const key = a?.tagName === 'SUMMARY' && el.contains(a) ? a.parentElement.dataset.key : null;
+  const back = a && a !== el && el.contains(a) ? R.focusKey(a.tagName, a.dataset, a.parentElement?.dataset) : null;
   el.innerHTML = html;
-  if (key) el.querySelector(`details[data-key="${CSS.escape(key)}"] > summary`)?.focus({ preventScroll: true });
+  if (back) el.querySelector(back)?.focus({ preventScroll: true });
 }
 
 const setHtml = (el, key, html) => {
@@ -85,6 +88,9 @@ function draw() {
   const running = S.list.filter((t) => t.status === 'RUNNING').length;
   $('#sum').textContent = `작업 ${S.list.length} · 진행 중 ${running}`;
   $('#upd').textContent = `${location.host} · 갱신 ${R.clock(new Date().toISOString())}`;
+  // 변경 파일이 없으면 오른쪽 열을 접어 본문에 폭을 돌려준다
+  const layout = ['layout', S.id && S.detail ? R.layoutClass(S.detail) : ''].filter(Boolean).join(' ');
+  if ($('.layout').className !== layout) $('.layout').className = layout;
   if (!S.id) {
     setHtml($('#main'), 'main', `<p class="placeholder">${S.list.length ? '왼쪽에서 작업을 고른다.' : '작업이 없다. 에이전트가 lp create로 만든다.'}</p>`);
     setHtml($('#aside'), 'aside', '');
@@ -120,7 +126,7 @@ async function refresh() {
         S.detail = null;
         setHtml($('#main'), 'main', `<p class="placeholder">작업 없음: ${R.esc(S.id)}</p>`);
       }
-      if (S.detail) await pullRunningLogs();
+      if (S.detail && S.open.has('running')) await pullRunningLogs(); // 상태 상자의 활동 줄은 상세에 실려 온다. 원문 줄은 펼쳤을 때만
     }
     draw();
   } catch (e) {

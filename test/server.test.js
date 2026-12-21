@@ -8,7 +8,7 @@ import path from 'node:path';
 import * as E from '../src/engine.js';
 import { load } from '../src/store.js';
 import { startServer } from '../src/server.js';
-import { alive, allMet, BIN, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir, waitFor } from './helpers.js';
+import { alive, allMet, BIN, implOk, makeRepo, medNone, setupFake, sleep, taskFile, tmpdir, waitFor } from './helpers.js';
 import { twoRounds } from './v2-fixture.js';
 
 const H = { 'x-todo-client': '1', 'content-type': 'application/json' };
@@ -213,6 +213,28 @@ test('6: 진행 중 호출의 출력은 호출 상세를 다시 읽으면 늘어
   assert.deepEqual(d.changes.files, []);
   r = await api(s.base, `/api/tasks/${id}/diff`);
   assert.deepEqual([r.json.files, r.json.patch], [[], '']);
+  assert.equal((await api(s.base, `/api/tasks/${id}/abort`, { method: 'POST', body: {} })).json.status, 'ABORTED');
+});
+
+test('L3 C9: 상세의 상태 상자 줄 — 실행 중 호출의 최근 활동(상대 경로)과 마지막 활동 시각은 다시 읽어도 그대로', async (t) => {
+  const s = await setup({ ...twoRounds(), impl: { result: implOk(), write: { 'c1.txt': '1\n' }, sleepMs: 30000 } });
+  t.after(() => s.srv.close());
+  const { id } = (await api(s.base, '/api/tasks', { method: 'POST', body: taskFile(s.repo) })).json;
+  const log = path.join(s.data, 'tasks', id, 'calls', '1.log');
+  await waitFor(() => fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('작업 중'));
+  let d = (await api(s.base, `/api/tasks/${id}`)).json;
+  fs.appendFileSync(log, `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: path.join(d.workspace, 'src', 'store.js') } }] } })}\n`);
+  d = (await api(s.base, `/api/tasks/${id}`)).json;
+  const [line] = d.headline.live;
+  assert.equal(line.text, '구현 중');
+  assert.ok(line.elapsedMs >= 0);
+  const a = line.calls[0].activity;
+  assert.deepEqual(a.steps.map((x) => x.text), ['작업 중', 'src/store.js 읽음']);
+  assert.ok(a.idleMs >= 0 && a.idleMs < 5000);
+  await sleep(1100);
+  const again = (await api(s.base, `/api/tasks/${id}`)).json.headline.live[0].calls[0].activity;
+  assert.equal(again.lastAt, a.lastAt, '같은 로그를 다시 읽어도 갱신되지 않음');
+  assert.ok(again.idleMs >= a.idleMs + 1000);
   assert.equal((await api(s.base, `/api/tasks/${id}/abort`, { method: 'POST', body: {} })).json.status, 'ABORTED');
 });
 

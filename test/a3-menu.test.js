@@ -38,8 +38,8 @@ test('2: 저장소 묶음 — 경로 복사', () => {
 test('3: 작업 — 열기·ID 복사 뒤에 그 상태의 동작, 되돌리기 어려운 것은 구분선 아래, 그 작업 ID로', () => {
   const want = {
     RUNNING: ['열기', '작업 ID 복사', '-', '중단'],
-    READY: ['열기', '작업 ID 복사', '-', '가져오기 (patch)', '가져오기 (branch)'],
-    LIMIT: ['열기', '작업 ID 복사', '-', '가져오기 (patch)', '가져오기 (branch)'],
+    READY: ['열기', '작업 ID 복사', '-', '원본에 적용(patch)', '별도 브랜치로(branch)'],
+    LIMIT: ['열기', '작업 ID 복사', '-', '원본에 적용(patch)', '별도 브랜치로(branch)'],
     BLOCKED: ['열기', '작업 ID 복사', '다시 시도', '-', '중단'],
     ABORTED: ['열기', '작업 ID 복사'],
     DONE: ['열기', '작업 ID 복사'],
@@ -48,7 +48,7 @@ test('3: 작업 — 열기·ID 복사 뒤에 그 상태의 동작, 되돌리기 
   const ctx = { area: 'task', id: 'T-0007', actions: V.listItem(at('READY')).actions };
   assert.deepEqual(pick(ctx, '열기'), { label: '열기', act: 'open-task', id: 'T-0007' });
   assert.equal(pick(ctx, '작업 ID 복사').text, 'T-0007');
-  assert.deepEqual(pick(ctx, '가져오기 (branch)'), { label: '가져오기 (branch)', act: 'action', op: 'import', mode: 'branch', id: 'T-0007' });
+  assert.deepEqual(pick(ctx, '별도 브랜치로(branch)'), { label: '별도 브랜치로(branch)', act: 'action', op: 'import', mode: 'branch', id: 'T-0007' });
 });
 
 test('4: 머리 — ID 복사와 지금 상자와 같은 동작', () => {

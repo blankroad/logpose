@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { changeList, filePatch, targetTree } from './diff.js';
 import * as E from './engine.js';
-import { tailLog } from './events.js';
+import { activityClock, tailLog } from './events.js';
 import * as S from './store.js';
 import * as V from './view.js';
 
@@ -66,6 +66,7 @@ const noTask = (id) => new HttpError(404, { error: `작업 없음: ${id}` });
 export function createHandler({ dataDir } = {}) {
   const dir = S.dataDir(dataDir);
   const runs = new Map();
+  const clock = activityClock(); // 진행 중 호출마다 로그를 이어 읽어 만든 최근 활동 요약과 새 활동을 처음 본 시각 (다시 읽어도 바뀌지 않게)
   let lastRecover = 0;
 
   const load = (id) => {
@@ -115,7 +116,14 @@ export function createHandler({ dataDir } = {}) {
     // /api/tasks/:id
     if (parts.length === 2 && method === 'GET') {
       const st = load(id);
-      return [200, V.taskDetail(st, { changes: changesOf(st) })];
+      const now = Date.now();
+      const live = {};
+      for (const c of st.calls) {
+        const key = `${id}:${c.n}`;
+        if (c.status === 'running') live[c.n] = clock.read(key, S.callPath(dir, id, c.n, 'log'), now, { root: st.workspace });
+        else clock.forget(key);
+      }
+      return [200, V.taskDetail(st, { changes: changesOf(st), now, live })];
     }
     // /api/tasks/:id/diff
     if (parts.length === 3 && parts[2] === 'diff' && method === 'GET') {

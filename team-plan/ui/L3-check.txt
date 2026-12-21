@@ -1,0 +1,6 @@
+F6 통과 · src/view.js · 한 줄 true · 증감 같은 행 true · 말줄임 false · +25 −0
+F6 통과 · test/render.test.js · 한 줄 true · 증감 같은 행 true · 말줄임 false · +8 −0
+F6 통과 · ui/components/status-box/live-activity/recent-activity-summary-renderer.helpers.js · 한 줄 true · 증감 같은 행 true · 말줄임 true · +3 −0
+F6 통과 · ui/render.js · 한 줄 true · 증감 같은 행 true · 말줄임 false · +40 −0
+F6 통과 · ui/style.css · 한 줄 true · 증감 같은 행 true · 말줄임 false · +12 −0
+F5 통과 · Tab으로 중단 초점 true · 5초 뒤(폴링 2회+) 초점 abort · 상태 상자 다시 그림 true · Enter 확인창 ["T-0003를 중단할까? 진행 중 호출의 프로세스를 정리한다."]
