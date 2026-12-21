@@ -26,8 +26,26 @@ export function since(ms) {
   if (s < 3600) return `${Math.floor(s / 60)}m${pad(s % 60)}s`;
   return `${Math.floor(s / 3600)}h${pad(Math.floor((s % 3600) / 60))}m`;
 }
-/** 실행 중 경과: 화면이 그린 뒤 1초마다 app.js가 data-ms 기준으로 다시 쓴다(갱신 주기 2초와 무관하게 1초씩) */
-const tick = (ms) => `<span class="el"${Number.isFinite(ms) ? ` data-ms="${Math.floor(ms)}"` : ''}>${esc(since(ms))}</span>`;
+/** 지금 늘어나는 경과(시계 모양): 4:12 · 1:02:03 */
+export function mss(ms) {
+  if (ms == null || !Number.isFinite(ms)) return '—';
+  const s = Math.floor(ms / 1000);
+  return s < 3600 ? `${Math.floor(s / 60)}:${pad(s % 60)}` : `${Math.floor(s / 3600)}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
+}
+/** 걸린 시간(한국어 단위): 42초 · 9분(분 단위로 반올림) · 1시간 5분. exact면 1분 17초처럼 초까지 */
+export function koDur(ms, { exact = false } = {}) {
+  if (ms == null || !Number.isFinite(ms)) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}초`;
+  if (s < 3600) {
+    if (!exact) return `${Math.round(s / 60)}분`;
+    return s % 60 ? `${Math.floor(s / 60)}분 ${s % 60}초` : `${s / 60}분`;
+  }
+  const m = Math.round(s / 60);
+  return m % 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분` : `${m / 60}시간`;
+}
+/** 실행 중 경과: 화면이 그린 뒤 1초마다 app.js가 data-ms 기준으로 다시 쓴다(갱신 주기 2초와 무관하게 1초씩). data-f="c"는 시계 모양(mss) */
+const tickC = (ms) => `<span class="el" data-f="c"${Number.isFinite(ms) ? ` data-ms="${Math.floor(ms)}"` : ''}>${esc(mss(ms))}</span>`;
 /** 마지막 활동 n초 전 */
 const ago = (ms) => (ms == null || !Number.isFinite(ms) ? '' : ms < 60_000 ? `${Math.floor(ms / 1000)}초 전` : `${Math.floor(ms / 60_000)}분 전`);
 
@@ -72,7 +90,8 @@ export function more(p, key, open) {
 }
 /** 불릿 하나: [앞 표시] 요약(원문) [뒤 정보] */
 const bullet = (say, key, open, { pre = '', meta = '' } = {}) => `<li><div class="bi">${pre ? `<span class="pre">${pre}</span>` : ''}${more(say, key, open)}${meta ? `<span class="meta small sub">${meta}</span>` : ''}</div></li>`;
-const fold = (key, open, summary, body) => `<details class="fold" data-key="${esc(key)}"${openAttr(open, key)}><summary>${summary}</summary>${body}</details>`;
+/** 접힌 칸. run이면 진행 중 화면의 칸(data-run: 카드 모양은 이 칸에만) */
+const fold = (key, open, summary, body, run = false) => `<details class="fold" data-key="${esc(key)}"${run ? ' data-run' : ''}${openAttr(open, key)}><summary>${summary}</summary>${body}</details>`;
 const uniq = (xs) => [...new Set(xs)];
 
 // ───────────── 목록 ─────────────
@@ -112,7 +131,9 @@ export function taskList(list, selected) {
 
 // ───────────── 맨 위 ─────────────
 export function header(d) {
-  const meta = [esc(d.id), tag(d.statusText, STATUS_TONE[d.status] || 'none'), `${d.round}/${d.maxRounds}회차`, `경과 ${esc(dur(d.elapsedMs))}`, esc(money(d.usd, d.usdUnknown))].join(' · ');
+  // 진행 중에는 상태·회차를 단계 띠가 보인다
+  const where = d.status === 'RUNNING' ? [] : [tag(d.statusText, STATUS_TONE[d.status] || 'none'), `${d.round}/${d.maxRounds}회차`];
+  const meta = [esc(d.id), ...where, `경과 ${esc(dur(d.elapsedMs))}`, esc(money(d.usd, d.usdUnknown))].join(' · ');
   return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div></div>`;
 }
 
@@ -126,24 +147,6 @@ export function lintLine(d, { open } = {}) {
   return `<div class="kv2"><span class="k">린트</span><div class="${L.new ? 'lint bad' : 'lint'}">${body}</div></div>`;
 }
 
-/** 실행 중 한 줄(역할·호출 경과) + 호출마다 최근 활동 2~3줄(검사·린트 명령은 출력 마지막 1~2줄)과 마지막 활동 시각 */
-function liveBlock(l) {
-  const acts = l.calls
-    .filter((c) => c.activity)
-    .flatMap((c) => {
-      const who = ROLE_KO[c.role] || c.role;
-      const a = c.activity;
-      if (!a.started) return [`<li class="none"><span>${esc(`${who} · ${a.shell ? '출력' : '첫 활동'} 기다리는 중`)}</span></li>`];
-      return a.steps.map((x, i) => `<li class="${esc(x.tone)}"><span>${esc(`${who} · ${x.text}`)}</span>${i === a.steps.length - 1 && ago(a.idleMs) ? `<span class="ago">마지막 활동 ${esc(ago(a.idleMs))}</span>` : ''}</li>`);
-    });
-  // 호출이 여럿(검증1·2)이면 역할마다 그 호출의 경과: '검증1 5m00s · 검증2 5s 판정 중'
-  const head =
-    l.calls.length > 1
-      ? `${l.calls.map((c) => `${esc(ROLE_KO[c.role] || c.role)} ${tick(c.elapsedMs)}`).join(' · ')} ${esc(l.doing ?? '')}`
-      : `${esc(l.text)} · ${tick(l.elapsedMs ?? l.calls[0]?.elapsedMs)}`;
-  return `<div class="live"><div class="big">${head}</div>${acts.length ? `<ul class="act">${acts.join('')}</ul>` : ''}</div>`;
-}
-
 /** 상단 집계: 조건 표와 같은 기준(충족 · 미충족 · 판정 갈림 · 대기). 0인 것은 뺀다 */
 export function tallyLine(d) {
   const t = d.tally;
@@ -152,19 +155,18 @@ export function tallyLine(d) {
 }
 
 /**
- * 상태 상자: 첫 줄은 지금 실행 중인 역할과 그 호출의 경과(검증1·2는 한 줄), 바로 아래 최근 활동.
- * 끝난 상태(READY·LIMIT·BLOCKED…)는 기다리는 것 대신 종료 사유. 그 아래 조건 집계와(진행 중·막힘이면) 다음 단계.
+ * 상태 상자(끝난 상태: READY·LIMIT·BLOCKED…): 종료 사유, 그 아래 조건 집계와(막힘이면) 다음 단계.
+ * 진행 중이면 지금 칸(nowCalls): 실행 중인 호출마다 칸 하나.
  */
 export function nowBox(d, { open } = {}) {
+  if (d.status === 'RUNNING') return nowCalls(d);
   const h = d.headline;
   const buttons = h.actions
     .map((a) => `<button type="button" class="${a.op === 'abort' ? 'quiet' : a.op === 'import' ? 'primary' : ''}" data-act="action" data-op="${esc(a.op)}"${a.mode ? ` data-mode="${esc(a.mode)}"` : ''}>${esc(a.label)}</button>`)
     .join('');
   const keep = h.actions.some((a) => a.op === 'import') ? '<div class="keep small sub">가져오지 않으면 결과는 격리 사본에 남는다</div>' : '';
-  let lead;
-  if (d.status === 'RUNNING') lead = h.live?.length ? h.live.map(liveBlock).join('') : '<div class="big">다음 호출 준비 중</div>';
-  else lead = `<div class="big end">${h.end ? more(h.end, 'end', open) : esc(d.statusText)}</div>`;
-  const next = (d.status === 'RUNNING' || d.status === 'BLOCKED') && h.next ? `<div class="kv2 small"><span class="k">다음 단계</span><span>${esc(h.next)}</span></div>` : '';
+  const lead = `<div class="big end">${h.end ? more(h.end, 'end', open) : esc(d.statusText)}</div>`;
+  const next = d.status === 'BLOCKED' && h.next ? `<div class="kv2 small"><span class="k">다음 단계</span><span>${esc(h.next)}</span></div>` : '';
   return `<section class="now ${esc(h.tone)}" aria-label="지금">
 <div class="nowh"><div class="lead">${lead}</div>${buttons ? `<div class="side"><div class="actions">${buttons}</div>${keep}</div>` : ''}</div>
 ${tallyLine(d)}${next}${holdLine(d)}
@@ -178,8 +180,264 @@ ${lintLine(d, { open })}</section>`;
 export function focusKey(tag, data = {}, parent = {}) {
   const q = (v) => `"${String(v).replace(/["\\]/g, '\\$&')}"`;
   if (tag === 'SUMMARY' && parent?.key != null) return `details[data-key=${q(parent.key)}] > summary`;
-  if (tag === 'BUTTON' && data?.act === 'action' && data.op) return `button[data-act="action"][data-op=${q(data.op)}]${data.mode ? `[data-mode=${q(data.mode)}]` : ':not([data-mode])'}`;
+  if (tag === 'BUTTON' && data?.act === 'action' && data.op) return `button[data-act="action"][data-op=${q(data.op)}]${data.mode ? `[data-mode=${q(data.mode)}]` : ':not([data-mode])'}${data.n ? `[data-n=${q(data.n)}]` : ''}`;
   return null;
+}
+
+// ───────────── 진행 중 화면 ─────────────
+const WORKR = (role) => role === 'impl' || role === 'fix';
+const REVR = (role) => role === 'rev1' || role === 'rev2';
+const LINTR = (role) => role === 'lint' || role === 'lintStart';
+/** 단계 칸 하나: 같은 단계로 묶이는 역할(검증1·2, 린트와 시작 상태 린트) */
+const stageOf = (role) => (WORKR(role) ? 'work' : REVR(role) ? 'rev' : LINTR(role) ? 'lint' : role);
+const STAGE_KO = { check: '검사', rev: '검증', med: '중재', lint: '린트' };
+const stageKo = (k, round) => (k === 'work' ? (round === 1 ? '구현' : '수정') : STAGE_KO[k] || k);
+/** 지금 칸 머리의 역할 */
+const DOING_KO = { impl: '구현 중', fix: '수정 중', check: '검사 중', rev1: '검증1 중', rev2: '검증2 중', med: '중재 중', lint: '린트 중', lintStart: '시작 상태 린트 중' };
+const chip = (label, cls) => `<span class="chip ${cls}">${label}</span>`;
+const roundLabel = (d, n) => `${n}회차${n === d.maxRounds ? ' · 마지막' : ''}`;
+const liveCalls = (d) => (d.headline?.live || []).flatMap((l) => l.calls);
+
+/**
+ * 끝난 단계 칩 [글자, 차단이 남았나] (없으면 null): 구현 9분 · 검사 통과 · 검증 · 수정 1건 · 린트 통과.
+ * 린트는 시작 상태 린트(lintStart)와 결과 린트(lint)를 따로 본다: 시작 상태만 끝났으면 칩이 없고(결과 린트는 아직 남은 단계),
+ * 린트 통과는 결과 린트가 끝나 회차 결과에 새 위반 0건이 실렸을 때만
+ */
+function doneChip(k, steps, r) {
+  const last = steps.at(-1);
+  const name = stageKo(k, r.round);
+  if (k === 'lint') {
+    const start = steps.find((x) => x.role === 'lintStart');
+    const lint = steps.find((x) => x.role === 'lint');
+    if (start && start.status !== 'ok' && !lint) return [`시작 상태 린트 ${CALL_KO[start.status] || start.status}`, true];
+    if (!lint) return null;
+    if (lint.status !== 'ok') return [`린트 ${CALL_KO[lint.status] || lint.status}`, true];
+    const n = r.result?.lint?.new;
+    if (n == null) return null; // 판정(회차 결과)이 아직 없다
+    return n ? [`린트 새 위반 ${n}`, true] : ['린트 통과', false];
+  }
+  const bad = steps.find((x) => x.status !== 'ok');
+  if (bad) return [`${name} ${CALL_KO[bad.status] || bad.status}`, true];
+  if (k === 'work') return [`${name}${last.ms != null ? ` ${koDur(last.ms)}` : ''}`, false];
+  if (k === 'check') return last.brief === '통과' ? ['검사 통과', false] : ['검사 실패', true];
+  if (k === 'med') return (r.result?.fixes ?? 0) > 0 ? [`수정 ${r.result.fixes}건`, true] : ['중재', false];
+  return [name, false];
+}
+
+/**
+ * 회차 하나의 칩: 끝난 단계 → 지금 단계(파란 칩, 경과 1초마다) → 남은 단계(점선).
+ * 남은 단계는 단계 띠의 이번 회차(isCur: 진행 중 회차, 또는 다음 회차가 열리기 전의 예정 행)에만 — 끝난 회차는 실제 실행한 단계와 결과만
+ */
+function roundChips(d, r, isCur) {
+  const live = liveCalls(d).filter((c) => d.calls.find((x) => x.n === c.n)?.round === r.round);
+  const nowKeys = new Set(live.map((c) => stageOf(c.role)));
+  const by = new Map();
+  for (const s of r.steps || []) {
+    const k = stageOf(s.role);
+    if (s.status === 'running' || nowKeys.has(k)) continue;
+    // 다시 부른 호출은 마지막 것만 (역할마다)
+    const m = by.get(k) || new Map();
+    m.set(s.role, s);
+    by.set(k, m);
+  }
+  const order = ['work', 'check', 'rev', 'med', 'lint'];
+  const doneChips = new Map(order.filter((k) => by.has(k)).map((k) => [k, doneChip(k, [...by.get(k).values()], r)]).filter(([, c]) => c));
+  const done = [...doneChips.values()].map(([label, bad]) => chip(esc(label), `done${bad ? ' bad' : ''}`));
+  const now = order
+    .filter((k) => nowKeys.has(k))
+    .map((k) => {
+      const ls = live.filter((c) => stageOf(c.role) === k);
+      const ms = Math.max(...ls.map((c) => c.elapsedMs ?? 0));
+      // 시작 상태 린트가 도는 중이면 그것을(결과 린트는 남은 단계로)
+      const name = k === 'lint' && ls.every((c) => c.role === 'lintStart') ? '시작 상태 린트' : stageKo(k, r.round);
+      return chip(`${esc(name)} 중 ${tickC(ms)}`, 'live');
+    });
+  if (!isCur) return [...done, ...now].join('');
+  // 결과 린트가 끝났거나 도는 중이어야 린트 단계가 지난 것이다(시작 상태 린트만으로는 남은 단계)
+  const lintGone = doneChips.has('lint') || live.some((c) => c.role === 'lint');
+  const seen = new Set([...doneChips.keys(), ...[...nowKeys].filter((k) => k !== 'lint' || lintGone)]);
+  const todo = [];
+  for (const p of r.planned ? ['work', 'check', 'rev', 'med'] : (r.pending || []).map(stageOf)) if (!seen.has(p) && !todo.includes(p)) todo.push(p);
+  if (d.task?.lint && !seen.has('lint') && !todo.includes('lint')) todo.push('lint');
+  return [...done, ...now, ...todo.map((k) => chip(esc(stageKo(k, r.round)), 'todo'))].join('');
+}
+
+/** 단계 띠(진행 중): 제목 아래 한 줄. 끝난 회차마다 단계 칩, 이번 회차는 끝난·지금·남은 단계. 좁으면 줄바꿈 */
+export function stageStrip(d) {
+  if (d.status !== 'RUNNING') return '';
+  const real = d.rounds.filter((r) => !r.planned);
+  const cur = real.find((r) => r.current) || d.rounds.find((r) => r.planned);
+  const shown = [...real.filter((r) => r !== cur), ...(cur ? [cur] : [])];
+  const groups = shown.map((r) => `<span class="rg"><span class="r">${esc(roundLabel(d, r.round))}</span>${roundChips(d, r, r === cur)}</span>`);
+  return `<div class="strip" aria-label="진행 단계">${groups.join('<span class="sep"></span>')}</div>`;
+}
+
+// id 바로 뒤에 붙는 한국어 조사(F1을·F1과·F1에서·R2-3-1의): id와 함께 걷어낸다. 긴 것부터
+const ID_JOSA = ['에서', '에게', '으로', '부터', '까지', '처럼', '보다', '이나', '이랑', '하고', '을', '를', '이', '가', '은', '는', '의', '과', '와', '에', '로', '도', '만', '나', '랑'];
+// 단어 경계: 경로·파일 이름 안(src/F1.js)이나 다른 낱말에 붙은 것(F12key, F1이동)은 id가 아니다
+const ID_WORD = (alt) => `(?<![\\p{L}\\p{N}_.-])(?:${alt})(?:${ID_JOSA.join('|')})?(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])`;
+/**
+ * 표시용 문장에서 수정 항목 id(F1)·지적 id(R2-3-1)를 걷어낸다: 이 작업의 id와 같은 모양의 id, 바로 붙은 조사(을·과·에서·의 …),
+ * 거기 붙은 구분자(: · , /)와 빈 괄호·남는 공백까지. 조건 id(C3)와 설명은 그대로. 펼친 상세는 원문을 쓴다
+ */
+export function dropIds(s, ids = []) {
+  const known = ids.filter(Boolean).map((x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const SEP = '[:·,，/]';
+  return String(s ?? '')
+    .replace(new RegExp(`${ID_WORD(['F\\d+', 'R\\d+-\\d+-\\d+', ...known].join('|'))}(?:\\s*${SEP})?`, 'gu'), '')
+    .replace(new RegExp(`[(\\[]\\s*(?:${SEP}\\s*)*[)\\]]`, 'g'), '') // 비어 버린 괄호
+    .replace(new RegExp(`(${SEP})(?:\\s*${SEP})+`, 'g'), '$1') // 겹친 구분자
+    .replace(new RegExp(`^[\\s:·,，/—–-]+|[\\s:·,，/—–-]+$`, 'g'), '') // 앞뒤에 남은 구분자
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.)\]])/g, '$1')
+    .trim();
+}
+
+/** 이번 수정 대상 한 줄: 'C3 옵션에 붙은 경로를 … · 검증2가 찾은 문제 1건'. 수정 항목 id(F1)·지적 id는 쓰지 않는다 */
+export function fixTarget(d, round) {
+  const r = d.rounds.find((x) => x.round === round);
+  const fixes = r?.aimed?.fixes || [];
+  const lint = r?.aimed?.lint || [];
+  if (!fixes.length && !lint.length) return '';
+  const parts = [];
+  if (fixes.length) {
+    const f = fixes[0];
+    const known = [...fixes.flatMap((x) => [x.id, ...(x.findings || [])]), ...d.findings.map((x) => x.id)];
+    parts.push(`${f.condition ? `<b>${esc(f.condition)}</b> ` : ''}${esc(cut(dropIds(f.say?.brief ?? f.brief ?? '', known), 80))}${fixes.length > 1 ? ` <span class="sub">외 ${fixes.length - 1}건</span>` : ''}`);
+    const ids = fixes.flatMap((x) => x.findings || []);
+    const who = uniq(ids.map((id) => d.findings.find((x) => x.id === id)?.source).filter(Boolean)).sort().map((k) => ROLE_KO[k]);
+    if (ids.length) parts.push(`<span class="sub">${esc(who.length ? `${who.join('·')}${who.at(-1) === '검증2' ? '가' : '이'} 찾은 문제 ${ids.length}건` : `지적 ${ids.length}건`)}</span>`);
+  }
+  if (lint.length) parts.push(`<span class="sub">린트 새 위반 ${lint.length}건</span>`);
+  return `<div class="what">${parts.join(' <span class="sub">·</span> ')}</div>`;
+}
+
+const KIND_KO = { search: '검색', read: '읽기', edit: '수정', run: '실행', memo: '메모', tool: '도구', err: '오류' };
+/** 어두운 칸의 활동 줄: 시각 · 종류 · 대상. 실패한 명령 아래에 ✗ 결과 한 줄. 실행 중 명령은 끝에 커서 */
+function feedLines(feed) {
+  return feed
+    .map((x) => {
+      const cur = x.kind === 'run' && x.state === 'run';
+      const row = `<div class="ln k-${esc(x.kind)}${cur ? ' cur' : ''}"><span class="t">${x.t ? esc(clock(x.t)) : ''}</span><span class="k">${esc(KIND_KO[x.kind] || x.kind)}</span><span class="x" title="${esc(x.target)}">${esc(x.target)}</span></div>`;
+      return x.fail ? `${row}<div class="res bad" title="${esc(x.fail)}">✗ ${esc(x.fail)}</div>` : row;
+    })
+    .join('');
+}
+const COUNT_KO = [['read', '읽기'], ['search', '검색'], ['edit', '수정'], ['run', '실행']];
+
+/** 지금 칸 하나: 실행 중인 호출 하나 */
+function callBox(d, c, abort) {
+  const row = d.calls.find((x) => x.n === c.n) || {};
+  const a = c.activity || {};
+  const shell = a.shell ?? row.kind === 'shell';
+  const meta = shell ? '' : [modelName(row.model), row.effort].filter(Boolean).join(' · ');
+  const stop = abort ? `<button type="button" class="quiet" data-act="action" data-op="abort" data-n="${c.n}">${esc(abort.label)}</button>` : '';
+  const head = `<div class="ch"><span class="who">${esc(DOING_KO[c.role] || `${ROLE_KO[c.role] || c.role} 중`)}</span>${tickC(c.elapsedMs)}${meta ? `<span class="sub">${esc(meta)}</span>` : ''}<span class="push"></span>${stop}</div>`;
+  const full = `<a href="#" data-act="log">전체 로그 ▸</a>`;
+  const idle = a.idleMs == null || !Number.isFinite(a.idleMs) ? '' : a.idleMs < 1000 ? '방금' : `${ago(a.idleMs)}에`;
+  if (shell) {
+    const cmd = c.role === 'check' ? d.task?.check : d.task?.lint;
+    const prev = d.calls.filter((x) => x.role === c.role && x.round < (row.round ?? Infinity) && x.status === 'ok' && x.ms != null).at(-1);
+    const what = `<div class="what cmd"><span class="m" title="${esc(cmd ?? '')}">▶ ${esc(cmd ?? '')}</span>${prev ? `<span class="sub">· 지난번 ${esc(koDur(prev.ms, { exact: true }))}</span>` : ''}</div>`;
+    const out = a.started && a.steps?.length ? a.steps.map((x) => `<div class="ln out" title="${esc(x.text)}">${esc(x.text)}</div>`).join('') : '<div class="ln wait">출력 기다리는 중</div>';
+    return `<section class="callbox" aria-label="지금 ${esc(ROLE_KO[c.role] || c.role)}">${head}${what}<div class="feed">${out}</div><div class="foot">${idle ? `<span>${esc(idle)} 마지막 활동</span>` : ''}<span class="push"></span>${full}</div></section>`;
+  }
+  const what = c.role === 'fix' ? fixTarget(d, row.round) : c.role === 'med' ? medTarget(d, row.round) : '';
+  if (!a.started) return `<section class="callbox" aria-label="지금 ${esc(ROLE_KO[c.role] || c.role)}">${head}${what}<div class="wait">첫 활동 기다리는 중</div><div class="foot"><span class="push"></span>${full}</div></section>`;
+  // 마지막 메모: 원문 그대로 한 줄(줄바꿈만 공백으로, 연속 공백·경로 보존). 넘치는 너비는 화면에서 말줄임, 전체는 호버
+  const memo = String(a.memo?.text ?? '');
+  const say = memo.trim() ? `<div class="say" title="${esc(memo)}">${a.memo.t ? `<span class="t">${esc(clock(a.memo.t))}</span>` : ''}“${esc(memo.replace(/\r?\n/g, ' '))}”</div>` : '';
+  const feed = a.feed?.length ? `<div class="feed">${feedLines(a.feed)}</div>` : '';
+  const counts = a.counts ? COUNT_KO.map(([k, l]) => `${l} ${a.counts[k] ?? 0}`).join(' · ') : '';
+  return `<section class="callbox" aria-label="지금 ${esc(ROLE_KO[c.role] || c.role)}">${head}${what}${say}${feed}<div class="foot">${idle ? `<span>${esc(idle)} 마지막 활동</span>` : ''}${counts ? `<span>${esc(counts)}</span>` : ''}<span class="push"></span>${full}</div></section>`;
+}
+
+/** 중재 칸의 대상 한 줄: '검증 둘이 낸 지적 n건' */
+function medTarget(d, round) {
+  const n = d.findings.filter((f) => f.round === round).length;
+  return `<div class="what">${n ? `검증이 낸 지적 ${n}건 판정` : '지적 없음'}</div>`;
+}
+
+/** 모델 이름: claude-opus-5-5 → Opus 5.5, 그 밖은 그대로 */
+export function modelName(m) {
+  const x = /^claude-([a-z]+)-(\d+)-(\d+)$/.exec(String(m ?? ''));
+  return x ? `${x[1][0].toUpperCase()}${x[1].slice(1)} ${x[2]}.${x[3]}` : (m ?? '');
+}
+
+/** 지금 칸(진행 중): 실행 중인 호출마다 칸 하나. 검증1·2가 함께 돌면 칸 둘(넓으면 좌우, 좁으면 위아래) */
+export function nowCalls(d) {
+  const calls = liveCalls(d);
+  const abort = d.headline.actions.find((a) => a.op === 'abort');
+  if (!calls.length) {
+    const stop = abort ? `<button type="button" class="quiet" data-act="action" data-op="abort">${esc(abort.label)}</button>` : '';
+    return `<section class="callbox" aria-label="지금"><div class="ch"><span class="who">다음 호출 준비 중</span><span class="push"></span>${stop}</div></section>`;
+  }
+  return `<div class="calls${calls.length > 1 ? ' two' : ''}" aria-label="지금">${calls.map((c) => callBox(d, c, abort)).join('')}</div>`;
+}
+
+/** 지적 한 줄(진행 중): '지적 3건 · 고치는 중 1 · 해결 2'. 펼치면 지적 목록 */
+const FIND_ORDER = ['고치는 중', '수정 대기', '확인 대기', '중재 전', '해결 안 됨', '보류', '기록만', '해결'];
+export function findingsLine(d, { open } = {}) {
+  const fs = d.findings || [];
+  if (!fs.length) return '<div class="fline">지적 없음</div>';
+  // 이번 회차가 고치는 지적: 수정 호출이 반환하기 전까지는 고치는 중 (그 뒤는 확인 대기)
+  const cur = d.rounds.find((r) => r.current);
+  const fixed = !!cur?.steps.some((x) => WORKR(x.role) && x.status === 'ok');
+  const label = (f) => {
+    if (f.fix && f.fix.round === cur?.round && (f.now === 'open' || f.now === 'checking')) return fixed ? '확인 대기' : '고치는 중';
+    return f.now === 'open' ? '수정 대기' : f.now === 'resolved' ? '해결' : f.nowLabel;
+  };
+  const n = new Map();
+  for (const f of fs) n.set(label(f), (n.get(label(f)) || 0) + 1);
+  const parts = [...n].sort(([a], [b]) => (FIND_ORDER.indexOf(a) + 99) % 99 - (FIND_ORDER.indexOf(b) + 99) % 99).map(([l, k]) => `${l} ${k}`);
+  return fold('run:findings', open, `지적 ${fs.length}건 <span class="sub">· ${esc(parts.join(' · '))}</span>`, findingList(d, { open }), true);
+}
+
+/** 지난 회차 한 줄(진행 중): '지난 회차 · 1회차 9분 · 2회차 9분'. 펼치면 회차 목록 */
+export function roundsLine(d, { open } = {}) {
+  const past = d.rounds.filter((r) => !r.planned && !r.current);
+  const sum = past.length ? `지난 회차 <span class="sub">· ${esc(past.map((r) => `${r.round}회차${r.ms != null ? ` ${koDur(r.ms)}` : ''}`).join(' · '))}</span>` : '지난 회차 <span class="sub">· 없음</span>';
+  return fold('run:rounds', open, sum, roundList(d, { open }), true);
+}
+
+/** 조건 요약의 기준: 직전에 끝난 회차 (없으면 null) */
+const basisRound = (d) => d.rounds.filter((r) => !r.planned && r.state === 'done').at(-1)?.round ?? null;
+const V_KO = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'] };
+
+/** 오른쪽 열(진행 중): 조건 요약 · 조건마다 한 줄 · 하실 일 · 바뀐 파일 · 작업 정보 */
+function runAside(d, { open } = {}) {
+  const basis = basisRound(d);
+  const cur = d.rounds.find((r) => r.current) || d.rounds.find((r) => r.planned);
+  // 이번 회차가 고치는 조건: 수정 항목의 직접 조건과, 그 항목에 연결된 지적의 조건 (중복 없이)
+  const fixes = cur?.aimed?.kind === 'fix' ? cur.aimed.fixes || [] : [];
+  const fixing = new Set(
+    cur?.aimed?.kind === 'fix'
+      ? [...(cur.aimed.conditions || []), ...fixes.map((f) => f.condition), ...fixes.flatMap((f) => f.findings || []).map((id) => d.findings.find((x) => x.id === id)?.condition)].filter(Boolean)
+      : [],
+  );
+  const rows = d.conditions.map((c) => {
+    const at = basis != null ? c.rounds.find((x) => x.round === basis) : null;
+    const [label, tone] = fixing.has(c.id) ? ['고치는 중', 'run'] : at ? V_KO[at.status] || ['판정 전', 'wait'] : ['판정 전', 'wait'];
+    return { id: c.id, text: c.text, label, tone, met: at?.status === 'met' };
+  });
+  const total = rows.length;
+  const met = rows.filter((r) => r.met).length;
+  const n = cur?.round ?? d.round;
+  const head =
+    basis != null
+      ? `<div><span class="bignum">${met}</span><span class="sub"> / ${total} 충족 (${basis}회차 기준)</span></div><div class="note">${n}회차 검증이 끝나면 다시 판정합니다</div>`
+      : `<div><span class="bignum">0</span><span class="sub"> / ${total} · 첫 판정 전</span></div><div class="note">${n}회차 검증이 끝나면 판정합니다</div>`;
+  const list = rows.map((r) => `<li><span class="id">${esc(r.id)}</span><span class="tx" title="${esc(r.text)}">${esc(r.text)}</span><span class="v ${r.tone}">${esc(r.label)}</span></li>`).join('');
+  // 진행 중에는 보류 지적이 있어도 지금 할 일은 없다: 보류 판단은 작업이 끝난 화면(결정 안내)에서 한다
+  const decide = '<div class="decide"><b>지금은 하실 일 없음</b><div class="note">작업이 끝나면 결과를 가져올지 정하시면 됩니다.</div></div>';
+  const ch = d.changes;
+  const files = ch.files.length
+    ? `<section><h2>바뀐 파일 ${ch.files.length}개 <span class="small sub"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span></span></h2><div class="files m">${fileRows({ files: ch.files.map((f) => ({ ...f, conditions: [] })) })}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div></section>`
+    : '<section><h2>바뀐 파일 없음</h2></section>';
+  return `<section class="csum" aria-label="완료 조건"><h2>완료 조건</h2>${head}<ul class="clist">${list}</ul></section>
+${decide}
+${files}
+${infoFold(d, { open })}`;
 }
 
 // ───────────── diff ─────────────
@@ -449,7 +707,7 @@ export function runningFold(d, { logs = {}, open } = {}) {
   const body = calls
     .map((c) => `<div class="small sub">${callLink(c.n, `#${c.n} ${ROLE_KO[c.role]}`)} · ${c.round}회차</div><div class="log dark" data-log-for="${c.n}">${logLines((logs[c.n] || []).slice(-300)) || '<div class="ln sub">출력 기다리는 중…</div>'}</div>`)
     .join('');
-  return `<details class="fold" data-key="running"${openAttr(open, 'running')}><summary>지금 실행 중 · ${esc(head)} ${sub ? `<span class="m small sub">${esc(sub)}</span>` : ''}</summary>${body || '<div class="small sub">진행 중인 호출 없음</div>'}</details>`;
+  return `<details class="fold" data-key="running"${d.status === 'RUNNING' ? ' data-run' : ''}${openAttr(open, 'running')}><summary>지금 실행 중 · ${esc(head)} ${sub ? `<span class="m small sub">${esc(sub)}</span>` : ''}</summary>${body || '<div class="small sub">진행 중인 호출 없음</div>'}</details>`;
 }
 
 export function historyFold(d, { open } = {}) {
@@ -459,30 +717,43 @@ export function historyFold(d, { open } = {}) {
       (c) => `<tr class="click" data-act="call" data-n="${c.n}"><td class="m">${esc(clock(c.startedAt))}</td><td>${c.round}회차</td><td>${esc(ROLE_KO[c.role] || c.role)}${c.attempt > 1 ? ` (재${c.attempt})` : ''}</td><td>${c.status === 'running' ? tag('진행 중', 'run') : c.status === 'ok' ? esc(c.brief) : tag(c.brief, 'bad')}</td><td>${esc(dur(c.ms))}</td><td>${c.usd != null ? esc(`$${c.usd.toFixed(2)}`) : c.kind === 'codex' ? '미상' : '—'}</td></tr>`,
     )
     .join('');
-  return `<details class="fold" data-key="history"${openAttr(open, 'history')}><summary>기록 <span class="small sub">호출 ${d.calls.length} · 시각순(최근 먼저)</span></summary>
+  return `<details class="fold" data-key="history"${d.status === 'RUNNING' ? ' data-run' : ''}${openAttr(open, 'history')}><summary>기록 <span class="small sub">호출 ${d.calls.length} · 시각순(최근 먼저)</span></summary>
 ${scroll(`<table class="t"><thead><tr><th>시각</th><th>회차</th><th>역할</th><th>일</th><th>걸린 시간</th><th>비용</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="sub">호출 없음</td></tr>'}</tbody></table>`)}</details>`;
 }
 
 // ───────────── 오른쪽 칸 ─────────────
 /** 변경 파일이 없으면 오른쪽 열을 접어 본문에 폭을 돌려준다 (app.js가 .layout에 붙이는 클래스) */
-export const layoutClass = (d) => (d && !d.changes?.files?.length ? 'noside' : '');
+export const layoutClass = (d) => (d && d.status !== 'RUNNING' && !d.changes?.files?.length ? 'noside' : ''); // 진행 중에는 오른쪽 열에 조건 요약이 있다
 
 /** 변경 파일만 보이고 작업 파일·역할·한도·위치는 접힌 칸 */
 export function aside(d, { open } = {}) {
+  if (d.status === 'RUNNING') return runAside(d, { open });
   const t = d.task;
   const role = (r) => [t.roles[r].kind, t.roles[r].model, t.roles[r].effort].filter(Boolean).join(' · ');
   const ch = d.changes;
   // 파일마다 한 줄: 경로 +n −m. 경로는 줄바꿈하지 않고, 좁으면 폴더 부분부터 말줄임(파일 이름은 끝까지 남긴다), 전체 경로는 호버(title).
   // 증감 수·바이너리 표시는 같은 행에 한 덩어리. 관련 조건은 있을 때만 다음 줄에
-  const pathHtml = (p) => {
-    const i = p.lastIndexOf('/') + 1;
-    return `${i ? `<span class="dir">${esc(p.slice(0, i))}</span>` : ''}<span class="base">${esc(p.slice(i))}</span>`;
-  };
-  const files = ch.files
+  const files = fileRows(ch);
+  return `${ch.files.length ? `<section><h2>변경 파일 <span class="small sub">${ch.files.length} · +${ch.add} −${ch.del}</span></h2><div class="files m">${files}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div></section>` : '<div class="small sub">변경 파일 없음</div>'}
+${infoFold(d, { open })}`;
+}
+
+const pathHtml = (p) => {
+  const i = p.lastIndexOf('/') + 1;
+  return `${i ? `<span class="dir">${esc(p.slice(0, i))}</span>` : ''}<span class="base">${esc(p.slice(i))}</span>`;
+};
+/** 파일마다 한 줄: 경로 +n −m. 경로는 줄바꿈하지 않고, 좁으면 폴더 부분부터 말줄임(파일 이름은 끝까지 남긴다), 전체 경로는 호버(title). 관련 조건은 있을 때만 다음 줄에 */
+const fileRows = (ch) =>
+  ch.files
     .map(
       (f) => `<div class="frow"><a href="#" data-act="file" data-path="${esc(f.path)}" title="${esc(f.path)}">${pathHtml(f.path)}</a><span class="fnum small">${f.add == null ? '<span class="sub">바이너리</span>' : `<span class="add">+${f.add}</span> <span class="del">−${f.del}</span>`}</span>${f.conditions.length ? `<span class="fconds small sub">${esc(f.conditions.join(' '))}</span>` : ''}</div>`,
     )
     .join('');
+
+/** 작업 파일·역할·한도·위치 (접힌 칸) */
+function infoFold(d, { open } = {}) {
+  const t = d.task;
+  const role = (r) => [t.roles[r].kind, t.roles[r].model, t.roles[r].effort].filter(Boolean).join(' · ');
   // 한 줄: 이름, 보이는 값, 메뉴가 복사할 값(data-value: 목록은 한 줄에 하나, 커밋은 전체)
   const row = (name, shown, { value = shown, cls = '' } = {}) => `<dt>${esc(name)}</dt><dd${cls && ` class="${cls}"`} data-value="${esc(value)}">${esc(shown)}</dd>`;
   const info = `<section><h2>작업 파일</h2><dl>
@@ -504,13 +775,14 @@ ${row('기준', short(d.base?.commit), { value: d.base?.commit ?? '', cls: 'm' }
 ${row('격리 사본', d.workspace, { cls: 'm' })}
 ${d.imported ? row('가져옴', [d.imported.mode, d.imported.branch].filter(Boolean).join(' → '), { value: d.imported.branch || d.imported.mode }) : ''}
 </dl></section>`;
-  return `${ch.files.length ? `<section><h2>변경 파일 <span class="small sub">${ch.files.length} · +${ch.add} −${ch.del}</span></h2><div class="files m">${files}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div></section>` : '<div class="small sub">변경 파일 없음</div>'}
-${fold('info', open, '작업 정보', `<div class="info">${info}</div>`)}`;
+  return fold('info', open, '작업 정보', `<div class="info">${info}</div>`);
 }
 
 // ───────────── 본문 ─────────────
 /** 본문의 칸들(위에서 아래로). 화면은 바뀐 칸만 다시 그린다 */
 export function dashboardParts(d, { open, logs } = {}) {
+  // 진행 중: 제목 · 단계 띠 · 지금(호출마다 칸) · 지적 한 줄 · 지난 회차 한 줄. 조건 표·남은 것은 빼고 조건 요약은 오른쪽 열에
+  if (d.status === 'RUNNING') return [header(d), stageStrip(d), nowBox(d, { open }), findingsLine(d, { open }), roundsLine(d, { open }), runningFold(d, { logs, open }), historyFold(d, { open })];
   return [header(d), nowBox(d, { open }), conditionTable(d, { open }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), runningFold(d, { logs, open }), historyFold(d, { open })];
 }
 export const dashboard = (d, opts) => dashboardParts(d, opts).join('\n');

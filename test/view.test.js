@@ -345,14 +345,15 @@ test('L3 F1: 검증1·2를 한 줄에 묶어도 경과는 호출마다 그 호�
   assert.equal(l.text, '검증1·검증2 판정 중');
   assert.deepEqual(l.calls.map((c) => [c.role, c.elapsedMs]), [['rev1', 300_000], ['rev2', 5_000]]);
   assert.equal(l.elapsedMs, null, '묶인 줄 하나의 경과로 뭉뚱그리지 않는다');
-  const first = R.nowBox(V.taskDetail(s, { now })).match(/<div class="big">([\s\S]*?)<\/div>/)[1].replace(/<[^>]+>/g, '');
-  assert.equal(first, '검증1 5m00s · 검증2 5s 판정 중');
+  // L7 C2: 지금 칸은 호출마다 하나, 칸 머리에 그 호출의 경과
+  const heads = [...R.nowBox(V.taskDetail(s, { now })).matchAll(/<div class="ch">([\s\S]*?)<\/div>/g)].map((m) => m[1].replace(/<button[\s\S]*<\/button>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+  assert.deepEqual(heads, ['검증1 중 5:00 Opus 5.5', '검증2 중 0:05 sol']);
   // 검증1이 끝나면 검증2와 그 호출의 경과만
   const one = rewind(ready.st, { running: ['rev2'], drop: ['med'] });
   one.calls.find((c) => c.n === runningN(one, 'rev2')).startedAt = new Date(now - 5_000).toISOString();
   const [o] = V.headline(one, { now }).live;
   assert.deepEqual([o.text, o.elapsedMs, o.calls.map((c) => c.role)], ['검증2 판정 중', 5_000, ['rev2']]);
-  assert.match(R.nowBox(V.taskDetail(one, { now })), /<div class="big">검증2 판정 중 · <span class="el" data-ms="5000">5s<\/span><\/div>/);
+  assert.match(R.nowBox(V.taskDetail(one, { now })), /<span class="who">검증2 중<\/span><span class="el" data-f="c" data-ms="5000">0:05<\/span>/);
 });
 
 test('L3 F2: 검사 실패가 중재 전 review 조건의 대기·판정 갈림을 덮지 않는다 — 표와 상단 집계가 같은 판정, 검사 결과는 머리와 check 조건 줄에', () => {

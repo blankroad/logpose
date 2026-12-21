@@ -1,5 +1,5 @@
 // 호출 로그(claude stream-json·codex JSONL·검사 출력)를 사람이 읽는 줄로. eventLines·toLines는 순수 함수다.
-// 줄: { t(이벤트에 시각 필드가 있을 때만, 없으면 null), kind, text }
+// 줄: { t(이벤트에 시각 필드가 있을 때만, 없으면 null), kind, text } — 에이전트 메시지 줄은 say(원문, 요약하지 않음)도
 // kind: start·message·thinking·tool·tool-result·usage·end·error·text·event
 import fs from 'node:fs';
 
@@ -30,7 +30,8 @@ function toolInput(name, input = {}) {
 function claudeAct(b) {
   const i = b.input && typeof b.input === 'object' ? b.input : {};
   const str = (v) => (typeof v === 'string' ? v : undefined);
-  return { tool: String(b.name ?? ''), id: b.id ?? null, path: str(i.file_path) ?? str(i.notebook_path) ?? str(i.path), command: str(i.command), pattern: str(i.pattern) };
+  const query = str(i.query); // WebSearch 검색어
+  return { tool: String(b.name ?? ''), id: b.id ?? null, path: str(i.file_path) ?? str(i.notebook_path) ?? str(i.path), command: str(i.command), pattern: str(i.pattern), ...(query != null ? { query } : {}) };
 }
 
 const textOf = (content) =>
@@ -39,6 +40,13 @@ const textOf = (content) =>
     : Array.isArray(content)
       ? content.map((c) => (typeof c === 'string' ? c : c?.type === 'text' ? c.text : '')).join(' ')
       : '';
+
+/** 에이전트가 쓴 메시지 원문(지금 칸의 마지막 메모 인용용): 공백·경로를 그대로 두고, 아주 길 때만 앞부분. 너비는 화면에서 말줄임 */
+const SAY_MAX = 4000;
+const sayOf = (s) => {
+  const cs = [...String(s ?? '')];
+  return cs.length > SAY_MAX ? `${cs.slice(0, SAY_MAX - 1).join('')}…` : cs.join('');
+};
 
 const lastLine = (s) =>
   String(s || '')
@@ -59,7 +67,7 @@ function claudeLines(ev, line, R) {
     case 'assistant': {
       const out = [];
       for (const b of ev.message?.content || []) {
-        if (b.type === 'text' && String(b.text).trim()) out.push(line('message', brief(R(b.text))));
+        if (b.type === 'text' && String(b.text).trim()) out.push({ ...line('message', brief(R(b.text))), say: sayOf(b.text) });
         else if (b.type === 'thinking' && String(b.thinking || '').trim()) out.push(line('thinking', brief(`(생각) ${b.thinking}`)));
         else if (b.type === 'tool_use') out.push({ ...line('tool', brief(`› ${b.name} ${toolInput(b.name, b.input)}`)), act: claudeAct(b) });
       }
@@ -70,7 +78,7 @@ function claudeLines(ev, line, R) {
       if (!Array.isArray(content)) return [];
       return content
         .filter((b) => b?.type === 'tool_result')
-        .map((b) => ({ ...line('tool-result', brief(`← ${b.is_error ? '오류' : '결과'} ${textOf(b.content)}`, 160)), act: { id: b.tool_use_id ?? null, error: !!b.is_error } }));
+        .map((b) => ({ ...line('tool-result', brief(`← ${b.is_error ? '오류' : '결과'} ${textOf(b.content)}`, 160)), act: { id: b.tool_use_id ?? null, error: !!b.is_error, ...(b.is_error ? { tail: brief(R(lastLine(textOf(b.content))), 160) } : {}) } }));
     }
     case 'result': {
       const u = ev.usage || {};
@@ -93,12 +101,13 @@ function codexItem(ev, line, R) {
       if (ev.type === 'item.started') return [{ ...line('tool', brief(`› $ ${it.command}`)), act: { tool: 'command', id: it.id ?? null, command: String(it.command ?? '') } }];
       if (done) {
         const tail = lastLine(it.aggregated_output);
-        const act = { tool: 'command', id: it.id ?? null, command: String(it.command ?? ''), exit: it.exit_code ?? null, error: it.status === 'failed' || (it.exit_code != null && it.exit_code !== 0) };
+        const error = it.status === 'failed' || (it.exit_code != null && it.exit_code !== 0);
+        const act = { tool: 'command', id: it.id ?? null, command: String(it.command ?? ''), exit: it.exit_code ?? null, error, ...(error ? { tail: brief(R(tail), 160) } : {}) };
         return [{ ...line('tool-result', brief(`← exit ${it.exit_code ?? '?'}${tail ? ` · ${tail}` : ''}`, 160)), act }];
       }
       return [];
     case 'agent_message':
-      return done ? [line('message', brief(R(it.text)))] : [];
+      return done ? [{ ...line('message', brief(R(it.text))), say: sayOf(it.text) }] : [];
     case 'reasoning':
       return done && String(it.text || '').trim() ? [line('thinking', brief(`(생각) ${it.text}`))] : [];
     case 'file_change':
@@ -211,8 +220,14 @@ const RETURN_TOOLS = new Set(['StructuredOutput']);
 /** 활동으로 세는 줄: 도구 호출·결과, 생각, 메시지, 오류 (시작·끝·토큰·알림·원문 출력은 아님) */
 export const isActivity = (l) => ['tool', 'tool-result', 'thinking', 'message', 'error'].includes(l?.kind);
 
-/** 메시지가 구조화된 반환(JSON)이나 코드 덩어리인가: 활동 줄 후보에서 뺀다 */
-const isPayload = (text) => /^\s*[[{]/.test(String(text ?? '')) || String(text ?? '').includes('```');
+/**
+ * 메시지가 구조화된 반환(JSON)인가: 활동 줄 후보에서 뺀다. JSON으로 시작하는 메시지, 코드 펜스로 시작하는 메시지(펜스로 감싼 반환),
+ * JSON을 담은 펜스(```json 이나 본문이 { [ 로 시작). 중간에 명령 예시 펜스가 든 일반 진행 메시지는 반환이 아니다
+ */
+const isPayload = (text) => {
+  const s = String(text ?? '');
+  return /^\s*(?:[[{]|```)/.test(s) || /```[ \t]*(?:json\b|\r?\n\s*[[{])/i.test(s);
+};
 
 const cutTo = (s, max) => {
   const cs = [...String(s ?? '').replace(/\s+/g, ' ').trim()];
@@ -283,7 +298,7 @@ const KEEP = 64; // 들고 있는 단계 수 상한 (넘으면 보일 후보만 
  * - lastAt·started: 실제로 보이는 활동(숨긴 구조화 반환·반환 JSON·같은 이벤트의 반복은 아님)만 갱신한다.
  *   lastAt은 그 줄의 이벤트 시각, 없으면 그 줄을 처음 본 시각(seenAt). 같은 줄을 다시 넣지 않으므로 다시 조회해도 바뀌지 않는다
  */
-export function activityTracker({ root = '', max = 3, shell = false } = {}) {
+export function activityTracker({ root = '', max = 3, shell = false, feedMax = FEED_MAX } = {}) {
   let steps = [];
   let byId = new Map();
   let lastAt = null;
@@ -291,6 +306,7 @@ export function activityTracker({ root = '', max = 3, shell = false } = {}) {
   let seq = 0;
   let prov = null; // 셸: 캐리지 리턴으로 갱신 중인, 아직 끝나지 않은 줄 { raw, text }
   const rel = (s) => relPath(s, root);
+  const fd = feedTracker(rel);
   const add = (st, id) => {
     st.seq = seq++;
     steps.push(st);
@@ -317,6 +333,7 @@ export function activityTracker({ root = '', max = 3, shell = false } = {}) {
       prov = null;
       add({ kind: 'out', text });
     }
+    if (!shell) fd.apply(l, l.t ?? seenAt ?? null);
     const shown = shell || apply(l);
     if (shown) {
       started = true;
@@ -362,7 +379,7 @@ export function activityTracker({ root = '', max = 3, shell = false } = {}) {
       return !!st; // 보이는 도구 단계의 결과만 (숨긴 반환의 결과는 아니다)
     }
     if (l.kind === 'message') {
-      if (isPayload(l.text)) return false; // 구조화된 반환(JSON)·코드 덩어리: 숨긴다
+      if (isPayload(l.say ?? l.text)) return false; // 구조화된 반환(JSON): 숨긴다 (원문으로 판정 — 요약은 줄바꿈이 접혀 있다)
       add({ kind: 'msg', text: cutTo(rel(l.text), 70) });
       return true;
     }
@@ -406,6 +423,7 @@ export function activityTracker({ root = '', max = 3, shell = false } = {}) {
       let shown = false;
       for (const l of lines || []) shown = one(l, seenAt) || shown;
       prune();
+      fd.prune();
       return shown;
     },
     /**
@@ -425,7 +443,115 @@ export function activityTracker({ root = '', max = 3, shell = false } = {}) {
     },
     view() {
       const shown = [...picks().map((i) => steps[i]), ...(prov ? [prov] : [])].slice(-max);
-      return { steps: shown.map((x) => ({ text: stepText(x), tone: toneOf(x) })), lastAt, started };
+      return { steps: shown.map((x) => ({ text: stepText(x), tone: toneOf(x) })), lastAt, started, ...fd.view(feedMax) };
+    },
+  };
+}
+
+const FEED_MAX = 6; // 지금 칸의 활동 줄 수 (실패 결과 줄 포함)
+const FEED_KEEP = 32; // 들고 있는 활동 줄 수 상한
+const FEED_KIND = { Read: 'read', Grep: 'search', Glob: 'search', WebSearch: 'search' };
+
+/**
+ * 지금 칸의 활동 줄(에이전트 호출): 줄마다 { t(이벤트 시각, 없으면 처음 본 시각), kind, target, state?, fail? }.
+ * kind: search(검색)·read(읽기)·edit(수정)·run(실행)·memo(메모)·tool(그 밖의 도구)·err(오류).
+ * 명령(run)은 실행 중(state run)이다가 결과가 오면 ok·fail, 실패면 fail에 결과 마지막 줄 하나(성공한 결과 원문은 싣지 않는다).
+ * 생각 줄·구조화된 최종 반환·반환 JSON은 싣지 않는다. memo: 에이전트가 마지막으로 쓴 메시지 { t, text } — 줄의 원문(say) 그대로
+ * (연속 공백·줄바꿈·절대 경로 보존, 활동 줄의 요약과 따로). 원문이 없는 메시지 줄(codex 할 일 요약)은 메모를 바꾸지 않는다.
+ * counts: 이 호출 전체의 읽기·검색·수정·실행 수
+ */
+function feedTracker(rel) {
+  let feed = [];
+  let byId = new Map();
+  const seen = new Set(); // 받은 도구 호출 id (같은 이벤트·같은 결과를 다시 받아도 한 번)
+  const live = new Set(); // 아직 결과가 오지 않은 명령: 목록 정리로 빠져도 결과가 오면 이어 붙인다
+  let memo = null;
+  const counts = { read: 0, search: 0, edit: 0, run: 0 };
+  const add = (x, id) => {
+    feed.push(x);
+    if (id != null) {
+      byId.set(id, x);
+      seen.add(id);
+    }
+    if (counts[x.kind] != null) counts[x.kind]++;
+    if (x.kind === 'run' && x.state === 'run') live.add(x);
+    return x;
+  };
+  /**
+   * 늦게 온 실패: 명령 줄을 지금 순서(맨 뒤)로 옮긴다 — 실패 줄이 바로 아래에 붙고 최근 줄 범위 안에 든다.
+   * 집계는 그대로, 시각은 명령을 시작한 시각 그대로(결과 이벤트에는 시각이 없을 때가 많다)
+   */
+  const moveToEnd = (x) => {
+    const i = feed.indexOf(x);
+    if (i >= 0) feed.splice(i, 1);
+    feed.push(x);
+  };
+  const runOf = (command, t) => ({ t, kind: 'run', target: cutTo(rel(commandHead(bareCommand(command))), 200), state: 'run' });
+  function apply(l, t) {
+    const a = l.act || {};
+    if (l.kind === 'tool') {
+      if (RETURN_TOOLS.has(a.tool)) return;
+      if (a.id != null && (byId.has(a.id) || seen.has(a.id))) return; // 같은 이벤트를 다시 받음
+      if (RUN_TOOLS.has(a.tool) && a.command != null) return void add(runOf(a.command, t), a.id);
+      if (EDIT_TOOLS.has(a.tool) && (a.path || a.paths?.length)) return void add({ t, kind: 'edit', target: cutTo(rel(a.path ?? a.paths.join(', ')), 200) }, a.id);
+      const kind = FEED_KIND[a.tool];
+      if (kind === 'read' && a.path) return void add({ t, kind, target: cutTo(rel(a.path), 200) }, a.id);
+      if (kind === 'search' && a.pattern) return void add({ t, kind, target: cutTo(`${a.tool === 'Grep' ? `"${a.pattern}"` : a.pattern}${a.path ? ` ${rel(a.path)}` : ''}`, 200) }, a.id);
+      if (kind === 'search' && a.query) return void add({ t, kind, target: cutTo(rel(a.query), 200) }, a.id); // WebSearch 검색어
+      // 그 밖의 도구: 줄 글자 그대로 (codex 웹 검색은 '› 검색 …')
+      const text = String(l.text ?? '').replace(/^[›✎]\s*/, '');
+      if (/^검색 /.test(text)) return void add({ t, kind: 'search', target: cutTo(rel(text.slice(3)), 200) }, a.id);
+      add({ t, kind: 'tool', target: cutTo(rel(text), 200) }, a.id);
+      return;
+    }
+    if (l.kind === 'tool-result') {
+      let x = a.id != null ? byId.get(a.id) : null;
+      if (!x && a.id != null && seen.has(a.id)) return; // 이미 끝난 결과를 다시 받음, 또는 정리로 빠진 명령 아닌 줄
+      if (!x && a.tool === 'command') {
+        const cmd = runOf(a.command, t).target;
+        x = [...live].findLast((y) => y.target === cmd) || add(runOf(a.command, t), a.id);
+      }
+      if (x?.kind !== 'run') return;
+      live.delete(x);
+      x.state = a.error ? 'fail' : 'ok';
+      if (a.error) {
+        x.fail = cutTo(a.tail || (a.exit != null ? `종료 코드 ${a.exit}` : '실패'), 200);
+        moveToEnd(x);
+      }
+      if (a.id != null) byId.delete(a.id);
+      return;
+    }
+    if (l.kind === 'message') {
+      if (isPayload(l.say ?? l.text)) return;
+      const text = rel(String(l.text ?? '').trim());
+      if (!text) return;
+      // 마지막 메모: 에이전트 메시지 원문(say)이 있는 줄만 — 자동으로 만든 할 일 요약('할 일 n개')은 바꾸지 않는다
+      if (l.say != null && String(l.say).trim()) memo = { t, text: String(l.say) };
+      add({ t, kind: 'memo', target: cutTo(text, 200) });
+      return;
+    }
+    if (l.kind === 'error') add({ t, kind: 'err', target: cutTo(rel(l.text), 200) });
+  }
+  return {
+    apply,
+    prune() {
+      if (feed.length <= FEED_KEEP) return;
+      feed = feed.slice(-FEED_KEEP);
+      const kept = new Set(feed);
+      byId = new Map([...byId].filter(([, x]) => kept.has(x) || live.has(x))); // 진행 중 명령은 결과 id로 이어 붙일 수 있게 남긴다
+    },
+    /** 최근 줄들: 실패 결과 줄까지 세어 max줄 안 */
+    view(max) {
+      const out = [];
+      let n = 0;
+      for (let i = feed.length - 1; i >= 0; i--) {
+        const x = feed[i];
+        const k = x.fail ? 2 : 1;
+        if (n + k > max) break;
+        n += k;
+        out.unshift({ ...x });
+      }
+      return { feed: out, memo: memo && { ...memo }, counts: { ...counts } };
     },
   };
 }
@@ -437,7 +563,7 @@ export function activity(lines, { root = '', seenAt = null, max, shell = false }
   return t.view();
 }
 
-const EMPTY = Object.freeze({ steps: [], lastAt: null, started: false });
+const EMPTY = Object.freeze({ steps: [], lastAt: null, started: false, feed: [], memo: null, counts: { read: 0, search: 0, edit: 0, run: 0 } });
 const SHELL_MAX = 2; // 셸 호출(검사·린트)은 출력 마지막 2줄
 
 // ───────────── 로그 이어 읽기: 완전한 이벤트 줄 단위, 조각으로 읽어 파일 전체를 한꺼번에 올리지 않는다 ─────────────

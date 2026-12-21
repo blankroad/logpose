@@ -325,7 +325,7 @@ test('C3(a)(F1): 서버 — 검사 명령이 일반 개행 뒤 미완성 진행�
   assert.deepEqual(a.steps.map((x) => x.text), ['checking src 10%', 'checking src 20%'], '사본 경로는 상대 경로');
   assert.ok(a.idleMs >= 0 && a.idleMs < 10000, String(a.idleMs));
   const html = visible(R.nowBox(detail));
-  assert.match(html, /checking src 20% 마지막 활동/);
+  assert.match(html, /검사 중 \d+:\d\d 중단 ▶ echo .* checking src 10% checking src 20% (방금|\d+초 전에) 마지막 활동 전체 로그 ▸/, 'L7 C3: 머리·명령·출력 마지막 2줄');
   const ab = await fetch(`${srv.url}/api/tasks/${id}/abort`, { method: 'POST', headers: { 'x-todo-client': '1' }, body: '{}' });
   assert.equal((await ab.json()).status, 'ABORTED');
 });
@@ -355,7 +355,7 @@ test('C3(a): 서버 — 시작 상태 린트가 도는 동안 상태 상자에 �
   assert.equal(a.shell, true);
   assert.ok(a.idleMs >= 0 && a.idleMs < 10000);
   const html = visible(R.nowBox(detail));
-  assert.match(html, /린트\(시작 상태\) · src\/b\.c:9: misra-c2012-10\.4 새 마지막 활동/);
+  assert.match(html, /시작 상태 린트 중 \d+:\d\d 중단 ▶ echo .* src\/a\.c:3: misra-c2012-8\.4 기존 src\/b\.c:9: misra-c2012-10\.4 새 (방금|\d+초 전에) 마지막 활동 전체 로그 ▸/);
   assert.doesNotMatch(html, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   const ab = await fetch(`${srv.url}/api/tasks/${id}/abort`, { method: 'POST', headers: { 'x-todo-client': '1' }, body: '{}' });
   assert.equal((await ab.json()).status, 'ABORTED');

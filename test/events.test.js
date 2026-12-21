@@ -102,9 +102,9 @@ const cx = (type, item) => ({ type, item });
 test('L3 C9: 도구 줄에 구조(act) — claude 도구 이름·경로·명령·id, 결과의 id·오류, codex 명령·종료 코드', () => {
   const [r] = eventLines(claude([{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: `${WS}/src/store.js` } }]));
   assert.deepEqual(r.act, { tool: 'Read', id: 't1', path: `${WS}/src/store.js`, command: undefined, pattern: undefined });
-  assert.deepEqual(eventLines(result('t1', true))[0].act, { id: 't1', error: true });
+  assert.deepEqual(eventLines(result('t1', true))[0].act, { id: 't1', error: true, tail: '결과 원문 전체' });
   assert.deepEqual(eventLines(cx('item.started', { id: 'c1', type: 'command_execution', command: 'bash -lc "npm test"' }))[0].act, { tool: 'command', id: 'c1', command: 'bash -lc "npm test"' });
-  assert.deepEqual(eventLines(cx('item.completed', { id: 'c1', type: 'command_execution', command: 'npm test', exit_code: 1, aggregated_output: 'x' }))[0].act, { tool: 'command', id: 'c1', command: 'npm test', exit: 1, error: true });
+  assert.deepEqual(eventLines(cx('item.completed', { id: 'c1', type: 'command_execution', command: 'npm test', exit_code: 1, aggregated_output: 'x' }))[0].act, { tool: 'command', id: 'c1', command: 'npm test', exit: 1, error: true, tail: 'x' });
   // 반복 신호(thinking_tokens)는 생각 줄
   assert.deepEqual(eventLines({ type: 'system', subtype: 'thinking_tokens', tokens: 120 }).map((l) => l.kind), ['thinking']);
   assert.equal(relPath(`cat ${WS}/a.js && ls ${WS}`, WS), 'cat a.js && ls .');
@@ -129,7 +129,8 @@ test('L3 C9: claude 활동 — 생각 반복은 한 줄, 격리 사본 경로는
   const done = activity([...lines, ...eventLines(result('t2', true, '1 failing'))], { root: WS });
   assert.equal(done.steps.at(-1).text, 'cd . && npm test 실패');
   assert.equal(done.steps.at(-1).tone, 'bad');
-  assert.doesNotMatch(JSON.stringify(done), /1 failing/);
+  assert.doesNotMatch(JSON.stringify(done.steps), /1 failing/);
+  assert.equal(done.feed.at(-1).fail, '1 failing', 'L7 C2: 지금 칸의 활동 줄에는 실패 결과만 한 줄');
   const later = activity([...lines, ...eventLines(result('t2', true)), ...['a', 'b', 'c'].flatMap((f, i) => eventLines(claude([{ type: 'tool_use', id: `r${i}`, name: 'Read', input: { file_path: `${WS}/${f}.js` } }])))], { root: WS });
   assert.deepEqual(later.steps.map((x) => x.text), ['cd . && npm test 실패', 'b.js 읽음', 'c.js 읽음'], '최근 실패는 밀려나지 않는다');
   // 시각이 없는 줄이면 처음 본 시각, 활동이 없으면 시작 전
@@ -157,7 +158,10 @@ test('L3 C9: codex 활동 — 실행 중 명령과 마지막 결과(종료 코�
       ['node --test test/a.test.js 실행 중', 'run'],
     ],
   );
-  assert.doesNotMatch(JSON.stringify(a), /fail 2|src\/a\.js:1/, '결과 원문은 싣지 않는다');
+  assert.doesNotMatch(JSON.stringify(a.steps), /fail 2|src\/a\.js:1/, '결과 원문은 싣지 않는다');
+  // L7 C2: 활동 줄에는 실패 결과의 마지막 줄만, 성공한 결과 원문은 없다
+  assert.deepEqual(a.feed.map((x) => x.fail ?? null), ['# fail 2', null, null]);
+  assert.doesNotMatch(JSON.stringify(a), /src\/a\.js:1/);
 });
 
 test('L3 C9: 마지막 활동 시각 — 같은 로그를 다시 읽으면 그대로, 새 활동 줄을 처음 본 때만 바뀐다', () => {
@@ -180,7 +184,7 @@ test('L3 C9: 마지막 활동 시각 — 같은 로그를 다시 읽으면 그�
   assert.equal(clock.read('k', f, 15000).seenAt, new Date(15000).toISOString());
   clock.forget('k');
   assert.equal(clock.read('k', f, 20000).seenAt, new Date(20000).toISOString(), '처음 보는 호출이면 지금');
-  assert.deepEqual(clock.read('none', path.join(tmpdir(), 'x.log'), 1).activity, { steps: [], lastAt: null, started: false });
+  assert.deepEqual(clock.read('none', path.join(tmpdir(), 'x.log'), 1).activity, { steps: [], lastAt: null, started: false, feed: [], memo: null, counts: { read: 0, search: 0, edit: 0, run: 0 } });
 });
 
 // ───────────── L3 수정 1차 F7: 호출별로 이어 읽는 활동 요약 ─────────────
@@ -208,7 +212,10 @@ test('L3 F7: 70,000자 출력의 실패 — 64KiB 꼬리를 다시 파싱하지 
       ['rg -n fail test 실행 중', 'run'],
     ],
   );
-  assert.doesNotMatch(JSON.stringify(a), /xxxx|# fail 1|lint 오류/, '명령 출력은 싣지 않는다');
+  assert.doesNotMatch(JSON.stringify(a.steps), /xxxx|# fail 1|lint 오류/, '명령 출력은 싣지 않는다');
+  // L7 C2: 활동 줄에는 실패한 명령마다 출력 마지막 줄 하나만
+  assert.deepEqual(a.feed.map((x) => x.fail ?? null), ['lint 오류', '# fail 1', null]);
+  assert.doesNotMatch(JSON.stringify(a), /xxxx/);
   // 같은 로그를 처음부터 한 번에 읽어도(서버 재시작) 같다 — 꼬리 64KiB만 보던 때는 긴 줄과 그 앞이 사라졌다
   assert.deepEqual(activityClock().read('n', f, 4000, { root: ws }).activity.steps, a.steps);
   assert.ok(tailLog(f).every((l) => !/npm test/.test(l.text)), '꼬리 64KiB에는 긴 완료 줄이 반쪽이라 없다(그래서 이어 읽는다)');
@@ -313,7 +320,9 @@ test('L3 F3(2차): 진행 메시지·오류 요약의 격리 사본 경로는 �
   const a = activityClock().read('k', f, 1000, { root: WS }).activity;
   const rel = 'f0.js f1.js f2.js f3.js f4.js f5.js f6.js f7.js f8.js f9.js';
   assert.deepEqual(a.steps.map((x) => x.text), [`본다 ${rel}`, `오류 · 실패 ${rel}`, `오류 · 턴 실패: 한도 ${rel}`], '바꾼 뒤에는 70자 안이라 잘리지 않는다');
-  assert.doesNotMatch(JSON.stringify(a), /lp-work|\/tmp/);
+  assert.doesNotMatch(JSON.stringify({ ...a, memo: null }), /lp-work|\/tmp/);
+  // 지금 칸의 마지막 메모 인용은 에이전트가 쓴 원문 그대로(L7 F3) — 경로도 바꾸지 않는다
+  assert.equal(a.memo.text, `본다 ${many}`);
   // 상세(실행 중 펼침)의 원문 줄은 그대로
   assert.match(tailLog(f)[0].text, /\/tmp\/lp-work\/T-0009\/f0\.js/);
 });
@@ -323,7 +332,7 @@ test('L3 F3(2차): 숨겨지는 구조화 반환뿐이면 첫 활동 대기 — 
   // 추적기: 반환·반환 결과·반환 JSON 메시지만
   const t = activityTracker();
   t.push([ret('s0', '2026-12-21T01:00:01.000Z'), result('s0'), cx('item.completed', { id: 'm', type: 'agent_message', text: '{"verdict":"pass"}' })].flatMap(eventLines), 'A');
-  assert.deepEqual(t.view(), { steps: [], lastAt: null, started: false });
+  assert.deepEqual(t.view(), { steps: [], lastAt: null, started: false, feed: [], memo: null, counts: { read: 0, search: 0, edit: 0, run: 0 } });
   // 서버의 이어 읽기
   const f = path.join(tmpdir(), 'ret.log');
   const put = (...evs) => fs.appendFileSync(f, evs.map((e) => `${JSON.stringify(e)}\n`).join(''));
@@ -407,4 +416,95 @@ test('L3 F4(2차): 아주 긴 줄이 쓰이는 중이면 끝날 때까지 기다
   const r = clock.read('k', f, 3000);
   assert.deepEqual(r.activity.steps.map((x) => x.text), ['npm test 실패 · 종료 코드 1']);
   assert.equal(r.activity.lastAt, new Date(3000).toISOString());
+});
+
+// ───────────── L7 C2: 지금 칸의 활동 줄(시각 · 종류 · 대상), 메모, 실패 결과 한 줄, 수 ─────────────
+test('L7 C2: 활동 줄 — 시각·종류(검색·읽기·수정·실행·메모)·대상(상대 경로·명령 요약), 실패만 결과 한 줄, 생각 줄 없음, 최대 6줄', () => {
+  const T = (s) => `2026-12-21T13:43:${s}.000Z`;
+  const lines = [
+    claude([{ type: 'thinking', thinking: '살핀다' }], T('10')),
+    { type: 'system', subtype: 'thinking_tokens', tokens: 10 },
+    claude([{ type: 'tool_use', id: 'g', name: 'Grep', input: { pattern: 'include|-I', path: `${WS}/src/events.js` } }], T('14')),
+    claude([{ type: 'tool_use', id: 'r', name: 'Read', input: { file_path: `${WS}/src/events.js` } }], T('16')),
+    result('r', false, 'export const x = 1; // 파일 내용'),
+    claude([{ type: 'text', text: 'Add the\nreproduction tests first.' }], T('22')),
+    claude([{ type: 'tool_use', id: 'e', name: 'Edit', input: { file_path: `${WS}/test/l5.test.js`, old_string: 'a', new_string: 'b' } }], T('26')),
+    result('e', false, 'ok'),
+    claude([{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: `cd ${WS} && node --test test/l5.test.js | grep -E "^not ok"` } }], T('27')),
+    result('b1', true, `Exit code 1\nnot ok 1 - C3\nactual: 'x.h'  expected: '${WS}/x.h'`),
+    claude([{ type: 'tool_use', id: 'b2', name: 'Bash', input: { command: 'npm test' } }], T('30')),
+    result('b2', false, 'tests 3 pass 3 — 성공한 결과 원문'),
+    claude([{ type: 'text', text: `Reproduced. Now narrow the boundary in ${WS}/src/events.js: drop \`=\`.` }], T('46')),
+    claude([{ type: 'tool_use', id: 'b3', name: 'Bash', input: { command: 'node --test test/l5.test.js' } }], T('50')),
+    claude([{ type: 'tool_use', id: 'so', name: 'StructuredOutput', input: { brief: 'x' } }], T('55')),
+    claude([{ type: 'text', text: '{"brief":"반환 JSON"}' }], T('56')),
+  ].flatMap((e) => eventLines(e, { root: WS }));
+  const a = activity(lines, { root: WS, seenAt: '2026-12-21T13:44:00.000Z' });
+  const row = (x) => [x.t.slice(17, 19), x.kind, x.target, x.state ?? null, x.fail ?? null];
+  // 실패 결과 줄까지 세어 6줄: 마지막 다섯 항목(그중 실패 하나가 두 줄)
+  assert.deepEqual(a.feed.map(row), [
+    ['26', 'edit', 'test/l5.test.js', null, null],
+    ['27', 'run', 'cd . && node --test test/l5.test.js | grep -E "^not ok"', 'fail', "actual: 'x.h' expected: 'x.h'"],
+    ['30', 'run', 'npm test', 'ok', null],
+    ['46', 'memo', 'Reproduced. Now narrow the boundary in src/events.js: drop `=`.', null, null],
+    ['50', 'run', 'node --test test/l5.test.js', 'run', null],
+  ]);
+  assert.equal(a.feed.reduce((n, x) => n + (x.fail ? 2 : 1), 0), 6);
+  assert.deepEqual(a.memo, { t: T('46'), text: `Reproduced. Now narrow the boundary in ${WS}/src/events.js: drop \`=\`.` }, '마지막 메모는 원문 그대로(L7 F3)');
+  assert.deepEqual(a.counts, { read: 1, search: 1, edit: 1, run: 3 }, '호출 전체의 수');
+  assert.doesNotMatch(JSON.stringify(a.feed), /생각|파일 내용|성공한 결과 원문|반환 JSON|StructuredOutput|lp-work/, '활동 줄은 요약(상대 경로)');
+  // 앞쪽 줄(검색·읽기)도 6줄 상한 안이면 실린다
+  const few = activity(lines.slice(0, 6), { root: WS });
+  assert.deepEqual(few.feed.map((x) => [x.kind, x.target]), [['search', '"include|-I" src/events.js'], ['read', 'src/events.js'], ['memo', 'Add the reproduction tests first.']]);
+});
+
+test('L7 C2: codex 활동 줄 — 명령 시작과 끝은 한 줄, 실패면 출력 마지막 줄, 파일 변경은 수정, 시각 없으면 처음 본 시각', () => {
+  const lines = [
+    cx('item.started', { id: 'c1', type: 'command_execution', command: `bash -lc 'rg -n x ${WS}/src'` }),
+    cx('item.completed', { id: 'c1', type: 'command_execution', command: `bash -lc 'rg -n x ${WS}/src'`, exit_code: 0, aggregated_output: 'src/a.js:1:x' }),
+    cx('item.completed', { id: 'r1', type: 'reasoning', text: '생각' }),
+    cx('item.completed', { id: 'f1', type: 'file_change', changes: [{ kind: 'update', path: `${WS}/src/a.js` }] }),
+    cx('item.started', { id: 'c2', type: 'command_execution', command: "bash -lc 'npm test'" }),
+    cx('item.completed', { id: 'c2', type: 'command_execution', command: "bash -lc 'npm test'", exit_code: 1, aggregated_output: 'ok 1\nnot ok 2 - a\n# fail 1\n' }),
+    cx('item.completed', { id: 'm', type: 'agent_message', text: '고친다' }),
+  ].flatMap((e) => eventLines(e, { root: WS }));
+  const at = '2026-12-21T01:00:09.000Z';
+  const a = activity(lines, { root: WS, seenAt: at });
+  assert.deepEqual(a.feed.map((x) => [x.t, x.kind, x.target, x.state ?? null, x.fail ?? null]), [
+    [at, 'run', 'rg -n x src', 'ok', null],
+    [at, 'edit', 'src/a.js', null, null],
+    [at, 'run', 'npm test', 'fail', '# fail 1'],
+    [at, 'memo', '고친다', null, null],
+  ]);
+  assert.deepEqual(a.counts, { read: 0, search: 0, edit: 1, run: 2 });
+});
+
+// ───────────── L7 수정 1차 F3: 마지막 메모는 에이전트 메시지 원문 ─────────────
+test('L7 F3: 마지막 메모 — claude 메시지·codex 완료 agent_message의 원문(연속 공백·절대 경로·길이 그대로), 할 일 요약·구조화 반환은 메모를 바꾸지 않는다', () => {
+  const said = `Fixed  the boundary in ${WS}/src/events.js:\n  next,   run ${'x'.repeat(300)}`;
+  // claude: 메시지 원문 그대로, 뒤따르는 구조화 반환(도구·JSON 메시지)은 메모를 바꾸지 않는다
+  const c = activity(
+    [
+      claude([{ type: 'text', text: said }], '2026-12-21T01:00:01.000Z'),
+      claude([{ type: 'tool_use', id: 'so', name: 'StructuredOutput', input: { brief: 'x' } }]),
+      claude([{ type: 'text', text: '{"brief":"반환"}' }]),
+    ].flatMap((e) => eventLines(e, { root: WS })),
+    { root: WS },
+  );
+  assert.deepEqual(c.memo, { t: '2026-12-21T01:00:01.000Z', text: said });
+  assert.ok(c.feed.find((x) => x.kind === 'memo').target.length <= 200, '활동 줄은 요약(한 줄로 접고 상대 경로)');
+  assert.match(c.feed.find((x) => x.kind === 'memo').target, /^Fixed the boundary in src\/events\.js: next, run x/);
+  // codex: 완료된 agent_message 원문, 뒤따르는 할 일 목록·최종 반환 JSON은 메모를 바꾸지 않는다
+  const x = activity(
+    [
+      cx('item.updated', { id: 'm0', type: 'agent_message', text: '쓰는 중' }),
+      cx('item.completed', { id: 'm1', type: 'agent_message', text: said }),
+      cx('item.completed', { id: 't1', type: 'todo_list', items: [{ text: 'a' }, { text: 'b' }] }),
+      cx('item.completed', { id: 'm2', type: 'agent_message', text: '{"verdict":"pass"}' }),
+    ].flatMap((e) => eventLines(e, { root: WS })),
+    { root: WS, seenAt: 'T' },
+  );
+  assert.deepEqual(x.memo, { t: 'T', text: said });
+  // 상세(로그 줄)의 글은 그대로 요약
+  assert.equal(eventLines(claude([{ type: 'text', text: 'a  b\nc' }]))[0].text, 'a b c');
 });

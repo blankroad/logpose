@@ -50,19 +50,28 @@ test('2: more — 요약을 보이고, 원문은 summary의 title과 펼친 칸�
   assert.match(l, /원문<\/div>/);
 });
 
-test('3·L3 C1: 머리와 상태 상자 — 메타 한 줄, 첫 줄은 실행 중 역할과 경과, 활동 줄, 조건 집계, 다음 단계, 약한 중단 버튼', () => {
+test('3·L3 C1·L7 C1·C2: 머리와 지금 칸 — 메타 한 줄(상태·회차는 단계 띠에), 칸 머리는 역할·경과·모델, 활동 줄, 약한 중단 버튼, 다음 단계 문장 없음', () => {
   const h = text(R.header(live));
-  assert.match(h, new RegExp(`^로그인 5회 실패 시 계정 잠금 ${live.id} · 진행 중 · 3/3회차 · 경과 \\S+ · \\$\\d+\\.\\d\\d \\(\\+미상 \\d건\\)$`));
+  assert.match(h, new RegExp(`^로그인 5회 실패 시 계정 잠금 ${live.id} · 경과 \\S+ · \\$\\d+\\.\\d\\d \\(\\+미상 \\d건\\)$`));
+  assert.match(text(R.stageStrip(live)), /3회차 · 마지막 .*검증 중 \d+:\d\d 중재$/);
   const n = R.nowBox(live);
-  assert.match(visible(n), /^검증1 판정 중 · \d+s 검증1 · 첫 활동 기다리는 중 중단 조건 충족 1 \/ 4 · 대기 3 다음 단계 중재 → 차단이 없으면 통합 준비됨, 있으면 한도 도달$/);
-  assert.doesNotMatch(visible(n), /지금 기다리는 것|C1·C2·C3/);
+  assert.match(visible(n), /^검증1 중 \d+:\d\d Opus 5\.5 중단 첫 활동 기다리는 중 전체 로그 ▸$/);
+  assert.doesNotMatch(visible(n), /지금 기다리는 것|C1·C2·C3|다음 단계|조건 충족/);
   assert.match(n, /class="quiet" data-act="action" data-op="abort"/);
-  // 활동이 있으면 역할 줄 바로 아래 2~3줄과 마지막 활동 n초 전
+  // 활동이 있으면 메모 한 줄과 어두운 칸의 활동 줄, 아래 줄에 마지막 활동 n초 전과 수
   const d = structuredClone(live);
-  d.headline.live[0].calls[0].activity = { started: true, idleMs: 4200, lastAt: 'x', steps: [{ text: 'src/auth/lockout.js 읽음', tone: 'none' }, { text: 'npm test 실행 중', tone: 'run' }] };
+  d.headline.live[0].calls[0].activity = {
+    started: true,
+    idleMs: 4200,
+    lastAt: 'x',
+    steps: [],
+    memo: { t: null, text: '잠금 판정부터 본다' },
+    feed: [{ t: null, kind: 'read', target: 'src/auth/lockout.js' }, { t: null, kind: 'run', target: 'npm test', state: 'run' }],
+    counts: { read: 1, search: 0, edit: 0, run: 1 },
+  };
   const a = R.nowBox(d);
-  assert.match(visible(a), /^검증1 판정 중 · \d+s 검증1 · src\/auth\/lockout\.js 읽음 검증1 · npm test 실행 중 마지막 활동 4초 전 중단/);
-  assert.match(a, /<ul class="act"><li class="none">.*<li class="run">/);
+  assert.match(visible(a), /^검증1 중 \d+:\d\d Opus 5\.5 중단 “잠금 판정부터 본다” 읽기 src\/auth\/lockout\.js 실행 npm test 4초 전에 마지막 활동 읽기 1 · 검색 0 · 수정 0 · 실행 1 전체 로그 ▸$/);
+  assert.match(a, /<div class="ln k-run cur">/, '실행 중 명령');
 });
 
 test('3·5: 메인에 기본으로 보이는 것 — 직전 회차 열·조건 밖 목록 본문·해결된 지적·원문·작업 정보가 없다', () => {
@@ -79,14 +88,15 @@ test('3·5: 메인에 기본으로 보이는 것 — 직전 회차 열·조건 �
     /풀려던 것/, // 회차 펼침 안
     /증거 \d\/\d|판정 중 충족/, // 역할별 판정·증거는 조건 줄 펼침 안
   ]) assert.doesNotMatch(v, hidden);
-  // 보이는 것
-  assert.match(v, /C3 마지막 실패에서 15분이 지나면 [^·]* 대기 C4/);
-  assert.match(v, /남은 것 판정 대기 C1 · C2 · C3 검증1/);
-  assert.match(v, /지적 3회차 3회차 지적 없음 — 검증1 판정 중/);
-  assert.doesNotMatch(v, /조건 밖으로 남는 것/, '기록 지적은 남은 것에 없다');
-  assert.match(v, /지적 전체 4건/);
+  // 보이는 것 (L7 C4: 진행 중에는 조건 표·남은 것 대신 오른쪽 열의 조건 요약, 지적·회차는 한 줄씩)
+  assert.doesNotMatch(v, /남은 것|판정 대기|조건 밖으로 남는 것/);
+  assert.match(v, /지적 4건 · 기록만 1 · 해결 3 지난 회차 · 1회차 \S+ · 2회차 \S+ /);
+  assert.match(visible(R.aside(live)), /C3 마지막 실패에서 15분이 지나면 [^·]* 고치는 중 C4/);
+  const vo = visible(R.dashboard(live, { open: new Set(['run:findings']) }));
+  assert.match(vo, /지적 3회차 3회차 지적 없음 — 검증1 판정 중/);
+  assert.match(vo, /지적 전체 4건/);
   // 지적 원문은 title과 펼치기 안에
-  const p2 = R.dashboard(pend2, { open: new Set() });
+  const p2 = R.dashboard(pend2, { open: new Set(['run:findings']) });
   const f = pend2.findings.find((x) => x.id === 'R2-2-1');
   assert.match(visible(p2), /차단 정확히 15분이 된 순간의 실패는 1회부터 세지 않는다 검증2 · 1번 · C3 · src\/auth\/lockout\.js:12/);
   assert.ok(p2.includes(`title="${R.esc(f.text)}"`));
@@ -192,8 +202,10 @@ test('3: 회차 — 한 줄 요약, 펼치면 풀려던 것(brief)·단계·결�
 });
 
 test('3: 오른쪽 칸 — 변경 파일만 보이고 나머지는 "작업 정보" 접힌 칸', () => {
-  const v = visible(R.aside(live).replace(/<\/span><span class="base">/g, '')); // 경로의 폴더·파일 이름 칸은 붙여 읽는다
+  const v = visible(R.aside(ready).replace(/<\/span><span class="base">/g, '')); // 경로의 폴더·파일 이름 칸은 붙여 읽는다
   assert.match(v, /^변경 파일 2 · \+22 −0 src\/auth\/lockout\.js .*전체 diff 보기 작업 정보$/);
+  // L7 C4: 진행 중에는 조건 요약 아래에 바뀐 파일, 작업 정보는 그대로 접힌 칸
+  assert.match(visible(R.aside(live).replace(/<\/span><span class="base">/g, '')), /바뀐 파일 2개 \+22 −0 src\/auth\/lockout\.js .*전체 diff 보기 작업 정보$/);
   const o = visible(R.aside(live, { open: new Set(['info']) }));
   for (const re of [/목적 로그인을 5회/, /비범위 관리자 잠금 해제 화면/, /구현 claude · claude-opus-5-5 · high/, /비용 .*\/ \$5/, /격리 사본/, /기준 [0-9a-f]{7}/]) assert.match(o, re);
 });
@@ -267,7 +279,7 @@ test('4: 지적 패널 — 제목은 brief, 내용·이유·재현 원문은 펼
 
 test('5: 예전 반환(brief 없음)도 같은 화면 — 원문 첫 줄이 불릿', () => {
   const old = detail(withoutBrief(rewind(upTo(rich.st, 2), { drop: ['med'] })));
-  const v = visible(R.dashboard(old, { open: new Set() }));
+  const v = visible(R.dashboard(old, { open: new Set(['run:findings']) }));
   assert.match(v, /locked\(\)는 15분이 되면 풀렸다고 보지만 fail\(\)은 15분까지 이전 기록을 이어서 센다\. 경계 … 검증2 · 1번 · C3/);
   assert.doesNotMatch(v, /경계 시각의 실패 한 번으로/);
   assert.doesNotMatch(v, /undefined|null/);

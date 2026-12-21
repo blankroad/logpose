@@ -83,10 +83,10 @@ function setParts(el, parts) {
 }
 
 // ───────────── 그리기 ─────────────
-// 실행 중 경과(.el[data-ms])는 그린 시각부터 1초마다 다시 쓴다
+// 실행 중 경과(.el[data-ms])는 그린 시각부터 1초마다 다시 쓴다 (data-f="c"는 시계 모양 4:12)
 let drawnAt = Date.now();
 setInterval(() => {
-  for (const el of document.querySelectorAll('.el[data-ms]')) el.textContent = R.since(Number(el.dataset.ms) + Date.now() - drawnAt);
+  for (const el of document.querySelectorAll('.el[data-ms]')) el.textContent = (el.dataset.f === 'c' ? R.mss : R.since)(Number(el.dataset.ms) + Date.now() - drawnAt);
 }, 1000);
 
 function draw() {
@@ -451,6 +451,15 @@ function run(act, v) {
       return openDiff(v.path);
     case 'diff-all':
       return openDiff(null);
+    case 'log': {
+      // 지금 칸의 '전체 로그': 아래 '지금 실행 중' 펼침을 열고 그 자리로
+      const box = document.querySelector('#main details[data-key="running"]');
+      if (!box) return;
+      box.open = true;
+      if (!S.open.has('running')) rememberOpen('running', true);
+      box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      return;
+    }
     case 'action':
       return action(v.op, v.mode, v.id);
     case 'close':

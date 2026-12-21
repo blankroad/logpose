@@ -16,15 +16,15 @@ const detail = (st) => V.taskDetail(st, { changes: CHANGES });
 const live = detail(rewind(ready.st, { running: ['rev1'], drop: ['med'] }));
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&middot;/g, '·').replace(/\s+/g, ' ').trim();
 
-test('3·L3 C1·C5: 맨 위 — 제목 아래 메타 한 줄, 상태 상자(실행 중 역할과 경과·집계·다음 단계), 상태별 버튼', () => {
+test('3·L3 C1·C5·L7 C1·C2: 맨 위 — 제목 아래 메타 한 줄(진행 중이면 상태·회차는 단계 띠에), 지금 칸(역할·경과·모델), 상태별 버튼', () => {
   const h = text(R.header(live));
   assert.match(h, /시험 작업/);
-  assert.match(h, new RegExp(`${live.id} · 진행 중 · 2/3회차 · 경과 \\S+ · \\$\\d+\\.\\d\\d \\(\\+미상 \\d건\\)$`));
+  assert.match(h, new RegExp(`${live.id} · 경과 \\S+ · \\$\\d+\\.\\d\\d \\(\\+미상 \\d건\\)$`));
+  assert.match(text(R.header(detail(ready.st))), new RegExp(`${ready.st.id} · 통합 준비됨 · 2/3회차 · 경과`), '끝난 상태는 그대로');
   const n = R.nowBox(live);
-  assert.match(text(n), /^검증1 판정 중 · \d+s 검증1 · 첫 활동 기다리는 중/, '첫 줄은 실행 중 역할과 호출 경과');
-  assert.match(text(n), /조건 충족 1 \/ 4 · 대기 3/);
-  assert.match(text(n), /다음 단계 중재 → 차단이 없으면 통합 준비됨, 있으면 3회차\(마지막\)/);
-  assert.match(n, /<button type="button" class="quiet" data-act="action" data-op="abort">중단<\/button>/, '중단은 약한 버튼');
+  assert.match(text(n), /^검증1 중 \d+:\d\d Opus 5\.5 중단 첫 활동 기다리는 중 전체 로그 ▸$/, '칸 머리는 역할 · 경과 · 모델');
+  assert.doesNotMatch(text(n), /조건 충족|다음 단계/, '집계·다음 단계 문장은 진행 중 본문에 없다');
+  assert.match(n, /<button type="button" class="quiet" data-act="action" data-op="abort" data-n="\d+">중단<\/button>/, '중단은 약한 버튼');
   // 상태별: 끝난 상태는 기다리는 것 대신 종료 사유, 다음 단계 없음
   const r = R.nowBox(detail(ready.st));
   assert.match(r, /<button type="button" class="primary" data-act="action" data-op="import" data-mode="patch">원본에 적용\(patch\)<\/button>/);
@@ -83,7 +83,7 @@ test('4·L3 C2: 완료 조건 표 — 줄은 번호·조건·그 회차 지적 �
   // 중재 전 두 검증이 갈린 조건
   const split = R.conditionTable(detail(rewind(limit.st, { drop: ['med'] }))).split(COND).slice(1);
   assert.equal(summary(split[1]), 'C2 c2 파일 지적 1 판정 갈림');
-  assert.match(text(R.nowBox(detail(rewind(limit.st, { drop: ['med'] })))), /조건 충족 2 \/ 4 · 판정 갈림 2/, '상단 집계도 같은 기준');
+  assert.match(text(R.tallyLine(detail(rewind(limit.st, { drop: ['med'] })))), /조건 충족 2 \/ 4 · 판정 갈림 2/, '상단 집계도 같은 기준');
   const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8');
   assert.match(css, /\.row\s*\{[^}]*grid-template-columns:\s*52px minmax\(160px, 1fr\) 56px 84px/, '역할 열이 빠진 폭을 조건 문장이 쓴다');
   assert.match(css, /details\.cond\s*\{[^}]*border-bottom:\s*1px solid var\(--line\)/, '줄 사이 구분선');
@@ -134,16 +134,19 @@ test('5·L3 C3·C4: 남은 것(실제 항목만), 지적(마지막 회차 먼저
   assert.match(hist, /<details class="fold" data-key="history"/);
   assert.equal((hist.match(/data-act="call"/g) || []).length, live.calls.length);
 
-  const as = text(R.aside(live));
-  assert.match(as, /작업 파일/);
-  assert.match(as, /검사 명령 true/);
-  assert.match(as, /구현 claude · claude-opus-5-5 · high/);
-  assert.match(as, /회차 2 \/ 최대 3/);
-  assert.match(as, /변경 파일 2 · \+2 −0/);
-  assert.match(as, /c1.txt \+1 −0 C1/);
-  assert.match(as, /c2.txt \+1 −0 C2/);
-  assert.match(as, /위치/);
-  assert.match(R.aside(live), /data-act="file" data-path="c2.txt"/);
+  // L7 C4: 진행 중에는 목업처럼 경로와 증감만 (관련 조건은 끝난 상태의 변경 파일에)
+  for (const [d, files, tail] of [[detail(limit.st), /변경 파일 2 · \+2 −0/, ' C1'], [live, /바뀐 파일 2개 \+2 −0/, '']]) {
+    const as = text(R.aside(d));
+    assert.match(as, /작업 파일/);
+    assert.match(as, /검사 명령 true/);
+    assert.match(as, /구현 claude · claude-opus-5-5 · high/);
+    assert.match(as, /회차 \d \/ 최대 \d/);
+    assert.match(as, files);
+    assert.ok(as.includes(`c1.txt +1 −0${tail} `), as);
+    assert.ok(as.includes(`c2.txt +1 −0${tail && ' C2'} `), as);
+    assert.match(as, /위치/);
+    assert.match(R.aside(d), /data-act="file" data-path="c2.txt"/);
+  }
 });
 test('수정 1차 #4: 회차 — 막힘·중단된 마지막 회차는 강조하지 않고 막힘·중단 문구', () => {
   const run = rewind(ready.st, { running: ['rev1'], drop: ['med'] });
@@ -274,12 +277,16 @@ test('8: 목록 — 제목·상태 글자·조건 충족 a / n, 반응형 CSS, �
   assert.match(css, /@media \(max-width: ?720px\)/);
   assert.match(css, /\.scroll\s*\{[^}]*overflow-x:\s*auto/);
   assert.doesNotMatch(css, /https?:\/\/|@import|url\(/, '외부 글꼴·요청 없음');
-  const page = R.dashboard(live, { open: new Set() });
-  const tables = (page.match(/<table/g) || []).length;
-  assert.equal(tables, 2, '지적 전체·기록 (둘 다 접힌 칸 안)');
-  assert.equal((page.match(/<div class="scroll"><table/g) || []).length, tables);
+  for (const d of [live, detail(limit.st)]) {
+    const page = R.dashboard(d, { open: new Set() });
+    const tables = (page.match(/<table/g) || []).length;
+    assert.equal(tables, 2, '지적 전체·기록 (둘 다 접힌 칸 안)');
+    assert.equal((page.match(/<div class="scroll"><table/g) || []).length, tables);
+  }
+  const page = R.dashboard(detail(limit.st), { open: new Set() });
   assert.match(page, /<div class="ct">/);
   assert.match(page, /<div class="scroll"><div class="ct">/);
+  assert.doesNotMatch(R.dashboard(live, { open: new Set() }), /<div class="ct">/, 'L7 C4: 진행 중 본문에는 조건 표가 없다');
   const html = fs.readFileSync(path.join(UI, 'index.html'), 'utf8');
   assert.match(html, /<meta name="viewport"/);
   assert.doesNotMatch(html, /새 작업/);
@@ -320,7 +327,9 @@ test('L3 F5: 경과·활동 갱신으로 상태 상자를 다시 그려도 중�
   const at = (ms) => R.nowBox(V.taskDetail(s, { changes: CHANGES, now: Date.parse(s.calls.at(-1).startedAt) + ms }));
   const [a, b] = [at(1000), at(3000)];
   assert.notEqual(a, b, '경과가 바뀌어 다시 그린다');
-  for (const h of [a, b]) assert.equal(h.match(/<button type="button" class="quiet" data-act="action" data-op="abort">/g).length, 1);
+  for (const h of [a, b]) assert.equal(h.match(/<button type="button" class="quiet" data-act="action" data-op="abort" data-n="\d+">/g).length, 1);
+  // L7: 지금 칸이 둘이면 중단 버튼도 칸마다 — 호출 번호로 같은 칸의 버튼에 돌려준다
+  assert.equal(R.focusKey('BUTTON', { act: 'action', op: 'abort', n: '8' }), 'button[data-act="action"][data-op="abort"]:not([data-mode])[data-n="8"]');
 });
 
 test('L3 F2(2차): 두 검증이 반환했고 한쪽이 판정 없음이라 표가 대기면, 남은 것에도 판정 대기로 한 번 — 갈림은 그대로, 확정 판정은 빠진다', () => {
@@ -341,5 +350,5 @@ test('L3 F2(2차): 두 검증이 반환했고 한쪽이 판정 없음이라 표�
   assert.equal((rem.match(/판정 대기/g) || []).length, 1, '판정 대기는 한 줄');
   assert.equal((rem.match(/C1/g) || []).length, 1, '조건은 한 번');
   assert.doesNotMatch(rem.split('판정 대기')[1].split('중재')[0], /C4/, '확정 판정(충족)은 빠진다');
-  assert.match(text(R.nowBox(d)), /조건 충족 1 \/ 4 · 판정 갈림 1 · 대기 2/, '상단 집계와 같은 기준');
+  assert.match(text(R.tallyLine(d)), /조건 충족 1 \/ 4 · 판정 갈림 1 · 대기 2/, '상단 집계와 같은 기준');
 });
