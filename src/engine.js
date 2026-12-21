@@ -5,7 +5,7 @@ import { runAgent } from './agents.js';
 import { conditionRound } from './derive.js';
 import { compareLint, violationLines } from './lint.js';
 import * as G from './git.js';
-import { killStale, leaderStart, processAlive, runProcess } from './proc.js';
+import { groupGone, killStale, leaderStart, processAlive, runProcess } from './proc.js';
 import { buildPrompt, schemaFor, validateResult } from './prompts.js';
 import * as S from './store.js';
 import { validateTask } from './taskfile.js';
@@ -282,16 +282,20 @@ class Runner {
 
   /** 프로세스가 끝난 뒤 공통 판정: 중단·시간 초과·실패 */
   afterProcess(c, r, round, role) {
+    // note: 함께 남길 덧붙임(린트 정리 실패 등). 호출 기록 error와 차단 사유에 붙인다
+    const note = r.note ? ` (${r.note})` : '';
     if (r.aborted) {
       c.status = 'aborted';
+      if (r.note) c.error = r.note;
       this.save();
-      if (r.reaped === false) throw blockErr('reap', `중단했지만 호출 ${c.n}의 프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못함`, { round: c.round, role: c.role });
+      if (r.reaped === false) throw blockErr('reap', `중단했지만 호출 ${c.n}의 프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못함${note}`, { round: c.round, role: c.role });
       throw new Stop('ABORTED');
     }
     if (r.timedOut) {
       c.status = 'timeout';
+      if (r.note) c.error = r.note;
       this.save();
-      throw blockErr('timeout', `${role} 호출 ${c.n}이 ${this.st.task.limits.callTimeoutMin}분을 넘음`, { round: round.n, role });
+      throw blockErr('timeout', `${role} 호출 ${c.n}이 ${this.st.task.limits.callTimeoutMin}분을 넘음${note}`, { round: round.n, role });
     }
     if (r.failed) {
       c.status = 'failed';
@@ -306,10 +310,35 @@ class Runner {
     round.snapshot = conditionRound(this.st, round.n);
   }
 
-  /** 셸 명령 하나를 호출로 기록하며 돌린다 (검사 명령과 같은 기록·시간 한도·중단). → { c, p } */
+  /**
+   * 셸 명령 하나를 호출로 기록하며 돌린다 (검사 명령과 같은 기록·시간 한도·중단). → { c, p, mark }
+   * 린트는 띄우기 직전에 작업 트리에 있는 모든 경로(무시 여부와 무관, 내용 서명 포함)를 표시(mark)로 구하고, 경로 목록을 정리 기준으로
+   * 호출 기록 파일(<n>.clean.json)에 저장해 둔다. 끝나면(정상 종료·실행 오류·시간 초과·중단 모두) 그 호출이 새로 만든 무시 규칙에
+   * 걸리지 않는 미추적 파일·링크와 비게 된 새 폴더(캐시·보고서)를 지운다. 실제로 지운 경로는 c.cleaned.
+   * 엔진이 끊겨 여기까지 오지 못하면 recover가 저장한 기준으로 같은 정리를 한다. mark.inv는 호출 뒤 기존 항목 변경 검사(lintTouched)에 쓴다.
+   */
   async shellCall(round, role, command, cwd, what) {
+    let mark = null;
+    if (LINT(role)) {
+      try {
+        mark = G.callMark(cwd);
+      } catch (e) {
+        throw blockErr('lint', `${what} 전에 작업 트리 경로 목록을 구할 수 없음: ${e.message}`, { round: round.n, role });
+      }
+    }
     const c = this.newCall(round.n, role, 'shell', null, 1);
     c.usd = 0;
+    if (mark) {
+      try {
+        writeAtomic(this.file(c.n, 'clean.json'), JSON.stringify({ cwd, ...G.markToJson(mark) }));
+        c.cleanBase = true;
+        this.save();
+      } catch (e) {
+        Object.assign(c, { status: 'failed', endedAt: now(), error: `${what} 전에 정리 기준을 저장할 수 없음: ${e.message}` });
+        this.save();
+        throw blockErr('lint', c.error, { round: round.n, role });
+      }
+    }
     fs.writeFileSync(this.file(c.n, 'prompt.txt'), command);
     const p = await runProcess({
       bin: '/bin/sh',
@@ -322,6 +351,12 @@ class Runner {
       capture: LINT(role),
     });
     Object.assign(c, { endedAt: now(), exit: p.code, ...(p.signal ? { signal: p.signal } : {}) });
+    // 그룹이 사라진 것을 확인한 호출만 정리한다(아직 쓰는 중일 수 있는 것은 건드리지 않음)
+    const cleanErr = !mark
+      ? null
+      : p.reaped === false
+        ? (c.cleanError = `린트 호출 #${c.n}의 프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못해 새로 만든 미추적 파일을 지우지 않음`)
+        : cleanLintCall(c, cwd, mark);
     // 린트는 신호로 끝난 실행도 실행 불가로 본다(출력이 잘렸을 수 있어 판정에 쓰지 않는다). 시간 초과·중단은 afterProcess가 먼저 가린다
     const cant = p.spawnError
       ? `${what}을 띄울 수 없음: ${p.spawnError}`
@@ -329,10 +364,11 @@ class Runner {
         ? `${what}을 실행할 수 없음 (exit ${p.code}): ${p.tail.slice(-500)}`
         : LINT(role) && p.signal
           ? `${what}이 신호 ${p.signal}로 끝남: ${p.tail.slice(-500)}`
-          : null;
-    this.afterProcess(c, { aborted: p.aborted, reaped: p.reaped, timedOut: p.timedOut, failed: cant }, round, role);
+          : cleanErr;
+    const note = cleanErr && cant !== cleanErr ? cleanErr : null;
+    this.afterProcess(c, { aborted: p.aborted, reaped: p.reaped, timedOut: p.timedOut, failed: cant && note ? `${cant} (${note})` : cant, note }, round, role);
     c.status = 'ok';
-    return { c, p };
+    return { c, p, mark };
   }
 
   /**
@@ -350,21 +386,41 @@ class Runner {
     }
   }
 
-  /** 격리 사본의 작업 트리가 회차의 가져오기 대상 트리(round.tree)와 같은지. 다르거나 확인할 수 없으면 사유 문장, 같으면 null */
-  treeDrift(round, when) {
+  /**
+   * 격리 사본의 작업 트리가 회차의 가져오기 대상 트리(round.tree)와 같은지.
+   * → null(같음) | { files: '바뀐 경로 목록 글' } | { error }(확인할 수 없음)
+   */
+  treeDrift(round) {
     try {
       const cur = G.snapshot(this.st.workspace);
       if (cur === round.tree) return null;
-      const files = G.changes(this.st.workspace, round.tree, cur).slice(0, 20).map((x) => `${x.status} ${x.path}`);
-      return `린트 ${when} 격리 사본이 ${round.n}회차 가져오기 대상과 다름${files.length ? `: ${files.join(', ')}` : ''} (린트 명령은 격리 사본의 파일을 바꾸지 않아야 함)`;
+      return { files: changeList(this.st.workspace, round.tree, cur) };
     } catch (e) {
-      return `린트 ${when} 격리 사본 상태를 확인할 수 없음: ${e.message}`;
+      return { error: e.message };
     }
+  }
+
+  /** 린트 호출 전 확인의 사유: 린트 탓이 아니라 그 전에 이미 회차 결과와 달라진 것 (같은 회차의 앞선 린트 호출이 있으면 그것을 적는다) */
+  driftBefore(round, d) {
+    if (d.error) return `린트 전에 격리 사본 상태를 확인할 수 없음: ${d.error}`;
+    const prev = this.st.calls.filter((x) => x.round === round.n && x.role === 'lint').at(-1);
+    const why = prev
+      ? `같은 회차의 앞선 린트 호출 #${prev.n}(${prev.status}) 뒤에 남은 변경일 수 있음`
+      : '린트 탓이 아님: 회차 결과를 정한 뒤(검사 뒤) 검증·중재 에이전트 등이 남긴 변경';
+    return `린트 전에 격리 사본이 ${round.n}회차 결과와 다름${d.files} (${why}). 린트는 돌리지 않았고 가져오기 대상은 그대로`;
+  }
+
+  /** 린트 호출 뒤 확인의 사유: 새로 만든 미추적 파일은 이미 지웠으므로, 남은 차이는 린트가 호출 전부터 있던 파일을 바꾸거나 지운 것 */
+  driftAfter(round, d) {
+    if (d.error) return `린트 뒤 격리 사본 상태를 확인할 수 없음: ${d.error}`;
+    return `린트 명령이 호출 전부터 있던 파일을 바꾸거나 지움${d.files} (격리 사본이 ${round.n}회차 결과와 다름. 린트가 새로 만든 미추적 파일·폴더는 앱이 지우지만, 기존 파일은 바꾸지 않아야 함. 가져오기 대상은 그대로)`;
   }
 
   /**
    * 린트 관문: 시작 상태 사본(작업당 한 번)과 격리 사본에서 같은 린트 명령을 돌려 새 위반을 가린다. 종료 코드는 판정에 쓰지 않는다.
-   * 결과 쪽 실행 전후로 격리 사본이 회차의 가져오기 대상 트리와 같아야 한다(다르면 BLOCKED, 대상 트리는 바꾸지 않는다).
+   * 호출이 새로 만든 미추적 파일·폴더는 shellCall이 호출 끝에 지운다.
+   * 결과 쪽 실행 전에 격리 사본이 회차의 가져오기 대상 트리와 같아야 하고(다르면 BLOCKED: 린트 전에 이미 다름),
+   * 실행 뒤에도 같아야 한다(다르면 BLOCKED: 린트가 기존 파일을 바꿈). 어느 쪽도 대상 트리는 바꾸지 않는다.
    * 결과는 round.lint 호출의 result { exit, total, new:[원문], existing(개수), startCall }.
    */
   async lintStep(round) {
@@ -376,16 +432,33 @@ class Runner {
       const dir = S.lintStartDir(this.dir, st.id);
       try {
         let roots;
+        let pre;
         try {
           G.checkoutCopy(st.workspace, dir, 'refs/logpose/start', st.base.commit);
           roots = rootsOf(dir);
+          pre = G.snapshot(dir);
         } catch (e) {
           throw block(`시작 상태 사본을 만들 수 없음: ${e.message}`, 'lintStart');
         }
-        const { c, p } = await this.shellCall(round, 'lintStart', cmd, dir, '린트 명령(시작 상태)');
+        const { c, p, mark } = await this.shellCall(round, 'lintStart', cmd, dir, '린트 명령(시작 상태)');
+        // 기존 파일 검사: 호출 직전에 있던 항목(무시 대상 포함)이 그대로이고, (새 미추적 항목을 지운) 호출 뒤 트리가 호출 직전 트리와 같아야 기준선으로 쓴다
+        let changed = null;
+        try {
+          const files = lintTouched(dir, mark.inv, pre);
+          if (files) {
+            changed = `린트 명령(시작 상태)이 호출 전부터 있던 파일을 바꾸거나 지움${files} (시작 상태 사본에서. 린트가 새로 만든 미추적 파일·폴더는 앱이 지우지만, 기존 파일은 바꾸지 않아야 함. 기준선은 저장하지 않았고 결과 쪽 린트는 돌리지 않음)`;
+          }
+        } catch (e) {
+          changed = `린트(시작 상태) 뒤 시작 상태 사본 상태를 확인할 수 없음: ${e.message}`;
+        }
+        if (changed) {
+          Object.assign(c, { status: 'failed', error: changed });
+          this.save();
+          throw block(changed, 'lintStart');
+        }
         const lines = violationLines(p.stdoutAll, p.stderrAll);
         c.result = { exit: p.code, total: lines.length, tail: p.tail.slice(-2000) };
-        fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify({ ...c.result, roots, lines }, null, 2));
+        fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify({ ...c.result, roots, lines, cleaned: c.cleaned ?? [] }, null, 2));
         st.lintStart = c.n;
         start = { lines, roots };
         this.save();
@@ -393,20 +466,28 @@ class Runner {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     }
-    const before = this.treeDrift(round, '실행 전');
-    if (before) throw block(before);
+    const before = this.treeDrift(round);
+    if (before) throw block(this.driftBefore(round, before));
     const roots = rootsOf(st.workspace);
-    const { c, p } = await this.shellCall(round, 'lint', cmd, st.workspace, '린트 명령');
-    const after = this.treeDrift(round, '실행 뒤');
+    const { c, p, mark } = await this.shellCall(round, 'lint', cmd, st.workspace, '린트 명령');
+    // 호출 전 격리 사본 = round.tree (위에서 확인). 기존 항목(무시 대상 포함) 변경과 트리 차이를 함께 본다
+    let after = null;
+    try {
+      const files = lintTouched(st.workspace, mark.inv, round.tree);
+      if (files) after = { files };
+    } catch (e) {
+      after = { error: e.message };
+    }
     if (after) {
-      Object.assign(c, { status: 'failed', error: after });
+      const reason = this.driftAfter(round, after);
+      Object.assign(c, { status: 'failed', error: reason });
       this.save();
-      throw block(after);
+      throw block(reason);
     }
     const lines = violationLines(p.stdoutAll, p.stderrAll);
     const { fresh, existing } = compareLint(start.lines, lines, { startRoots: start.roots, resultRoots: roots });
     c.result = { exit: p.code, total: lines.length, new: fresh, existing: existing.length, startCall: st.lintStart };
-    fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify({ ...c.result, roots, existingLines: existing, tail: p.tail.slice(-2000) }, null, 2));
+    fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify({ ...c.result, roots, existingLines: existing, cleaned: c.cleaned ?? [], tail: p.tail.slice(-2000) }, null, 2));
     round.lint = c.n;
     this.save();
   }
@@ -421,6 +502,85 @@ class Runner {
     round.tree = G.snapshot(st.workspace);
     this.save();
   }
+}
+
+/** 원자 저장 (끊겨도 반쯤 쓴 파일이 남지 않게) */
+function writeAtomic(file, text) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * 린트 호출 c의 정리: 정리 기준(mark)으로 호출이 새로 만든 무시 규칙 밖 미추적 파일·링크와 비게 된 새 폴더를 cwd에서 지운다.
+ * 실제로 지운 경로는 c.cleaned. → 실패 사유(c.cleanError에도 남김) | null
+ */
+function cleanLintCall(c, cwd, mark) {
+  try {
+    c.cleaned = G.removeNewUntracked(cwd, mark);
+    return null;
+  } catch (e) {
+    c.cleanError = `린트 호출 #${c.n}이 새로 만든 미추적 파일을 지울 수 없음: ${e.message}`;
+    return c.cleanError;
+  }
+}
+
+/**
+ * 재시작 복구 때 끊긴 린트 호출의 정리. 저장한 정리 기준이 없는(과거) 호출은 추정으로 지우지 않는다.
+ * 그 호출의 프로세스 그룹이 사라졌다고 확인한 뒤에만, 역할에 맞는 사본(lint: 격리 사본, lintStart: 시작 상태 사본)에 같은 정리를 한다.
+ * → 실패 사유 | null
+ */
+function recoverLintClean(dir, st, c) {
+  if (!c.cleanBase) return null;
+  if (!groupGone(c.pgid, c.leaderStart)) {
+    c.cleanError = `린트 호출 #${c.n}의 프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못해 새로 만든 미추적 파일을 지우지 않음`;
+    return c.cleanError;
+  }
+  const cwd = c.role === 'lint' ? st.workspace : S.lintStartDir(dir, st.id);
+  if (!fs.existsSync(cwd)) {
+    c.cleaned = [];
+    return null;
+  }
+  let mark;
+  try {
+    const j = JSON.parse(fs.readFileSync(S.callPath(dir, st.id, c.n, 'clean.json'), 'utf8'));
+    // 전체 경로 목록이 없는 이전 형식(미추적 파일·폴더만)은 무시된 기존 파일을 몰라 지우면 안 된다
+    if (j && !Object.hasOwn(j, 'paths')) {
+      c.cleanError = `린트 호출 #${c.n}의 정리 기준이 전체 경로 목록이 없는 이전 형식이라 새로 만든 미추적 파일을 지우지 않음`;
+      return c.cleanError;
+    }
+    mark = G.markFromJson(j);
+  } catch (e) {
+    c.cleanError = `린트 호출 #${c.n}의 정리 기준을 읽을 수 없어 새로 만든 미추적 파일을 지우지 않음: ${e.message}`;
+    return c.cleanError;
+  }
+  return cleanLintCall(c, cwd, mark);
+}
+
+/** 바뀐 경로 글 (`: M a, D b 외 n개`, 없으면 '') */
+function listText(all) {
+  const more = all.length > 20 ? ` 외 ${all.length - 20}개` : '';
+  return all.length ? `: ${all.slice(0, 20).join(', ')}${more}` : '';
+}
+
+/** 두 tree 사이 바뀐 경로 글 */
+function changeList(root, a, b) {
+  return listText(G.changes(root, a, b).map((x) => `${x.status} ${x.path}`));
+}
+
+/**
+ * 린트 호출(새 미추적 항목 정리 뒤)이 남긴 변경 → 바뀐 경로 글 | ''.
+ * - 호출 전에 있던 항목(inv: 무시 대상·미추적 포함)의 내용·종류·링크 대상이 바뀌었거나 없어졌으면 그 경로(M·D).
+ * - 호출 전 트리(preTree)와 지금 트리의 차이 중 기존 항목이 아닌 것(지우지 못한 새 항목 등).
+ *   내용이 그대로인 기존 항목이 무시 여부만 달라져 트리에 들어가거나 빠진 것은 변경으로 보지 않는다.
+ */
+function lintTouched(root, inv, preTree) {
+  const out = new Map(G.inventoryChanges(root, inv).map((x) => [x.key, `${x.status} ${x.path}`]));
+  const post = G.snapshot(root);
+  if (post !== preTree) {
+    for (const x of G.changes(root, preTree, post)) if (!inv.has(x.path) && !out.has(x.path)) out.set(x.path, `${x.status} ${x.path}`);
+  }
+  return listText([...out].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, v]) => v));
 }
 
 /** 사본 루트의 절대 경로들: 실행 경로와 실제 경로(심볼릭 링크를 푼 것) */
@@ -562,16 +722,25 @@ export async function recover({ dataDir } = {}) {
     const st = S.load(dir, id);
     if (!st || st.status !== 'RUNNING' || (st.runner && processAlive(st.runner.pid))) continue;
     const cut = st.calls.filter((c) => c.status === 'running');
+    const cleanErrs = [];
     for (const c of cut) {
       await killStale(c.pgid, c.leaderStart);
       Object.assign(c, { status: 'interrupted', endedAt: now() });
+      // 끊긴 린트 호출이 만든 캐시·보고서: 저장한 정리 기준으로 지운다
+      if (LINT(c.role)) {
+        const err = recoverLintClean(dir, st, c);
+        if (err) {
+          c.error = err;
+          cleanErrs.push(err);
+        }
+      }
     }
     const last = cut.at(-1);
     st.status = 'BLOCKED';
     st.blocked = {
       code: 'restart',
       label: BLOCK_LABELS.restart,
-      reason: cut.length ? `엔진이 끊겨 진행 중이던 호출 ${cut.map((c) => `${c.n}(${c.role})`).join(', ')}이 중단됨` : '엔진이 끊김',
+      reason: `${cut.length ? `엔진이 끊겨 진행 중이던 호출 ${cut.map((c) => `${c.n}(${c.role})`).join(', ')}이 중단됨` : '엔진이 끊김'}${cleanErrs.length ? ` (정리 실패: ${cleanErrs.join('; ')})` : ''}`,
       round: last?.round ?? null,
       role: last?.role ?? null,
     };

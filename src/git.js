@@ -69,6 +69,160 @@ export function snapshot(root, { exclude = [] } = {}) {
   });
 }
 
+const NOLOCK = { env: { GIT_OPTIONAL_LOCKS: '0' } };
+const zsplit = (s) => s.split('\0').filter(Boolean);
+/** 무시 규칙에 걸리지 않는 미추적 파일 (저장소 상대 경로. 미추적 중첩 저장소는 `dir/`) */
+const untrackedFiles = (root) => zsplit(git(root, ['ls-files', '--others', '--exclude-standard', '-z'], NOLOCK).stdout);
+/** 작업 트리의 모든 폴더 (저장소 상대 경로). `.git`과 심볼릭 링크는 따라 들어가지 않는다 */
+function dirsOf(root) {
+  const out = new Set();
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(rel ? path.join(root, rel) : root, { withFileTypes: true })) {
+      if (!e.isDirectory() || e.name === '.git') continue;
+      const p = rel ? `${rel}/${e.name}` : e.name;
+      out.add(p);
+      walk(p);
+    }
+  };
+  walk('');
+  return out;
+}
+
+/** 파일 내용 해시 (큰 파일도 조각으로 읽는다) */
+function fileHash(abs) {
+  const h = crypto.createHash('sha1');
+  const fd = fs.openSync(abs, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(1 << 20);
+    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0; ) h.update(buf.subarray(0, n));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return h.digest('hex');
+}
+
+/** 항목 하나의 서명: 'd'(폴더) | 'l:<링크 대상>' | 'f:<내용 해시>' | 'o'(그 밖) | null(없음). 링크는 따라가지 않는다 */
+function sigOf(abs) {
+  const s = fs.lstatSync(abs, { throwIfNoEntry: false });
+  if (!s) return null;
+  if (s.isDirectory()) return 'd';
+  if (s.isSymbolicLink()) return `l:${fs.readlinkSync(abs)}`;
+  if (s.isFile()) return `f:${fileHash(abs)}`;
+  return 'o';
+}
+
+/**
+ * 작업 트리에 지금 있는 모든 파일·링크·폴더 (무시 규칙·추적 여부와 무관) → Map(저장소 상대 경로 → 서명).
+ * `.git`(폴더·파일, 어느 깊이든)은 넣지 않고, 심볼릭 링크는 따라 들어가지 않는다.
+ */
+export function inventory(root) {
+  const top = path.resolve(root);
+  const out = new Map();
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(rel ? path.join(top, rel) : top, { withFileTypes: true })) {
+      if (e.name === '.git') continue;
+      const p = rel ? `${rel}/${e.name}` : e.name;
+      const sig = sigOf(path.join(top, p));
+      if (sig === null) continue;
+      out.set(p, sig);
+      if (sig === 'd') walk(p);
+    }
+  };
+  walk('');
+  return out;
+}
+
+/**
+ * 호출 전 inventory와 지금을 비교해 기존 항목 중 바뀌거나(내용·종류·링크 대상) 없어진 것 → [{ status: 'M'|'D', path, key }] (경로순).
+ * path는 기존 항목이 폴더면 `dir/`, key는 inventory의 경로 그대로. 새로 생긴 항목·무시 여부만 달라진 것은 넣지 않는다.
+ */
+export function inventoryChanges(root, inv) {
+  const top = path.resolve(root);
+  const out = [];
+  for (const [p, sig] of inv) {
+    const cur = sigOf(path.join(top, p));
+    if (cur === sig) continue;
+    out.push({ status: cur === null ? 'D' : 'M', path: sig === 'd' ? `${p}/` : p, key: p });
+  }
+  return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+/**
+ * 명령 실행 전 표시(정리 기준): 작업 트리에 있는 모든 경로(무시 규칙·추적 여부·항목 종류와 무관). removeNewUntracked가 이것과 비교한다.
+ * → { paths: Set, inv: inventory }. inv(내용 서명)는 호출 뒤 기존 항목 변경 검사에 쓴다. 저장·복구용으로 markToJson·markFromJson을 쓴다(경로만).
+ */
+export function callMark(root) {
+  const inv = inventory(root);
+  return { paths: new Set(inv.keys()), inv };
+}
+
+/** 정리 기준 → JSON에 담을 값 (전체 경로 목록) */
+export const markToJson = (mark) => ({ paths: [...mark.paths] });
+
+/** JSON에서 읽은 값 → 정리 기준. 전체 경로 목록이 없는 이전 형식(files·dirs)이거나 모양이 다르면 오류 */
+export function markFromJson(j) {
+  const strs = (a) => Array.isArray(a) && a.every((x) => typeof x === 'string');
+  if (j && !Object.hasOwn(j, 'paths') && (Object.hasOwn(j, 'files') || Object.hasOwn(j, 'dirs'))) {
+    throw new Error('정리 기준 기록이 전체 경로 목록이 없는 이전 형식');
+  }
+  if (!j || !strs(j.paths)) throw new Error('정리 기준 기록의 모양이 다름');
+  return { paths: new Set(j.paths) };
+}
+
+/** 무시 규칙에 걸리는 경로(자신 또는 상위 폴더가 걸림) 집합 */
+function ignoredSet(root, paths) {
+  if (!paths.length) return new Set();
+  const r = git(root, ['check-ignore', '-z', '--stdin'], { ...NOLOCK, input: paths.map((p) => `${p}\0`).join(''), allowFail: true });
+  if (r.status !== 0 && r.status !== 1) throw new Error(`git check-ignore 실패: ${String(r.stderr).trim()}`);
+  return new Set(zsplit(r.stdout));
+}
+
+/**
+ * 표시 뒤 새로 생긴, 무시 규칙에 걸리지 않는 미추적 항목을 지운다. → 실제로 지운 경로 목록(정렬, 폴더는 `dir/`)
+ * - 파일·링크: git이 지금 무시 규칙 밖 미추적으로 보고하고 표시 때 없던 경로만 하나씩 지운다(심볼릭 링크는 따라가지 않고 링크 자체를 지운다).
+ *   미추적 중첩 저장소(`dir/`)는 지우지 않는다.
+ * - 폴더: 표시 때 없던, 무시 규칙에 걸리지 않는 폴더를 깊은 것부터 비어 있을 때만 지운다. 무시된 파일·폴더가 남아 있으면
+ *   그 폴더와 상위 폴더는 그대로 둔다.
+ * - 표시 때 있던 경로(무시 규칙이 바뀌어 지금은 무시되지 않거나 항목 종류가 바뀌었어도), 추적 파일, 무시 규칙에 걸린 것,
+ *   작업 트리 밖(상위 폴더가 링크로 바뀐 경우 포함)은 건드리지 않는다.
+ */
+export function removeNewUntracked(root, mark) {
+  const top = fs.realpathSync(path.resolve(root));
+  const removed = [];
+  // 경로의 상위 폴더가 모두 작업 트리 안의 실제 폴더(링크 아님)인지
+  const inside = (rel) => {
+    if (!rel || rel.split('/').some((s) => s === '' || s === '.' || s === '..' || s === '.git')) return false;
+    let cur = top;
+    for (const seg of rel.split('/').slice(0, -1)) {
+      cur = path.join(cur, seg);
+      const s = fs.lstatSync(cur, { throwIfNoEntry: false });
+      if (!s || !s.isDirectory()) return false;
+    }
+    return true;
+  };
+  for (const f of untrackedFiles(root)) {
+    if (f.endsWith('/') || mark.paths.has(f) || !inside(f)) continue;
+    const abs = path.join(top, f);
+    const s = fs.lstatSync(abs, { throwIfNoEntry: false });
+    if (!s || s.isDirectory()) continue;
+    fs.unlinkSync(abs);
+    removed.push(f);
+  }
+  const fresh = [...dirsOf(top)].filter((d) => !mark.paths.has(d));
+  const ignored = ignoredSet(top, fresh);
+  // 깊은 것부터 (같은 깊이는 이름순)
+  const order = fresh.filter((d) => !ignored.has(d)).sort((a, b) => b.split('/').length - a.split('/').length || (a < b ? -1 : 1));
+  for (const d of order) {
+    if (!inside(d)) continue;
+    const abs = path.join(top, d);
+    const s = fs.lstatSync(abs, { throwIfNoEntry: false });
+    if (!s || !s.isDirectory() || fs.readdirSync(abs).length) continue;
+    fs.rmdirSync(abs);
+    removed.push(`${d}/`);
+  }
+  return removed.sort();
+}
+
 /** 두 tree 사이에 바뀐 파일: [{ status, path }] */
 export function changes(root, a, b) {
   if (a === b) return [];

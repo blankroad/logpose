@@ -61,6 +61,17 @@ export async function killStale(pgid, start) {
 }
 
 /**
+ * 기록한 그룹이 더 이상 없는지 (재시작 정리 뒤 확인용): 그룹이 없거나, 그 번호의 리더가 기록과 다른 시각에 시작한 다른 프로세스면 true.
+ * 그룹을 띄운 적이 없으면(pgid 없음) true. 남은 구성원이 있는데 리더를 확인할 수 없으면 false
+ */
+export function groupGone(pgid, start) {
+  if (!Number.isInteger(pgid)) return true;
+  if (!groupAlive(pgid)) return true;
+  const s = leaderStart(pgid);
+  return s !== null && Number.isFinite(start) && Math.abs(s - start) >= 1000;
+}
+
+/**
  * 띄우고 끝날 때까지 기다린다. stdout·stderr는 logFile에 이어 쓴다(다른 프로세스가 읽을 수 있음).
  * → { code, signal(신호로 끝났으면 그 이름, 아니면 null), timedOut, aborted, reaped, out(stdout 전체), tail(출력 끝 4000자), spawnError }
  * capture면 stdout·stderr 전체를 바이트로 모아 끝에 UTF-8로 풀어 stdoutAll·stderrAll로도 준다(조각 경계에서 글자가 깨지지 않게).
