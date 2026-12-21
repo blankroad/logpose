@@ -5,6 +5,8 @@ import { toplevel } from './git.js';
 
 export const ROLES = ['impl', 'rev1', 'rev2', 'med'];
 export const DEFAULT_LIMITS = { maxRounds: 3, maxUsd: 5, callTimeoutMin: 20 };
+/** 조건의 짧은 이름(선택 필드 name) 최대 글자 수: 진행 중 화면 오른쪽 조건 목록의 한 줄 */
+export const NAME_MAX = 30;
 
 const isStr = (v) => typeof v === 'string' && v.trim() !== '';
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
@@ -58,7 +60,10 @@ export function validateTask(raw, { cwd = process.cwd() } = {}) {
       else seen.add(c.id);
       if (!isStr(c.text)) err(`${f}.text`, '필수 필드가 없음 (비어 있지 않은 문자열)');
       if (c.verify !== 'check' && c.verify !== 'review') err(`${f}.verify`, `check | review 중 하나여야 함 (${JSON.stringify(c.verify)})`);
-      conditions.push({ id: c.id, text: c.text, verify: c.verify });
+      // 짧은 이름(선택): 적으면 비어 있지 않은 NAME_MAX자 이내 문자열
+      const named = c.name !== undefined;
+      if (named && (!isStr(c.name) || [...c.name.trim()].length > NAME_MAX)) err(`${f}.name`, `${NAME_MAX}자 이내의 비어 있지 않은 문자열이어야 함 (${JSON.stringify(c.name)})`);
+      conditions.push({ id: c.id, ...(named && isStr(c.name) ? { name: c.name.trim() } : {}), text: c.text, verify: c.verify });
     });
   }
 

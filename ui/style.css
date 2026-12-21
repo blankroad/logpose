@@ -292,6 +292,14 @@ ul.clist { list-style: none; margin: 10px 0 0; padding: 0; }
 ul.clist li { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 6px; padding: 5px 0; border-bottom: 1px solid #f0f0ec; align-items: baseline; }
 ul.clist .id { font-family: var(--mono); font-size: 12px; color: var(--sub); }
 ul.clist .tx { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+ul.clist .cx { min-width: 0; }
+ul.clist .cx > summary { list-style: none; cursor: pointer; }
+ul.clist .cx > summary::-webkit-details-marker { display: none; }
+ul.clist .cx > summary:hover { color: var(--run); }
+ul.clist .cx > summary.two { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+ul.clist .cx[open] > summary { white-space: normal; overflow-wrap: anywhere; }
+ul.clist .cx[open] > summary.two { display: block; -webkit-line-clamp: unset; }
+ul.clist .cx > .full { margin-top: 4px; font-size: 13px; color: var(--sub); overflow-wrap: anywhere; }
 ul.clist .v { font-size: 12px; white-space: nowrap; }
 .v.ok { color: var(--ok); } .v.bad { color: var(--bad); } .v.wait { color: var(--faint); } .v.run { color: var(--run); }
 .decide { padding: 10px 12px; border-radius: 6px; background: var(--soft); border: 1px solid var(--line); }

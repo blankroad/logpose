@@ -144,8 +144,8 @@ test('L3 C9: codex 활동 — 실행 중 명령과 마지막 결과(종료 코�
     { type: 'thread.started', thread_id: 'x' },
     cx('item.started', { id: 'c1', type: 'command_execution', command: 'bash -lc "npm test"' }),
     cx('item.completed', { id: 'c1', type: 'command_execution', command: 'bash -lc "npm test"', exit_code: 1, aggregated_output: '# fail 2' }),
-    cx('item.started', { id: 'c2', type: 'command_execution', command: `bash -lc 'rg -n store ${WS}/src'` }),
-    cx('item.completed', { id: 'c2', type: 'command_execution', command: `bash -lc 'rg -n store ${WS}/src'`, exit_code: 0, aggregated_output: 'src/a.js:1' }),
+    cx('item.started', { id: 'c2', type: 'command_execution', command: `bash -lc 'make -C ${WS}/src'` }),
+    cx('item.completed', { id: 'c2', type: 'command_execution', command: `bash -lc 'make -C ${WS}/src'`, exit_code: 0, aggregated_output: 'src/a.js:1' }),
     cx('item.completed', { id: 'r1', type: 'reasoning', text: '검토' }),
     cx('item.started', { id: 'c3', type: 'command_execution', command: 'bash -lc "node --test test/a.test.js"' }),
   ];
@@ -154,7 +154,7 @@ test('L3 C9: codex 활동 — 실행 중 명령과 마지막 결과(종료 코�
     a.steps.map((x) => [x.text, x.tone]),
     [
       ['npm test 실패 · 종료 코드 1', 'bad'],
-      ['rg -n store src 끝 · 종료 코드 0', 'ok'],
+      ['make -C src 끝 · 종료 코드 0', 'ok'],
       ['node --test test/a.test.js 실행 중', 'run'],
     ],
   );
@@ -209,7 +209,7 @@ test('L3 F7: 70,000자 출력의 실패 — 64KiB 꼬리를 다시 파싱하지 
     [
       ['npm run lint 실패 · 종료 코드 2', 'bad'],
       ['npm test 실패 · 종료 코드 1', 'bad'],
-      ['rg -n fail test 실행 중', 'run'],
+      ['rg -n fail test 찾음', 'none'], // L9 C1: 셸 검색
     ],
   );
   assert.doesNotMatch(JSON.stringify(a.steps), /xxxx|# fail 1|lint 오류/, '명령 출력은 싣지 않는다');
@@ -274,8 +274,8 @@ test('L3 F7: 실패 후 정상 종료와 다음 명령 — 실행 중 명령·�
   // 같은 이벤트를 다시 받아도(시작·끝, 같은 도구 호출 반복) 한 줄
   const d = activityTracker();
   const read = claude([{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a.js' } }]);
-  d.push([read, read, cx('item.started', { type: 'command_execution', command: 'ls' }), cx('item.completed', { type: 'command_execution', command: 'ls', exit_code: 0 })].flatMap(eventLines), 'S');
-  assert.deepEqual(d.view().steps.map((x) => x.text), ['a.js 읽음', 'ls 끝 · 종료 코드 0']);
+  d.push([read, read, cx('item.started', { type: 'command_execution', command: 'make' }), cx('item.completed', { type: 'command_execution', command: 'make', exit_code: 0 })].flatMap(eventLines), 'S');
+  assert.deepEqual(d.view().steps.map((x) => x.text), ['a.js 읽음', 'make 끝 · 종료 코드 0']);
   // 다시 조회해도 시각이 바뀌지 않는다
   assert.equal(d.view().lastAt, 'S');
   // 오래 돌아도 들고 있는 단계는 줄이되 이전 실패는 남는다
@@ -388,13 +388,13 @@ test('L3 F4(2차): 8MiB를 넘는 출력과 종료 코드 1이 담긴 완료 이
     // 같은 로그를 다시 읽으면 그대로
     assert.deepEqual(clock.read('k', f, 2000, { root: ws }), first);
     // 이후 짧은 활동이 이어져도 실패 줄이 남는다 (새로 완성된 이벤트만 반영)
-    put(started('c2', `bash -lc 'rg -n fail ${ws}/test'`), doneReal('c2', `bash -lc 'rg -n fail ${ws}/test'`, 0, 'test/a.js:1'));
+    put(started('c2', `bash -lc 'make -C ${ws}/test'`), doneReal('c2', `bash -lc 'make -C ${ws}/test'`, 0, 'test/a.js:1'));
     for (let i = 0; i < 5; i++) put(cx('item.completed', { id: `m${i}`, type: 'agent_message', text: `진행 ${i}` }));
     put(started('c3', 'bash -lc "node --test"'));
     const later = clock.read('k', f, 3000, { root: ws });
     assert.deepEqual(
       later.activity.steps.map((x) => x.text),
-      ['npm test 실패 · 종료 코드 1', 'rg -n fail test 끝 · 종료 코드 0', 'node --test 실행 중'],
+      ['npm test 실패 · 종료 코드 1', 'make -C test 끝 · 종료 코드 0', 'node --test 실행 중'],
     );
     assert.equal(later.activity.lastAt, new Date(3000).toISOString());
     assert.equal(clock.read('k', f, 4000, { root: ws }).activity.lastAt, new Date(3000).toISOString(), '재조회는 시각을 바꾸지 않는다');
@@ -471,12 +471,12 @@ test('L7 C2: codex 활동 줄 — 명령 시작과 끝은 한 줄, 실패면 출
   const at = '2026-12-21T01:00:09.000Z';
   const a = activity(lines, { root: WS, seenAt: at });
   assert.deepEqual(a.feed.map((x) => [x.t, x.kind, x.target, x.state ?? null, x.fail ?? null]), [
-    [at, 'run', 'rg -n x src', 'ok', null],
+    [at, 'search', 'rg -n x src', 'ok', null], // L9 C1: 셸 검색은 검색으로 센다
     [at, 'edit', 'src/a.js', null, null],
     [at, 'run', 'npm test', 'fail', '# fail 1'],
     [at, 'memo', '고친다', null, null],
   ]);
-  assert.deepEqual(a.counts, { read: 0, search: 0, edit: 1, run: 2 });
+  assert.deepEqual(a.counts, { read: 0, search: 1, edit: 1, run: 1 });
 });
 
 // ───────────── L7 수정 1차 F3: 마지막 메모는 에이전트 메시지 원문 ─────────────

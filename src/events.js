@@ -2,6 +2,8 @@
 // 줄: { t(이벤트에 시각 필드가 있을 때만, 없으면 null), kind, text } — 에이전트 메시지 줄은 say(원문, 요약하지 않음)도
 // kind: start·message·thinking·tool·tool-result·usage·end·error·text·event
 import fs from 'node:fs';
+import os from 'node:os';
+import { homePath, relPath } from '../ui/paths.js';
 
 const MAX = 240;
 
@@ -41,11 +43,17 @@ const textOf = (content) =>
       ? content.map((c) => (typeof c === 'string' ? c : c?.type === 'text' ? c.text : '')).join(' ')
       : '';
 
-/** 에이전트가 쓴 메시지 원문(지금 칸의 마지막 메모 인용용): 공백·경로를 그대로 두고, 아주 길 때만 앞부분. 너비는 화면에서 말줄임 */
+/**
+ * 에이전트 메시지 줄의 표시용 필드: 전체 원문으로 반환 판정·펜스 접기(sayText)를 먼저 하고 나서 길이를 줄인다 — 긴 코드 블록 뒤의 설명이 남는다.
+ * { say: 접은 글(공백·경로 그대로, 아주 길 때만 앞부분. 너비는 화면에서 말줄임) } 또는 반환으로 보고 뺄 메시지면 { say: null, ret: true }
+ * (활동은 ret이면 원문 요약(text)으로 대신 보이지 않는다). 상세 줄(text)은 원문 요약 그대로
+ */
 const SAY_MAX = 4000;
 const sayOf = (s) => {
-  const cs = [...String(s ?? '')];
-  return cs.length > SAY_MAX ? `${cs.slice(0, SAY_MAX - 1).join('')}…` : cs.join('');
+  const said = sayText(s);
+  if (said == null) return { say: null, ret: true };
+  const cs = [...said];
+  return { say: cs.length > SAY_MAX ? `${cs.slice(0, SAY_MAX - 1).join('')}…` : cs.join('') };
 };
 
 const lastLine = (s) =>
@@ -67,7 +75,7 @@ function claudeLines(ev, line, R) {
     case 'assistant': {
       const out = [];
       for (const b of ev.message?.content || []) {
-        if (b.type === 'text' && String(b.text).trim()) out.push({ ...line('message', brief(R(b.text))), say: sayOf(b.text) });
+        if (b.type === 'text' && String(b.text).trim()) out.push({ ...line('message', brief(R(b.text))), ...sayOf(b.text) });
         else if (b.type === 'thinking' && String(b.thinking || '').trim()) out.push(line('thinking', brief(`(생각) ${b.thinking}`)));
         else if (b.type === 'tool_use') out.push({ ...line('tool', brief(`› ${b.name} ${toolInput(b.name, b.input)}`)), act: claudeAct(b) });
       }
@@ -107,7 +115,7 @@ function codexItem(ev, line, R) {
       }
       return [];
     case 'agent_message':
-      return done ? [{ ...line('message', brief(R(it.text))), say: sayOf(it.text) }] : [];
+      return done ? [{ ...line('message', brief(R(it.text))), ...sayOf(it.text) }] : [];
     case 'reasoning':
       return done && String(it.text || '').trim() ? [line('thinking', brief(`(생각) ${it.text}`))] : [];
     case 'file_change':
@@ -220,49 +228,90 @@ const RETURN_TOOLS = new Set(['StructuredOutput']);
 /** 활동으로 세는 줄: 도구 호출·결과, 생각, 메시지, 오류 (시작·끝·토큰·알림·원문 출력은 아님) */
 export const isActivity = (l) => ['tool', 'tool-result', 'thinking', 'message', 'error'].includes(l?.kind);
 
+const FENCE = /^\s*(`{3,})/; // 여는 코드 펜스 줄 (뒤에 언어 이름). 닫는 줄은 여는 펜스의 백틱 수 이상이고 뒤에는 공백만
+
 /**
- * 메시지가 구조화된 반환(JSON)인가: 활동 줄 후보에서 뺀다. JSON으로 시작하는 메시지, 코드 펜스로 시작하는 메시지(펜스로 감싼 반환),
- * JSON을 담은 펜스(```json 이나 본문이 { [ 로 시작). 중간에 명령 예시 펜스가 든 일반 진행 메시지는 반환이 아니다
+ * 메시지 시작 부분이 유효한 JSON 객체·배열인가: 첫 글자([·{)부터 짝이 맞는 닫는 괄호까지(문자열 안의 괄호·이스케이프는 건너뛴다)를
+ * JSON.parse로 확인한다. '[진행] …' 같은 대괄호 표제는 JSON이 아니다
  */
-const isPayload = (text) => {
+function startsWithJson(s) {
+  const from = s.search(/\S/);
+  if (from < 0 || (s[from] !== '[' && s[from] !== '{')) return false;
+  let depth = 0;
+  let str = false;
+  for (let i = from; i < s.length; i++) {
+    const c = s[i];
+    if (str) {
+      if (c === '\\') i++;
+      else if (c === '"') str = false;
+    } else if (c === '"') str = true;
+    else if (c === '[' || c === '{') depth++;
+    else if (c === ']' || c === '}') {
+      if (--depth === 0) {
+        try {
+          JSON.parse(s.slice(from, i + 1));
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 에이전트 메시지 → 활동 줄·메모에 보일 글. 구조화된 반환이면 null(뺀다): 시작 부분이 유효한 JSON 객체·배열인 메시지, 코드 펜스로
+ * 시작하는 메시지(펜스로 감싼 반환), 펜스를 빼면 남는 글이 없는 메시지. 그 밖에는(대괄호 표제로 시작하는 설명 포함) 펜스(```json 포함)
+ * 안 내용을 '〔코드 n줄〕'로 바꾼 설명 글(닫히지 않은 펜스는 끝까지). 줄바꿈·공백은 그대로 둔다
+ */
+export function sayText(text) {
   const s = String(text ?? '');
-  return /^\s*(?:[[{]|```)/.test(s) || /```[ \t]*(?:json\b|\r?\n\s*[[{])/i.test(s);
-};
+  if (/^\s*```/.test(s) || startsWithJson(s)) return null;
+  const out = [];
+  let code = null; // 펜스 안이면 지금까지의 줄들
+  let end = null; // 지금 펜스를 닫는 줄
+  const fold = () => {
+    while (code.length && !code.at(-1).trim()) code.pop(); // 닫히지 않은 펜스 끝의 빈 줄은 세지 않는다
+    out.push(`〔코드 ${code.length}줄〕`);
+    code = null;
+  };
+  for (const line of s.split(/\r?\n/)) {
+    if (code != null) {
+      if (end.test(line)) fold();
+      else code.push(line);
+      continue;
+    }
+    const m = FENCE.exec(line);
+    if (!m) out.push(line);
+    // 한 줄 펜스(```npm test```)는 그 자리만
+    else if (/^\s*```(?!`).*[^`\s].*```\s*$/.test(line)) out.push(line.replace(/```[\s\S]*```/, '〔코드 1줄〕'));
+    else {
+      code = [];
+      end = new RegExp(`^\\s*\`{${m[1].length},}\\s*$`);
+    }
+  }
+  if (code != null) fold();
+  const shown = out.join('\n');
+  return shown.replace(/〔코드 \d+줄〕/g, '').trim() ? shown : null;
+}
 
 const cutTo = (s, max) => {
   const cs = [...String(s ?? '').replace(/\s+/g, ' ').trim()];
   return cs.length > max ? `${cs.slice(0, max - 1).join('')}…` : cs.join('');
 };
 
-const PATH_CH = '[\\p{L}\\p{N}_.~-]'; // 경로 이름 글자 (이 앞뒤에 붙은 일치는 다른 경로의 일부)
-const reEscape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-// 경로를 바로 붙여 쓰는 옵션 뒤 (cppcheck·컴파일러의 -I<경로>, -L<경로>): 단어 첫머리(줄 처음·공백·따옴표 뒤)의 -I·-L만.
-// --include=<경로>는 등호 뒤라 기존 경계 규칙으로 맞고, 옵션 값 안의 글자(--include=-generated/…, --include=-I/…)는 건드리지 않는다
-const OPT_BEFORE = `(?<=(?:^|[\\s"'])-[IL])`;
+export { relPath };
 
 /**
- * 격리 사본 안 절대 경로 → 저장소 상대 경로 (root 자체는 '.').
- * root: 경로 하나 또는 여럿(설정 경로와 심볼릭 링크를 푼 물리 경로). 완전한 경로 접두사만(앞뒤가 경로 이름 글자가 아님,
- * 단 앞이 -I·-L 옵션이면 붙어 있어도), 한 자리에 여러 경로가 맞으면 더 긴 것을 먼저 적용한다
+ * 셸 감싸기를 벗긴 명령 (안쪽 인용은 풀지 않는다): bash -lc '…' · "…", 따옴표 없이 낱말 하나를 받는 /bin/zsh -lc ls.
+ * 인용 감싸기는 첫 짝 닫는 따옴표에서 끝나고, 그 뒤에 공백만 있을 때만 벗긴다.
+ * 감싸기 뒤에 다른 낱말·기호가 이어지면(… -lc ls && make, … -lc 'ls src' >'out') 벗기지 않는다 — 원문 그대로 두면 shellAct가 실행으로 본다
  */
-export function relPath(s, root) {
-  const out = String(s ?? '');
-  const bases = [...new Set([root].flat().flatMap((r) => {
-    const b = String(r || '').replace(/[\\/]+$/, '');
-    return b ? [b, b.replace(/^\/private(?=\/)/, '')] : [];
-  }))].sort((a, b) => b.length - a.length);
-  if (!bases.length) return out;
-  const key = bases.join('\0');
-  if (relRe.key !== key) Object.assign(relRe, { key, re: new RegExp(`(?:(?<!${PATH_CH}|/)|${OPT_BEFORE})(?:${bases.map(reEscape).join('|')})(?:/|(?!${PATH_CH}))`, 'gu') });
-  return out.replace(relRe.re, (m) => (m.endsWith('/') ? '' : '.'));
-}
-const relRe = { key: null, re: null }; // 마지막에 만든 정규식 (같은 사본의 줄마다 다시 만들지 않는다)
-
-/** 셸 감싸기(bash -lc '…' · "…")를 벗긴 명령 (안쪽 인용은 풀지 않는다) */
 function bareCommand(cmd) {
-  const m = /^\s*(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1\s*$/.exec(String(cmd ?? ''));
-  return m ? m[2] : String(cmd ?? '');
+  const s = String(cmd ?? '');
+  const m = /^\s*(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+(?:'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|([^\s'"]+))\s*$/.exec(s);
+  return m ? (m[1] ?? m[2] ?? m[3]) : s;
 }
 
 /**
@@ -278,13 +327,128 @@ export function commandHead(cmd) {
   return ls.length > 1 ? `${ls[0]} …` : ls[0];
 }
 
+/**
+ * 단순 명령의 낱말들 [{ raw(원문 그대로), text(따옴표를 벗긴 글) }]. 따옴표('…' "…")로 묶인 글은 한 낱말이고 그 안의 기호는 보지 않는다.
+ * 따옴표 밖의 파이프·&&·;·리다이렉트(< >)·백그라운드(&)·괄호, 어디서든 명령 치환($( ) `), 닫히지 않은 따옴표가 있으면 null.
+ * 셸 문법 해석기가 아니다: heredoc·이스케이프·하위 셸은 해석하지 않고 실행으로 둔다
+ */
+function simpleWords(line) {
+  const words = [];
+  let i = 0;
+  while (i < line.length) {
+    while (i < line.length && /\s/.test(line[i])) i++;
+    if (i >= line.length) break;
+    let raw = '';
+    let text = '';
+    while (i < line.length && !/\s/.test(line[i])) {
+      const ch = line[i];
+      if (ch === "'" || ch === '"') {
+        const j = line.indexOf(ch, i + 1);
+        if (j < 0) return null;
+        const body = line.slice(i + 1, j);
+        if (ch === '"' && /\$\(|`|\\/.test(body)) return null;
+        raw += line.slice(i, j + 1);
+        text += body;
+        i = j + 1;
+      } else if (/[|&;<>()`\\]/.test(ch) || (ch === '$' && line[i + 1] === '(')) return null;
+      else {
+        raw += ch;
+        text += ch;
+        i++;
+      }
+    }
+    words.push({ raw, text });
+  }
+  return words;
+}
+
+const READ_CMDS = new Set(['cat', 'head', 'tail', 'sed', 'nl', 'less', 'wc']);
+const SEARCH_CMDS = new Set(['rg', 'grep', 'find', 'ls']);
+/**
+ * 읽기 명령에서 값을 다음 낱말로 따로 받는 옵션(짧은 이름과 장형 별칭) — 그 값은 파일이 아니다. 붙은 값(-n3·--lines=3)은 한 낱말이라 따로 건너뛰지 않는다.
+ * sed의 -e·-f·-l은 스크립트 판정과 함께 shellAct에서 본다
+ */
+const VALUE_OPTS = {
+  head: ['-n', '-c', '--lines', '--bytes'],
+  tail: ['-n', '-c', '-s', '--lines', '--bytes', '--sleep-interval', '--pid', '--max-unchanged-stats'],
+  nl: ['-b', '-d', '-f', '-h', '-i', '-l', '-n', '-s', '-v', '-w', '--body-numbering', '--section-delimiter', '--footer-numbering', '--header-numbering', '--line-increment', '--join-blank-lines', '--number-format', '--number-separator', '--starting-line-number', '--number-width'],
+  wc: ['--files0-from'],
+  less: ['-b', '-h', '-j', '-k', '-o', '-O', '-p', '-P', '-t', '-T', '-x', '-y', '-z', '--buffers', '--max-back-scroll', '--jump-target', '--lesskey-file', '--log-file', '--LOG-FILE', '--pattern', '--prompt', '--tag', '--tag-file', '--tabs', '--max-forw-scroll', '--window'],
+};
+/** 파일이 아닌 인자: 표준 입력(단독 -)과 빈 인자 */
+const notFile = (a) => a === '-' || !a.trim();
+
+/**
+ * 셸 명령이 파일을 읽거나 찾는 단순 명령인가: { kind: 'read' | 'search', target } | null(실행).
+ * 명령 요약(셸 감싸기를 벗긴 첫 줄)의 첫 단어 기준, 파이프·&&·;·리다이렉트가 없는 단순 명령만.
+ * 읽기: cat·head·tail·sed -n(-i 없이)·nl·less·wc + 파일 → 대상은 파일 경로. 검색: rg·grep·find·ls·git grep → 대상은 명령 요약 그대로.
+ * 옵션 값(VALUE_OPTS)·표준 입력(-)·빈 인자는 파일이 아니고, 파일 인자가 없는 읽기 명령은 실행. -- 뒤의 낱말은 -로 시작해도 파일.
+ * 묶음 옵션은 sed(-ne1p: n은 조용히, e·f·l 값은 붙은 나머지 또는 다음 낱말, i는 제자리 고침이라 실행)와 tail(-fn 20)만 보고, less의 +시작 명령(+G)은 파일이 아니다.
+ * 여러 줄(heredoc 따위) 명령도 실행
+ */
+export function shellAct(command) {
+  const head = commandHead(bareCommand(command));
+  if (!head || head.endsWith(' …')) return null;
+  const ws = simpleWords(head);
+  if (!ws?.length) return null;
+  const cmd = ws[0].text.replace(/^.*\//, '');
+  const args = ws.slice(1);
+  const search = { kind: 'search', target: head };
+  if (cmd === 'git') return args[0]?.text === 'grep' ? search : null;
+  if (SEARCH_CMDS.has(cmd)) return search;
+  if (!READ_CMDS.has(cmd)) return null;
+  const files = [];
+  let script = cmd === 'sed'; // sed: -e·-f가 없으면 첫 낱말은 스크립트
+  let quiet = false;
+  let opts = true;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i].text;
+    if (opts && a === '--') opts = false;
+    else if (opts && cmd === 'less' && a.startsWith('+')) continue; // 시작 명령(+G·+/패턴)은 파일이 아니다
+    else if (opts && /^-./.test(a)) {
+      if (cmd === 'sed') {
+        if (a.startsWith('--')) {
+          if (/^--in-place/.test(a)) return null; // 제자리 고침은 실행
+          if (a === '--quiet' || a === '--silent') quiet = true;
+          if (/^--(?:expression|file)/.test(a)) script = false;
+          if (/^--(?:expression|file|line-length)$/.test(a)) i++; // 값은 다음 낱말
+          continue;
+        }
+        // 짧은 옵션 묶음(-ne1p): 글자마다 본다. e·f·l은 값을 받는다 — 같은 낱말에 붙은 나머지가 값이고(그 뒤는 옵션이 아니다), 없으면 다음 낱말
+        for (let j = 1; j < a.length; j++) {
+          const c = a[j];
+          if (c === 'i') return null; // 제자리 고침(-i·-i.bak)은 실행
+          if (c === 'n') quiet = true;
+          else if (c === 'e' || c === 'f' || c === 'l') {
+            if (c !== 'l') script = false;
+            if (j === a.length - 1) i++;
+            break;
+          }
+        }
+      } else if (cmd === 'tail' && /^-[a-zA-Z]{2,}/.test(a)) {
+        // 짧은 옵션 묶음(-fn 20): 값을 받는 글자(n·c·s)가 낱말 끝이면 값은 다음 낱말, 뒤에 글자가 있으면 붙은 값
+        const at = a.slice(1).search(/[ncs]/);
+        if (at >= 0 && at + 2 === a.length) i++;
+      } else if ((VALUE_OPTS[cmd] || []).includes(a)) i++;
+    } else if (script) script = false;
+    else if (!notFile(a)) files.push(a);
+  }
+  if (cmd === 'sed' && !quiet) return null;
+  return files.length ? { kind: 'read', target: files.join(' ') } : null;
+}
+
 function stepText(x) {
+  if (x.kind === 'io') {
+    const verb = x.verb === 'read' ? ['읽음', '읽기'] : ['찾음', '찾기'];
+    return x.state === 'fail' ? `${x.cmd} ${verb[1]} 실패${x.exit != null ? ` · 종료 코드 ${x.exit}` : ''}` : `${x.cmd} ${verb[0]}`;
+  }
   if (x.kind !== 'run') return x.text;
   if (x.state === 'run') return `${x.cmd} 실행 중`;
   if (x.state === 'fail') return `${x.cmd} 실패${x.exit != null ? ` · 종료 코드 ${x.exit}` : ''}`;
   return x.exit != null ? `${x.cmd} 끝 · 종료 코드 ${x.exit}` : `${x.cmd} 끝`;
 }
-const toneOf = (x) => (x.state === 'fail' || x.kind === 'err' ? 'bad' : x.state === 'run' ? 'run' : x.state === 'ok' ? 'ok' : 'none');
+// 셸로 읽기·찾기(io)는 도구 읽기·찾기 줄과 같은 색(실패만 빨강)
+const toneOf = (x) => (x.state === 'fail' || x.kind === 'err' ? 'bad' : x.kind === 'io' ? 'none' : x.state === 'run' ? 'run' : x.state === 'ok' ? 'ok' : 'none');
 const isFail = (x) => x.state === 'fail' || x.kind === 'err';
 const KEEP = 64; // 들고 있는 단계 수 상한 (넘으면 보일 후보만 남긴다)
 
@@ -294,19 +458,22 @@ const KEEP = 64; // 들고 있는 단계 수 상한 (넘으면 보일 후보만 
  * - 연속한 생각 줄(thinking_tokens 같은 반복 신호 포함)은 '생각 중' 하나로 접는다
  * - 명령은 실행 중과 끝난 결과(종료 코드)를 구분하고, 시작과 끝은 한 줄(같은 이벤트)로 합친다
  * - 보일 줄(최대 max): 실행 중 명령 → 가장 최근 끝난 명령 결과 → 이전 실패 → 남는 자리는 최근 진행 순. 시간 순서로 보인다
- * - 격리 사본(root) 안 경로는 저장소 상대 경로로. 결과 원문·명령 출력·파일 내용·구조화된 최종 반환은 싣지 않는다
+ * - 셸 명령 중 파일을 읽거나 찾는 단순 명령(shellAct)은 실행이 아니라 '… 읽음'·'… 찾음' 단계(실패면 '… 읽기 실패 · 종료 코드 n')
+ * - 격리 사본(root) 안 경로는 저장소 상대 경로로, 그 밖의 홈(home) 경로는 ~로. 결과 원문·명령 출력·파일 내용·구조화된 최종 반환은 싣지 않는다
+ * - 에이전트 메시지는 펜스 안 코드를 '〔코드 n줄〕'로 줄인 설명 글(sayText, 원문 전체로 접은 뒤 줄임 — 줄의 say). 구조화된 반환(ret)은 숨긴다
+ * - Grep·Glob 검색 패턴의 홈 경로도 ~
  * - lastAt·started: 실제로 보이는 활동(숨긴 구조화 반환·반환 JSON·같은 이벤트의 반복은 아님)만 갱신한다.
  *   lastAt은 그 줄의 이벤트 시각, 없으면 그 줄을 처음 본 시각(seenAt). 같은 줄을 다시 넣지 않으므로 다시 조회해도 바뀌지 않는다
  */
-export function activityTracker({ root = '', max = 3, shell = false, feedMax = FEED_MAX } = {}) {
+export function activityTracker({ root = '', home = os.homedir(), max = 3, shell = false, feedMax = FEED_MAX } = {}) {
   let steps = [];
   let byId = new Map();
   let lastAt = null;
   let started = false;
   let seq = 0;
   let prov = null; // 셸: 캐리지 리턴으로 갱신 중인, 아직 끝나지 않은 줄 { raw, text }
-  const rel = (s) => relPath(s, root);
-  const fd = feedTracker(rel);
+  const rel = (s) => homePath(relPath(s, root), home);
+  const fd = feedTracker(rel, (s) => homePath(s, home));
   const add = (st, id) => {
     st.seq = seq++;
     steps.push(st);
@@ -320,7 +487,11 @@ export function activityTracker({ root = '', max = 3, shell = false, feedMax = F
     st.seq = seq++;
     steps.push(st);
   };
-  const runStep = (command) => ({ kind: 'run', cmd: cutTo(rel(commandHead(bareCommand(command))), 60), state: 'run', exit: null });
+  const runStep = (command) => {
+    const io = shellAct(command);
+    if (io) return { kind: 'io', verb: io.kind, cmd: cutTo(rel(io.target), 60), state: 'run', exit: null };
+    return { kind: 'run', cmd: cutTo(rel(commandHead(bareCommand(command))), 60), state: 'run', exit: null };
+  };
 
   /** 한 줄을 반영한다. 보이는 활동(단계를 더하거나 바꿈, 생각 중)이면 true — 그때만 started·lastAt을 갱신한다 */
   function one(l, seenAt) {
@@ -355,7 +526,10 @@ export function activityTracker({ root = '', max = 3, shell = false, feedMax = F
       if (RUN_TOOLS.has(a.tool) && a.command != null) st = runStep(a.command);
       else if (a.tool === 'Read' && a.path) st = { kind: 'tool', text: `${cutTo(rel(a.path), 60)} 읽음` };
       else if (EDIT_TOOLS.has(a.tool) && (a.path || a.paths?.length)) st = { kind: 'tool', text: `${cutTo(rel(a.path ?? a.paths.join(', ')), 60)} 고침` };
-      else if ((a.tool === 'Grep' || a.tool === 'Glob') && a.pattern) st = { kind: 'tool', text: `${cutTo(a.tool === 'Grep' ? `"${a.pattern}"` : a.pattern, 40)} 찾음${a.path ? ` (${cutTo(rel(a.path), 30)})` : ''}` };
+      else if ((a.tool === 'Grep' || a.tool === 'Glob') && a.pattern) {
+        const pat = homePath(a.pattern, home); // 검색 패턴의 홈 경로도 ~ (길이 제한 전에)
+        st = { kind: 'tool', text: `${cutTo(a.tool === 'Grep' ? `"${pat}"` : pat, 40)} 찾음${a.path ? ` (${cutTo(rel(a.path), 30)})` : ''}` };
+      }
       else if (a.tool) st = { kind: 'tool', text: `${cutTo(a.tool, 30)} 사용` };
       else st = { kind: 'tool', text: cutTo(rel(String(l.text).replace(/^[›✎]\s*/, '')), 70) };
       add(st, a.id);
@@ -365,10 +539,10 @@ export function activityTracker({ root = '', max = 3, shell = false, feedMax = F
       let st = a.id != null ? byId.get(a.id) : null;
       if (!st && a.tool === 'command') {
         // id로 못 찾은 명령: 같은 명령이 실행 중이면 그것(같은 이벤트), 아니면 끝난 결과만이라도
-        const cmd = runStep(a.command).cmd;
-        st = steps.findLast((x) => x.kind === 'run' && x.state === 'run' && x.cmd === cmd) || add(runStep(a.command), a.id);
+        const y = runStep(a.command);
+        st = steps.findLast((x) => x.kind === y.kind && x.state === 'run' && x.cmd === y.cmd) || add(y, a.id);
       }
-      if (st?.kind === 'run') {
+      if (st?.kind === 'run' || st?.kind === 'io') {
         st.state = a.error ? 'fail' : 'ok';
         st.exit = a.exit ?? null;
         moveToEnd(st);
@@ -379,8 +553,11 @@ export function activityTracker({ root = '', max = 3, shell = false, feedMax = F
       return !!st; // 보이는 도구 단계의 결과만 (숨긴 반환의 결과는 아니다)
     }
     if (l.kind === 'message') {
-      if (isPayload(l.say ?? l.text)) return false; // 구조화된 반환(JSON): 숨긴다 (원문으로 판정 — 요약은 줄바꿈이 접혀 있다)
-      add({ kind: 'msg', text: cutTo(rel(l.text), 70) });
+      // 원문 전체로 접은 글(say). 반환으로 본 메시지(ret)는 숨기고 원문 요약으로 대신하지 않는다. say가 없는 줄(할 일 요약)만 요약으로 판정
+      if (l.ret) return false;
+      const said = l.say ?? sayText(l.text);
+      if (said == null) return false; // 구조화된 반환(JSON): 숨긴다
+      add({ kind: 'msg', text: cutTo(rel(said), 70) });
       return true;
     }
     if (l.kind === 'error') {
@@ -404,12 +581,12 @@ export function activityTracker({ root = '', max = 3, shell = false, feedMax = F
     return [...pick].sort((p, q) => p - q);
   }
 
-  /** 오래된 단계를 버린다: 실행 중 명령·보일 후보는 남긴다 */
+  /** 오래된 단계를 버린다: 진행 중 명령(실행·셸 읽기·셸 검색 — 결과가 호출 id로 이어 붙는다)·보일 후보는 남긴다 */
   function prune() {
     if (steps.length <= KEEP) return;
     const keep = new Set(picks());
     steps.forEach((x, i) => {
-      if (x.kind === 'run' && x.state === 'run') keep.add(i);
+      if ((x.kind === 'run' || x.kind === 'io') && x.state === 'run') keep.add(i);
     });
     for (let i = steps.length - 1; i >= 0 && keep.size < KEEP / 2; i--) keep.add(i);
     const kept = new Set(steps.filter((_, i) => keep.has(i)));
@@ -456,11 +633,13 @@ const FEED_KIND = { Read: 'read', Grep: 'search', Glob: 'search', WebSearch: 'se
  * 지금 칸의 활동 줄(에이전트 호출): 줄마다 { t(이벤트 시각, 없으면 처음 본 시각), kind, target, state?, fail? }.
  * kind: search(검색)·read(읽기)·edit(수정)·run(실행)·memo(메모)·tool(그 밖의 도구)·err(오류).
  * 명령(run)은 실행 중(state run)이다가 결과가 오면 ok·fail, 실패면 fail에 결과 마지막 줄 하나(성공한 결과 원문은 싣지 않는다).
- * 생각 줄·구조화된 최종 반환·반환 JSON은 싣지 않는다. memo: 에이전트가 마지막으로 쓴 메시지 { t, text } — 줄의 원문(say) 그대로
- * (연속 공백·줄바꿈·절대 경로 보존, 활동 줄의 요약과 따로). 원문이 없는 메시지 줄(codex 할 일 요약)은 메모를 바꾸지 않는다.
- * counts: 이 호출 전체의 읽기·검색·수정·실행 수
+ * 파일을 읽거나 찾는 단순 셸 명령(shellAct)은 read·search 줄(대상은 파일 경로·검색 인자)로 세고, 결과 처리(state·fail)는 명령과 같다.
+ * 생각 줄·구조화된 최종 반환·반환 JSON은 싣지 않는다. memo: 에이전트가 마지막으로 쓴 메시지 { t, text } — 펜스 안 코드만 '〔코드 n줄〕'로
+ * 줄인 원문(sayText: 연속 공백·줄바꿈·격리 사본 절대 경로 보존, 홈 경로만 ~), 활동 줄의 요약과 따로. 원문이 없는 메시지 줄(codex 할 일 요약)은
+ * 메모를 바꾸지 않는다. counts: 이 호출 전체의 읽기·검색·수정·실행 수.
+ * rel: 활동 줄 대상의 경로 다듬기(상대 경로·~), home: 메모의 경로 다듬기(~만)
  */
-function feedTracker(rel) {
+function feedTracker(rel, home = (s) => s) {
   let feed = [];
   let byId = new Map();
   const seen = new Set(); // 받은 도구 호출 id (같은 이벤트·같은 결과를 다시 받아도 한 번)
@@ -474,7 +653,7 @@ function feedTracker(rel) {
       seen.add(id);
     }
     if (counts[x.kind] != null) counts[x.kind]++;
-    if (x.kind === 'run' && x.state === 'run') live.add(x);
+    if (x.state === 'run') live.add(x);
     return x;
   };
   /**
@@ -486,7 +665,11 @@ function feedTracker(rel) {
     if (i >= 0) feed.splice(i, 1);
     feed.push(x);
   };
-  const runOf = (command, t) => ({ t, kind: 'run', target: cutTo(rel(commandHead(bareCommand(command))), 200), state: 'run' });
+  const runOf = (command, t) => {
+    const io = shellAct(command);
+    if (io) return { t, kind: io.kind, target: cutTo(rel(io.target), 200), state: 'run' };
+    return { t, kind: 'run', target: cutTo(rel(commandHead(bareCommand(command))), 200), state: 'run' };
+  };
   function apply(l, t) {
     const a = l.act || {};
     if (l.kind === 'tool') {
@@ -496,7 +679,10 @@ function feedTracker(rel) {
       if (EDIT_TOOLS.has(a.tool) && (a.path || a.paths?.length)) return void add({ t, kind: 'edit', target: cutTo(rel(a.path ?? a.paths.join(', ')), 200) }, a.id);
       const kind = FEED_KIND[a.tool];
       if (kind === 'read' && a.path) return void add({ t, kind, target: cutTo(rel(a.path), 200) }, a.id);
-      if (kind === 'search' && a.pattern) return void add({ t, kind, target: cutTo(`${a.tool === 'Grep' ? `"${a.pattern}"` : a.pattern}${a.path ? ` ${rel(a.path)}` : ''}`, 200) }, a.id);
+      if (kind === 'search' && a.pattern) {
+        const pat = home(a.pattern); // 검색 패턴의 홈 경로도 ~ (길이 제한 전에)
+        return void add({ t, kind, target: cutTo(`${a.tool === 'Grep' ? `"${pat}"` : pat}${a.path ? ` ${rel(a.path)}` : ''}`, 200) }, a.id);
+      }
       if (kind === 'search' && a.query) return void add({ t, kind, target: cutTo(rel(a.query), 200) }, a.id); // WebSearch 검색어
       // 그 밖의 도구: 줄 글자 그대로 (codex 웹 검색은 '› 검색 …')
       const text = String(l.text ?? '').replace(/^[›✎]\s*/, '');
@@ -508,25 +694,27 @@ function feedTracker(rel) {
       let x = a.id != null ? byId.get(a.id) : null;
       if (!x && a.id != null && seen.has(a.id)) return; // 이미 끝난 결과를 다시 받음, 또는 정리로 빠진 명령 아닌 줄
       if (!x && a.tool === 'command') {
-        const cmd = runOf(a.command, t).target;
-        x = [...live].findLast((y) => y.target === cmd) || add(runOf(a.command, t), a.id);
+        const y = runOf(a.command, t);
+        x = [...live].findLast((z) => z.kind === y.kind && z.target === y.target) || add(y, a.id);
       }
-      if (x?.kind !== 'run') return;
+      if (!x || x.state == null) return; // 명령에서 온 줄(실행·셸 읽기·셸 검색)만 결과를 받는다
       live.delete(x);
       x.state = a.error ? 'fail' : 'ok';
       if (a.error) {
-        x.fail = cutTo(a.tail || (a.exit != null ? `종료 코드 ${a.exit}` : '실패'), 200);
+        x.fail = cutTo(rel(a.tail || (a.exit != null ? `종료 코드 ${a.exit}` : '실패')), 200);
         moveToEnd(x);
       }
       if (a.id != null) byId.delete(a.id);
       return;
     }
     if (l.kind === 'message') {
-      if (isPayload(l.say ?? l.text)) return;
-      const text = rel(String(l.text ?? '').trim());
+      if (l.ret) return; // 구조화된 반환: 원문 요약으로 대신 보이지 않는다
+      const said = l.say ?? sayText(l.text); // say는 이미 원문 전체로 펜스를 접은 글
+      if (said == null) return;
+      const text = rel(said.trim());
       if (!text) return;
       // 마지막 메모: 에이전트 메시지 원문(say)이 있는 줄만 — 자동으로 만든 할 일 요약('할 일 n개')은 바꾸지 않는다
-      if (l.say != null && String(l.say).trim()) memo = { t, text: String(l.say) };
+      if (l.say != null && String(l.say).trim()) memo = { t, text: home(said) };
       add({ t, kind: 'memo', target: cutTo(text, 200) });
       return;
     }
@@ -557,8 +745,8 @@ function feedTracker(rel) {
 }
 
 /** 호출 출력 줄 → 최근 활동 (activityTracker에 한 번에 넣은 결과): { steps, lastAt, started }. shell이면 출력 마지막 줄들(max 2) */
-export function activity(lines, { root = '', seenAt = null, max, shell = false } = {}) {
-  const t = activityTracker({ root, max: max ?? (shell ? SHELL_MAX : 3), shell });
+export function activity(lines, { root = '', home = os.homedir(), seenAt = null, max, shell = false } = {}) {
+  const t = activityTracker({ root, home, max: max ?? (shell ? SHELL_MAX : 3), shell });
   t.push(lines, seenAt);
   return t.view();
 }
@@ -809,7 +997,7 @@ function lineSplitter({ cr = false } = {}) {
  * — 고정 바이트 경계에서 완료 이벤트를 잘라 버리지 않고, 파일 전체를 메모리에 한꺼번에 올리지도 않는다.
  * 쓰이는 중인 반쪽 줄은 끝날 때까지 기다린다. 보이는 활동을 처음 본 시각만 기억해 같은 로그를 다시 읽어도 '마지막 활동' 시각이 바뀌지 않는다.
  * 진행 메시지·오류 요약의 격리 사본 경로는 요약으로 자르기 전에 저장소 상대 경로로 바꾼다.
- * read(key, file, now, { root, shell }) → { activity:{ steps, lastAt, started }, seenAt(마지막으로 새 보이는 활동을 처음 본 시각) }
+ * read(key, file, now, { root, home(기본 이 기기의 홈 — 화면에서 ~로), shell }) → { activity:{ steps, lastAt, started }, seenAt(마지막으로 새 보이는 활동을 처음 본 시각) }
  * shell: 셸 명령(검사·린트)의 출력 — 줄을 이벤트로 해석하지 않고, 출력 마지막 2줄과 그 줄을 처음 본 시각을 활동으로 쓴다.
  *   개행과 캐리지 리턴 모두 줄 경계이고, 끝나지 않은 줄(개행 전 출력·진행률)도 바뀔 때마다 최신 줄로 보인다.
  * 아주 긴 이벤트 줄은 잘려 나갈 가운데도 훑어 최상위 시각 필드를 살린다(topTimeScanner).
@@ -817,7 +1005,7 @@ function lineSplitter({ cr = false } = {}) {
 export function activityClock() {
   const seen = new Map(); // key → { pos(읽은 바이트), seenAt, tracker, split }
   return {
-    read(key, file, now = Date.now(), { root = '', shell = false } = {}) {
+    read(key, file, now = Date.now(), { root = '', home = os.homedir(), shell = false } = {}) {
       let size = 0;
       try {
         size = fs.statSync(file).size;
@@ -827,7 +1015,7 @@ export function activityClock() {
       }
       let s = seen.get(key);
       // 처음 보는 호출(또는 줄어든 로그): 처음부터
-      if (!s || size < s.pos) s = { pos: 0, seenAt: null, tracker: activityTracker({ root, shell, max: shell ? SHELL_MAX : 3 }), split: lineSplitter({ cr: shell }) };
+      if (!s || size < s.pos) s = { pos: 0, seenAt: null, tracker: activityTracker({ root, home, shell, max: shell ? SHELL_MAX : 3 }), split: lineSplitter({ cr: shell }) };
       seen.set(key, s);
       if (size > s.pos) {
         const at = new Date(now).toISOString();

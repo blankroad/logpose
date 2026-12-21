@@ -1,5 +1,6 @@
 // API 응답을 만드는 순수 함수: 상태 객체(+ 서버가 계산한 변경 파일 목록) → 목록 한 줄, 상세(지금 남은 것 문장, 조건 행·과정, 회차 행, 지적 행).
 // 계산의 근거는 derive.js(채택된 호출의 구조화 반환과 검사 결과)뿐이다. 실시간 출력은 세지 않는다.
+import os from 'node:os';
 import path from 'node:path';
 import * as D from './derive.js';
 import { activity } from './events.js';
@@ -481,6 +482,7 @@ export function conditionRows(st, changes) {
     const revs = [cur?.judges?.rev1, cur?.judges?.rev2];
     return {
       id: row.id,
+      name: cond?.name ?? null, // 작업 파일의 짧은 이름(선택)
       text: row.text,
       verify: row.verify,
       rounds: row.rounds,
@@ -594,9 +596,12 @@ function callDigest(c) {
   };
 }
 
-/** 호출 상세의 요약: 목록용 한 줄 + 오류(짝)·반환 요약(digest) */
-export function callSummary(st, c) {
-  return { ...callRow(st, c), errorSay: c.error ? pair(null, c.error) : null, digest: callDigest(c) };
+/**
+ * 호출 상세의 요약: 목록용 한 줄 + 오류(짝)·반환 요약(digest) + home(이 기기의 홈 — 화면이 셸 로그의 경로를 ~로 보인다).
+ * opts.home: 기본 os.homedir()
+ */
+export function callSummary(st, c, { home = os.homedir() } = {}) {
+  return { ...callRow(st, c), errorSay: c.error ? pair(null, c.error) : null, digest: callDigest(c), home };
 }
 
 /** 목록용 호출 한 줄 (프로세스 정보·반환 본문 제외) */
@@ -620,6 +625,8 @@ function callRow(st, c) {
     sessionId: c.sessionId,
     error: c.error,
     brief: callBrief(c),
+    // 호출이 도는 사본 루트: 화면이 셸 로그(검사·린트 출력)의 사본 경로를 상대 경로로 보인다 (원문 로그는 그대로)
+    root: callRoot(st, c),
   };
 }
 
@@ -655,8 +662,8 @@ export function roundRows(st) {
   return rows;
 }
 
-/** 상세: 목록 한 줄 + 작업 파일·호출·조건·지적·회차·남은 것·지금 남은 것·변경 파일 */
-export function taskDetail(saved, { changes: given = null, now = Date.now(), live = {} } = {}) {
+/** 상세: 목록 한 줄 + 작업 파일·호출·조건·지적·회차·남은 것·지금 남은 것·변경 파일. home: 이 기기의 홈(화면이 셸 로그 경로를 ~로) */
+export function taskDetail(saved, { changes: given = null, now = Date.now(), live = {}, home = os.homedir() } = {}) {
   const st = withoutOldBlock(saved);
   // { unavailable: 안내 }: 정리로 격리 사본을 지워 변경 목록을 볼 수 없음 (바뀐 파일을 모르는 것과 같게 다룬다)
   const unavailable = given?.unavailable ?? null;
@@ -673,6 +680,7 @@ export function taskDetail(saved, { changes: given = null, now = Date.now(), liv
     origin: st.origin,
     repoName: path.basename(st.origin || ''),
     workspace: st.workspace,
+    home,
     base: { commit: st.base?.commit ?? null },
     running: runningCalls(st).map((c) => c.role),
     calls: st.calls.map((c) => callRow(st, c)),

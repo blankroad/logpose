@@ -163,7 +163,8 @@ test('L7 C4: 오른쪽 열(진행 중) — 직전 회차 기준 충족 수, 조�
   assert.match(visible(a), /^완료 조건 3 \/ 4 충족 \(2회차 기준\) 3회차 검증이 끝나면 다시 판정합니다 C1 .* 충족 C2 .* 충족 C3 .* 고치는 중 C4 .* 충족 지금은 하실 일 없음 작업이 끝나면 결과를 가져올지 정하시면 됩니다\. 바뀐 파일 2개 \+22 −0 /);
   assert.match(a, /<span class="bignum">3<\/span>/);
   assert.match(a, /<span class="v run">고치는 중<\/span>/);
-  assert.match(a, /<span class="tx" title="[^"]+">/, '조건 문장은 한 줄 말줄임, 전체는 호버');
+  assert.match(a, /<details class="cx" data-key="cname:C4"><summary class="tx" title="[^"]+">/, '짧은 조건 문장은 한 줄 말줄임, 전체는 호버, L9 F3: 누르면 펼침');
+  assert.match(a, /<details class="cx" data-key="cname:C1"><summary class="tx two" title="[^"]+">/, 'L9 C2: 긴 문장은 두 줄 말줄임, 누르면 펼침');
   assert.match(css, /ul\.clist \.tx\s*\{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/);
   // 1회차 진행 중: 첫 판정 전
   const f = visible(R.aside(impl1));
@@ -308,7 +309,7 @@ test('L7 F4: 지적을 통해 수정 항목에 연결된 조건도 고치는 중
   cur.aimed.conditions = [];
   assert.equal(d.findings.find((f) => f.id === 'R2-2-1').condition, 'C3');
   const a = R.aside(d);
-  assert.match(a, /<span class="id">C3<\/span><span class="tx"[^>]*>[^<]*<\/span><span class="v run">고치는 중<\/span>/);
+  assert.match(a, /<span class="id">C3<\/span>(?:<span class="tx"[^>]*>[^<]*<\/span>|<details class="cx"[^>]*>(?:(?!<\/li>)[\s\S])*?<\/details>)<span class="v run">고치는 중<\/span>/);
   assert.equal((a.match(/고치는 중/g) || []).length, 1, '중복 없이');
   assert.match(visible(a), /^완료 조건 3 \/ 4 충족 \(2회차 기준\)/, '충족 수와 기준은 직전 완료 회차');
 });
@@ -380,10 +381,11 @@ test('L7 수정 2차 F1: 수정 대상 줄에서 id 뒤에 붙은 조사도 함�
 
 test('L7 수정 2차 F2: 코드 예시가 든 일반 진행 메시지도 최신 메모로 — 활동 시각 갱신, 구조화 반환·반환 JSON은 계속 숨김', () => {
   const say = '다음으로 이렇게 돌려 본다:\n```bash\nnpm test -- test/l7.test.js\n```\n결과를 보고 고친다';
+  const shown = '다음으로 이렇게 돌려 본다:\n〔코드 1줄〕\n결과를 보고 고친다'; // L9 C4: 펜스 안은 짧은 표시로
   const msg = cl([{ type: 'text', text: say }], '2026-12-21T13:44:10.000Z');
   // 이전 메모 다음에 온 경우
   const a = activity([cl([{ type: 'text', text: '먼저 재현한다' }], '2026-12-21T13:44:00.000Z'), msg].flatMap((e) => eventLines(e, { root: WS7 })), { root: WS7 });
-  assert.deepEqual(a.memo, { t: '2026-12-21T13:44:10.000Z', text: say }, '최신 원문');
+  assert.deepEqual(a.memo, { t: '2026-12-21T13:44:10.000Z', text: shown }, '최신 원문(펜스만 줄임)');
   assert.equal(a.lastAt, '2026-12-21T13:44:10.000Z', '활동 시각 갱신');
   assert.equal(a.feed.at(-1).kind, 'memo');
   // 같은 메시지가 첫 활동: 파서 → 활동 요약 → 지금 칸
@@ -392,7 +394,7 @@ test('L7 수정 2차 F2: 코드 예시가 든 일반 진행 메시지도 최신 
   assert.equal(first.lastAt, '2026-12-21T13:44:10.000Z');
   const n = R.nowBox(withActivity(first));
   assert.doesNotMatch(n, /첫 활동 기다리는 중/);
-  assert.match(n, /<div class="say" title="[^"]*"><span class="t">[^<]+<\/span>“다음으로 이렇게 돌려 본다: ```bash npm test -- test\/l7\.test\.js ``` 결과를 보고 고친다”<\/div>/);
+  assert.match(n, /<div class="say" title="[^"]*"><span class="t">[^<]+<\/span>“다음으로 이렇게 돌려 본다: 〔코드 1줄〕 결과를 보고 고친다”<\/div>/);
   // 실제 구조화 반환과 반환 JSON(펜스로 감싼 것 포함)은 여전히 숨긴다
   const verdict = JSON.stringify({ verdict: 'pass', findings: [] });
   const hidden = activity(
@@ -400,12 +402,12 @@ test('L7 수정 2차 F2: 코드 예시가 든 일반 진행 메시지도 최신 
       cl([{ type: 'text', text: '먼저 재현한다' }], '2026-12-21T13:44:00.000Z'),
       cl([{ type: 'text', text: verdict }], '2026-12-21T13:45:00.000Z'),
       cl([{ type: 'text', text: `\`\`\`json\n${verdict}\n\`\`\`` }], '2026-12-21T13:45:01.000Z'),
-      cl([{ type: 'text', text: `판정입니다.\n\`\`\`json\n${verdict}\n\`\`\`` }], '2026-12-21T13:45:02.000Z'),
       cl([{ type: 'tool_use', id: 's1', name: 'StructuredOutput', input: JSON.parse(verdict) }], '2026-12-21T13:45:03.000Z'),
     ].flatMap((e) => eventLines(e)),
   );
   assert.equal(hidden.memo.text, '먼저 재현한다');
   assert.equal(hidden.lastAt, '2026-12-21T13:44:00.000Z');
+  // (설명 글과 ```json 펜스가 섞인 메시지는 L9 C4부터 보인다 — test/l9.test.js)
   assert.doesNotMatch(JSON.stringify(hidden), /verdict/);
 });
 
@@ -446,7 +448,7 @@ test('L7 수정 2차 F3: 늦게 온 명령 실패는 명령 줄을 지금 순서
   assert.equal(u.view().feed.filter((x) => x.kind === 'run').length, 1);
   // 성공한 결과는 원문 없이 제자리
   const s = activityTracker();
-  s.push(eventLines(cl([{ type: 'tool_use', id: 'b3', name: 'Bash', input: { command: 'ls' } }])), 'S');
+  s.push(eventLines(cl([{ type: 'tool_use', id: 'b3', name: 'Bash', input: { command: 'make' } }])), 'S');
   s.push(eventLines(readEv('r9', 'a.js')), 'S');
   s.push(eventLines(res('b3', false, 'a.js\nb.js')), 'S');
   assert.deepEqual(s.view().feed.map((x) => [x.kind, x.state ?? null, x.fail ?? null]), [['run', 'ok', null], ['read', null, null]]);

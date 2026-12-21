@@ -1,4 +1,5 @@
 // 현황판 렌더 함수: API 응답 → HTML 문자열. 브라우저(app.js)와 Node 시험이 함께 쓴다. DOM·전역 상태를 쓰지 않는다.
+import { shownPath } from './paths.js';
 
 // ───────────── 서식 ─────────────
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -6,8 +7,11 @@ export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
 
 export function dur(ms) {
   if (ms == null || !Number.isFinite(ms)) return '—';
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  if (ms < 3_600_000) return `${Math.floor(ms / 60_000)}m${Math.floor((ms % 60_000) / 1000)}s`;
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 3_600_000) {
+    const s = Math.max(60, Math.floor(ms / 1000)); // 59.95초 이상은 60.0s가 아니라 1m0s
+    return `${Math.floor(s / 60)}m${s % 60}s`;
+  }
   return `${Math.floor(ms / 3_600_000)}h${Math.floor((ms % 3_600_000) / 60_000)}m`;
 }
 export const money = (usd, unknown) => `$${(usd || 0).toFixed(2)}${unknown ? ` (+미상 ${unknown}건)` : ''}`;
@@ -58,7 +62,8 @@ export function koDur(ms, { exact = false } = {}) {
   if (ms == null || !Number.isFinite(ms)) return '';
   const s = Math.round(ms / 1000);
   if (s < 60) return `${s}초`;
-  if (s < 3600) {
+  // 반올림한 분이 60이면(59분 30초 이상) 시간으로: '60분'을 내보이지 않는다
+  if (s < 3600 && (exact || Math.round(s / 60) < 60)) {
     if (!exact) return `${Math.round(s / 60)}분`;
     return s % 60 ? `${Math.floor(s / 60)}분 ${s % 60}초` : `${s / 60}분`;
   }
@@ -442,6 +447,34 @@ export function roundsLine(d, { open } = {}) {
   return fold('run:rounds', open, sum, roundList(d, { open }), true);
 }
 
+const NAME_MAX = 30; // 조건 짧은 이름 최대 글자 수 (src/taskfile.js NAME_MAX)
+/**
+ * 조건 목록 한 줄의 이름 { text, short }: 작업 파일의 name이 있으면 그것, 없으면 문장의 첫 ':'·'('·마침표(뒤가 공백·끝) 앞 부분이
+ * NAME_MAX자 이내면 그것(short), 그런 기호가 없는 NAME_MAX자 이내 문장은 문장 그대로(short),
+ * 아니면 문장 전체(short=false: 화면이 두 줄까지 보이고 말줄임)
+ */
+export function condName(c) {
+  const name = String(c?.name ?? '').replace(/\s+/g, ' ').trim();
+  if (name) return { text: name, short: true };
+  const t = String(c?.text ?? '').replace(/\s+/g, ' ').trim();
+  const m = /[:：(（。]|\.(?=\s|$)/.exec(t);
+  const head = m ? t.slice(0, m.index).trim() : t;
+  if (head && [...head].length <= NAME_MAX) return { text: head, short: true };
+  return { text: t, short: false };
+}
+/**
+ * 조건 목록 한 줄의 이름 칸: 짧은 이름(한 줄) 또는 두 줄 말줄임. 전체 문장은 호버(title)와 누르면 펼침.
+ * 이름이 문장과 같으면(짧은 문장·명시 이름이 같음) 펼침 본문 없이 이름 줄 자체가 펼치면 줄바꿈으로 다 보인다
+ */
+function condCell(c, open) {
+  const n = condName(c);
+  const full = String(c.text ?? '');
+  const key = `cname:${c.id}`;
+  const same = n.text === full.replace(/\s+/g, ' ').trim();
+  const body = n.short && !same ? `<div class="full">${esc(full)}</div>` : ''; // 두 줄 칸·같은 문장은 펼치면 이름 줄의 말줄임이 풀린다
+  return `<details class="cx" data-key="${esc(key)}"${openAttr(open, key)}><summary class="tx${n.short ? '' : ' two'}" title="${esc(full)}">${esc(n.text)}</summary>${body}</details>`;
+}
+
 /** 조건 요약의 기준: 직전에 끝난 회차 (없으면 null) */
 const basisRound = (d) => d.rounds.filter((r) => !r.planned && r.state === 'done').at(-1)?.round ?? null;
 const V_KO = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'] };
@@ -460,7 +493,7 @@ function runAside(d, { open } = {}) {
   const rows = d.conditions.map((c) => {
     const at = basis != null ? c.rounds.find((x) => x.round === basis) : null;
     const [label, tone] = fixing.has(c.id) ? ['고치는 중', 'run'] : at ? V_KO[at.status] || ['판정 전', 'wait'] : ['판정 전', 'wait'];
-    return { id: c.id, text: c.text, label, tone, met: at?.status === 'met' };
+    return { id: c.id, name: c.name, text: c.text, label, tone, met: at?.status === 'met' };
   });
   const total = rows.length;
   const met = rows.filter((r) => r.met).length;
@@ -469,7 +502,8 @@ function runAside(d, { open } = {}) {
     basis != null
       ? `<div><span class="bignum">${met}</span><span class="sub"> / ${total} 충족 (${basis}회차 기준)</span></div><div class="note">${n}회차 검증이 끝나면 다시 판정합니다</div>`
       : `<div><span class="bignum">0</span><span class="sub"> / ${total} · 첫 판정 전</span></div><div class="note">${n}회차 검증이 끝나면 판정합니다</div>`;
-  const list = rows.map((r) => `<li><span class="id">${esc(r.id)}</span><span class="tx" title="${esc(r.text)}">${esc(r.text)}</span><span class="v ${r.tone}">${esc(r.label)}</span></li>`).join('');
+  // 줄마다 번호 · 짧은 이름(전체 문장은 호버·펼침) · 상태(오른쪽)
+  const list = rows.map((r) => `<li><span class="id">${esc(r.id)}</span>${condCell(r, open)}<span class="v ${r.tone}">${esc(r.label)}</span></li>`).join('');
   // 진행 중에는 보류 지적이 있어도 지금 할 일은 없다: 보류 판단은 작업이 끝난 화면(결정 안내)에서 한다
   const decide = '<div class="decide"><b>지금은 하실 일 없음</b><div class="note">작업이 끝나면 결과를 가져올지 정하시면 됩니다.</div></div>';
   const ch = d.changes;
@@ -738,16 +772,24 @@ ${fold('findings', open, `지적 전체 ${fs.length}건 <span class="small sub">
 }
 
 // ───────────── 접힌 칸 ─────────────
-export function logLines(lines) {
-  return (lines || []).map((l) => `<div class="ln k-${esc(l.kind)}"><span class="t">${l.t ? esc(clock(l.t)) : ''}</span>${esc(l.text)}</div>`).join('');
+/**
+ * 로그 줄 → HTML. paths { root, home }를 주면(셸 호출의 출력) 줄 글자의 사본 경로를 상대 경로로, 홈 경로를 ~로 보인다 — 화면 표시만, 원문 로그는 그대로
+ */
+export function logLines(lines, paths = null) {
+  const show = paths ? (s) => shownPath(s, paths) : (s) => s;
+  return (lines || []).map((l) => `<div class="ln k-${esc(l.kind)}"><span class="t">${l.t ? esc(clock(l.t)) : ''}</span>${esc(show(l.text))}</div>`).join('');
 }
+/** 호출의 로그 보기 경로 다듬기: 셸 호출(검사·린트)만 { root(그 호출의 사본), home }. 에이전트 호출 로그는 원문 그대로(null) */
+export const logPaths = (call, home) => (call?.kind === 'shell' ? { root: call.root ?? '', home: home ?? call.home ?? '' } : null);
+/** 호출 상세(cd)의 출력 줄 HTML: 셸 호출이면 경로를 다듬어 */
+export const callLogLines = (cd) => logLines(cd.lines, logPaths(cd.call));
 
 export function runningFold(d, { logs = {}, open } = {}) {
   const calls = d.calls.filter((c) => c.status === 'running');
   const head = calls.length ? calls.map((c) => ROLE_KO[c.role] || c.role).join(' · ') : '없음';
   const sub = calls.map((c) => [c.kind === 'shell' ? '셸' : c.model, c.effort, `시작 ${clock(c.startedAt)}`].filter(Boolean).join(' · ')).join(' / ');
   const body = calls
-    .map((c) => `<div class="small sub">${callLink(c.n, `#${c.n} ${ROLE_KO[c.role]}`)} · ${c.round}회차</div><div class="log dark" data-log-for="${c.n}">${logLines((logs[c.n] || []).slice(-300)) || '<div class="ln sub">출력 기다리는 중…</div>'}</div>`)
+    .map((c) => `<div class="small sub">${callLink(c.n, `#${c.n} ${ROLE_KO[c.role]}`)} · ${c.round}회차</div><div class="log dark" data-log-for="${c.n}">${logLines((logs[c.n] || []).slice(-300), logPaths(c, d.home)) || '<div class="ln sub">출력 기다리는 중…</div>'}</div>`)
     .join('');
   return `<details class="fold" data-key="running"${d.status === 'RUNNING' ? ' data-run' : ''}${openAttr(open, 'running')}><summary>지금 실행 중 · ${esc(head)} ${sub ? `<span class="m small sub">${esc(sub)}</span>` : ''}</summary>${body || '<div class="small sub">진행 중인 호출 없음</div>'}</details>`;
 }
@@ -884,7 +926,7 @@ export function callPanel(cd, { open } = {}) {
 <ul class="plain digest">${bullets}</ul>
 ${fold(k('prompt'), open, '보낸 지시', `<pre class="raw">${esc(cd.prompt)}</pre>`)}
 ${fold(k('json'), open, cd.raw != null && cd.result == null ? '반환 원문 (해석 실패)' : '구조화 반환 원문(JSON)', `<pre class="raw">${esc(result)}</pre>`)}
-${fold(k('log'), live ? new Set([k('log')]) : open, `출력${live ? ' <span class="s run small">이어 받는 중</span>' : ''}`, `<div class="log dark" data-log-for="${c.n}">${logLines(cd.lines)}</div>`)}
+${fold(k('log'), live ? new Set([k('log')]) : open, `출력${live ? ' <span class="s run small">이어 받는 중</span>' : ''}`, `<div class="log dark" data-log-for="${c.n}">${callLogLines(cd)}</div>`)}
 ${fold(k('info'), open, '실행 정보', `<dl class="kv"><dt>종류</dt><dd class="m">${esc(c.kind)}</dd><dt>세션</dt><dd class="m">${esc(c.sessionId || '—')}</dd><dt>시각</dt><dd>${esc(clock(c.startedAt))} → ${esc(c.endedAt ? clock(c.endedAt) : '진행 중')}</dd><dt>종료 코드</dt><dd>${esc(c.exit ?? '—')}</dd></dl>`)}`;
 }
 

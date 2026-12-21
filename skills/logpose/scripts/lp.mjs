@@ -79,7 +79,12 @@ const multi = (s) => one(s) !== String(s ?? '');
 /** 원문 한 항목: 한 줄이면 "  이름: 글", 여러 줄이면 "  이름:" 다음 줄부터 글 그대로 */
 const field = (name, s) => (s == null || s === '' ? null : multi(s) ? `  ${name}:\n${s}` : `  ${name}: ${s}`);
 const money = (usd, unknown) => `$${(Number(usd) || 0).toFixed(2)}${unknown ? ` (+codex 비용 미상 ${unknown}건)` : ''}`;
-const dur = (ms) => (ms == null ? '-' : ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`);
+/** 경과: 42s · 3m5s. 초로 먼저 반올림한 뒤 분·초로 나눈다(59분 59.6초 → 60m0s, '59m60s'나 '60s'가 나오지 않는다) */
+const dur = (ms) => {
+  if (ms == null || !Number.isFinite(Number(ms))) return '-';
+  const s = Math.round(Number(ms) / 1000);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${s % 60}s`;
+};
 const COND = { met: '충족', unmet: '미충족', checking: '확인 중', 'n/a': '-' };
 const JUDGE = { met: '✓', unmet: '✗', unknown: '?' };
 const judge = (v) => (v == null ? '·' : JUDGE[v] || v);

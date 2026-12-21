@@ -182,14 +182,14 @@ async function openCall(n) {
     S.panel.cd = cd;
     drawPanel(R.callPanel(cd, { open: S.open }));
     // 진행 중이면 1초마다 다시 읽어 출력 칸만 바꾸고, 끝나면 반환·토큰·비용까지 다시 그린다
-    let shown = R.logLines(cd.lines);
+    let shown = R.callLogLines(cd);
     while (cd.call.status === 'running') {
       await new Promise((r) => setTimeout(r, 1000));
       if (loop !== panelLoop) return;
       cd = await req(`/api/tasks/${id}/calls/${n}`);
       if (loop !== panelLoop) return;
       S.panel.cd = cd;
-      const html = R.logLines(cd.lines);
+      const html = R.callLogLines(cd);
       if (cd.call.status !== 'running') drawPanel(R.callPanel(cd, { open: S.open }));
       else if (html !== shown) {
         const box = document.querySelector(`#panel-body [data-log-for="${n}"]`);
