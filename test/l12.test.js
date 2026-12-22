@@ -137,7 +137,10 @@ test('C2: 승인 goal — 주면 확정 목표, 빼면 계획의 goal. 방향·�
   assert.deepEqual(st.plan.direction, planOk().direction);
   assert.deepEqual(st.plan.notGoals, planOk().notGoals);
   assert.deepEqual(goalOf(st), { text: '고친 목표: 실제 보드에서 돈다', direction: planOk().direction, notGoals: planOk().notGoals });
-  st = E.approveTask(b, { goal: null }, { dataDir: s.dataDir });
+  // L13 C4: goal: null은 오류(생략만 계획의 목표)
+  assert.throws(() => E.approveTask(b, { goal: null }, { dataDir: s.dataDir }), E.ApproveError);
+  assert.equal(load(s.dataDir, b).status, 'PLANNED');
+  st = E.approveTask(b, {}, { dataDir: s.dataDir });
   assert.equal(st.plan.goal, GOAL);
   assert.equal(load(s.dataDir, b).plan.goal, GOAL, '상태 기록에 남는다');
 });
@@ -230,7 +233,7 @@ test('C2: PLANNED 화면 맨 위의 목표 입력칸(계획 goal로 채움)·방
   const app = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
   assert.match(app, /S\.limitEdits = R\.editGoal\(S\.limitEdits, S\.detail\.id, el\.value\)/);
   assert.match(app, /R\.dashboardParts\(S\.detail, \{ open: S\.open, logs: S\.logs, edits: S\.limitEdits \}\)/);
-  assert.match(app, /body: \{ limits: body\.limits, goal: body\.goal \}/);
+  assert.match(app, /body: \{ limits: body\.limits, goal: body\.goal(, answers: body\.answers)? \}/);
   // 본문 오류(빈 목표)는 승인 요청을 보내기 전에 알린다
   assert.match(app, /const body = R\.approveBody\(S\.detail, S\.limitEdits\);\n\s+if \(!body\.ok\) return toast\(body\.error, true\);\n\s+try \{\n\s+const r = await req\(`\/api\/tasks\/\$\{id\}\/approve`/);
 });

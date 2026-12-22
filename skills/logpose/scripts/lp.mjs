@@ -5,11 +5,14 @@
 //   create <작업 파일.json | ->   작업 만들기 (POST /api/tasks) → 작업 id
 //   wait <id> [--timeout 초]      RUNNING이 끝나거나 멈출 때(PLANNED·READY·LIMIT·BLOCKED·ABORTED·DONE)까지 기다린 뒤 status <id>
 //                                시간 초과는 종료 코드 2 (실패 아님, 다시 건다). 기본 3600초, 확인 간격 --interval 초(기본 5)
-//   approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"]
+//   approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]…
 //                                PLANNED 작업의 계획을 승인하고 1회차 구현 시작 (적지 않은 한도는 제안값, 고정 한도는 바꿀 수 없음,
-//                                --goal을 주면 그 글이 확정 목표, 없으면 계획의 목표)
+//                                --goal을 주면 그 글이 확정 목표, 없으면 계획의 목표. --answer는 계획의 질문 순서대로 질문마다 하나,
+//                                답 없는 질문은 --answer "" — 개수가 질문 수와 다르면 서버가 거부)
 //   abort <id>                   중단 (RUNNING·PLANNED·BLOCKED)
-//   retry <id>                   BLOCKED 작업을 막힌 단계부터 다시
+//   retry <id> [--usd x] [--min m]
+//                                BLOCKED 작업을 막힌 단계부터 다시. --usd·--min을 주면 비용 한도·호출 시간을 그 값으로 올린 뒤
+//                                (지금 값보다 커야 함, 회차 한도는 바꾸지 않음)
 //   import <id> patch|branch     READY·LIMIT 작업을 원본에 가져오기
 //   cleanup <id>                 끝난 작업(DONE·ABORTED) 정리: 격리 사본과 원본에 합쳐진 가져오기 브랜치를 지운다(기록은 남김)
 //   cleanup --done <저장소 경로>  그 저장소의 DONE·ABORTED 중 정리 안 한 것 전부 정리
@@ -20,32 +23,42 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// 승인 옵션(--rounds·--usd·--min·--goal)은 다른 옵션을 떼거나 같은 옵션의 값을 덮기 전에 원래 순서에서 모든 등장을 검사한다:
+// 승인 옵션(--rounds·--usd·--min·--goal·--answer)은 다른 옵션을 떼거나 같은 옵션의 값을 덮기 전에 원래 순서에서 모든 등장을 검사한다:
 // 바로 뒤 토큰이 없거나 빈 문자열이거나 다른 옵션(--port 등)이면 그 옵션을 limitMissing에 적는다(첫 것). 같은 옵션이 여러 번이면 마지막 값.
-// 등록한 이름만 일치시키고(Map: constructor 같은 이름은 옵션이 아님), 명령이 approve가 아니면 한도 옵션을 떼지 않는다(다른 명령의 위치 인수 보존)
+// --answer만은 여러 번 쓰면 순서대로 모으고(answer 배열), 바로 뒤 인수를 무엇이든(빈 문자열 '답 없음', --로 시작하는 글도) 답으로 받는다.
+// 등록한 이름만 일치시키고(Map: constructor 같은 이름은 옵션이 아님), 명령에 맞는 옵션만 뗀다(approve는 승인 옵션, retry는 --usd·--min,
+// 그 밖의 명령은 떼지 않는다 — 다른 명령의 위치 인수 보존)
 const LIMIT_FLAGS = new Map([
   ['--rounds', 'maxRounds'],
   ['--usd', 'maxUsd'],
   ['--min', 'callTimeoutMin'],
   ['--goal', 'goal'], // 한도가 아니라 확정 목표(글). 값 검사는 한도 옵션과 같다
+  ['--answer', 'answer'], // 계획 질문의 답(질문 순서대로 반복)
 ]);
-const USAGE_APPROVE = 'lp approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"]';
-function parseArgs(raw, withLimits) {
+const RETRY_FLAGS = new Map([
+  ['--usd', 'maxUsd'],
+  ['--min', 'callTimeoutMin'],
+]);
+const USAGE_APPROVE = 'lp approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]…';
+const USAGE_RETRY = 'lp retry <id> [--usd x] [--min m]';
+function parseArgs(raw, flags) {
   const args = [];
   const limitFlags = {};
   let limitMissing = null;
   for (let i = 0; i < raw.length; i++) {
-    const k = withLimits ? LIMIT_FLAGS.get(raw[i]) : undefined;
+    const k = flags ? flags.get(raw[i]) : undefined;
     if (!k) {
       args.push(raw[i]);
       continue;
     }
     const v = raw[i + 1];
-    if (v === undefined || v === '' || v.startsWith('--')) {
+    // --answer는 바로 뒤 인수를 접두사와 관계없이 답으로 소비한다(--specs=nano.specs 같은 빌드 옵션도 답). 뒤에 인수가 없을 때만 값 없음
+    if (k === 'answer' ? v === undefined : v === undefined || v === '' || v.startsWith('--')) {
       limitMissing ??= raw[i];
       continue;
     }
-    limitFlags[k] = v;
+    if (k === 'answer') (limitFlags.answer ??= []).push(v);
+    else limitFlags[k] = v;
     i++;
   }
   const take = (name, def) => {
@@ -60,10 +73,11 @@ function parseArgs(raw, withLimits) {
   const interval = take('interval', '5');
   return { args, limitFlags, limitMissing, port, timeout, interval };
 }
-let parsed = parseArgs(process.argv.slice(2), true);
-if (parsed.args[0] !== 'approve') parsed = parseArgs(process.argv.slice(2), false);
+let parsed = parseArgs(process.argv.slice(2), LIMIT_FLAGS);
+if (parsed.args[0] === 'retry') parsed = parseArgs(process.argv.slice(2), RETRY_FLAGS);
+else if (parsed.args[0] !== 'approve') parsed = parseArgs(process.argv.slice(2), null);
 const { args, port } = parsed;
-const { goal: goalFlag, ...approveFlags } = parsed.limitFlags;
+const { goal: goalFlag, answer: answerFlags, ...approveFlags } = parsed.limitFlags;
 const approveMissing = parsed.limitMissing;
 const timeoutSec = Number(parsed.timeout);
 const intervalSec = Number(parsed.interval);
@@ -137,7 +151,7 @@ const cleanedText = (c) => `${c.removed?.length ? `지움: ${c.removed.map(oneLi
 
 function actionLine(id, a) {
   if (a.op === 'import') return `lp import ${id} ${a.mode}`;
-  if (a.op === 'approve') return `lp approve ${id} [--rounds n] [--usd x] [--min m] [--goal "…"]`;
+  if (a.op === 'approve') return `lp approve ${id} [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]…`;
   return `lp ${a.op} ${id}`;
 }
 
@@ -158,7 +172,8 @@ function showPlan(d) {
   const out = ['', `계획 (호출 #${d.plan.call}) — 규모 ${SIZE[p.size] || p.size} · 예상 ${p.rounds}회차`];
   // 이전 기록(목표 없는 계획)은 목표 절이 없다
   if (p.goal) out.push('', '목표 (승인 때 --goal로 고칠 수 있다):', p.goal, '', '방향 (우선할 것):', ...bullets(p.direction), '', '하지 않을 것:', ...bullets(p.notGoals));
-  if (p.questions.length) out.push('', `질문 ${p.questions.length}건 (승인 전에 사용자에게 묻는다)`, ...p.questions.map((q) => `- ${q}`));
+  // 질문 번호: 승인 때 --answer를 이 순서대로 하나씩 (답 없는 질문은 --answer "")
+  if (p.questions.length) out.push('', `질문 ${p.questions.length}건 (승인 전에 사용자에게 묻는다. 답은 lp approve --answer "…"를 이 순서대로)`, ...p.questions.map((q, i) => `${i + 1}. ${q}`));
   if (p.split) out.push('', `나누기 제안: ${p.split}`);
   out.push('', '고른 설계:', p.approach);
   out.push('', '버린 대안:', ...p.alternatives.map((a) => `- ${a.shape} — ${a.whyNot}`));
@@ -237,7 +252,7 @@ function show(d) {
   const acts = (h.actions || []).map((a) => actionLine(d.id, a));
   out.push('', acts.length ? `할 수 있는 동작 (사용자 확인 뒤): ${acts.join(' | ')}` : '할 수 있는 동작: 없음');
   if (d.status === 'RUNNING') out.push(`진행 중 — 기다리려면 lp wait ${d.id}`);
-  if (d.status === 'PLANNED') out.push(`계획 승인 대기 — 목표·방향·하지 않을 것과 계획 요약, 한도 제안을 사용자에게 보이고, 목표·한도와 승인을 받은 뒤에만 lp approve ${d.id} (목표를 고치면 --goal "…")`);
+  if (d.status === 'PLANNED') out.push(`계획 승인 대기 — 목표·방향·하지 않을 것과 계획 요약, 질문, 한도 제안을 사용자에게 보이고, 목표·답·한도와 승인을 받은 뒤에만 lp approve ${d.id} (목표를 고치면 --goal "…", 질문의 답은 --answer "…"를 질문 순서대로)`);
   return out.join('\n');
 }
 
@@ -314,16 +329,34 @@ switch (cmd) {
       limits[k] = n;
     }
     if (goalFlag !== undefined && !goalFlag.trim()) die(`--goal이 비어 있음\n사용법: ${USAGE_APPROVE}`);
-    const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/approve`, goalFlag !== undefined ? { limits, goal: goalFlag } : { limits });
+    // 답의 개수·형식은 서버(엔진)가 검사하고 거부 사유를 그대로 보인다
+    const body = { limits, ...(goalFlag !== undefined ? { goal: goalFlag } : {}), ...(answerFlags ? { answers: answerFlags } : {}) };
+    const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/approve`, body);
     console.log(`${id} 승인 — 한도 ${LIMIT.map(([k, , f]) => f(r.limits[k])).join(' · ')}, 1회차 구현 시작 (${r.status}) — lp wait ${id}`);
     if (r.goal) console.log(`목표: ${one(r.goal)}`);
     break;
   }
-  case 'abort':
+  case 'abort': {
+    const id = need(rest[0], '작업 id');
+    const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/abort`);
+    console.log(`${id} ${r.statusText}`);
+    break;
+  }
   case 'retry': {
     const id = need(rest[0], '작업 id');
-    const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/${cmd}`);
-    console.log(cmd === 'retry' ? `${id} 다시 시도 (${r.status}) — lp wait ${id}` : `${id} ${r.statusText}`);
+    if (approveMissing) die(`${approveMissing} 뒤에 값이 없음\n사용법: ${USAGE_RETRY}`);
+    const FLAG = { maxUsd: 'usd', callTimeoutMin: 'min' };
+    const limits = {};
+    for (const [k, v] of Object.entries(approveFlags)) {
+      const n = Number(v);
+      if (!v || !Number.isFinite(n)) die(`--${FLAG[k]}은 숫자여야 함 (${v})\n사용법: ${USAGE_RETRY}`);
+      limits[k] = n;
+    }
+    // 한도 없이는 지금처럼 본문 없이 보낸다. 올린 값이 지금보다 큰지 등은 서버(엔진)가 검사한다
+    const raised = Object.keys(limits).length > 0;
+    const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/retry`, raised ? { limits } : undefined);
+    const lim = raised && r.limits ? ` — 한도 ${LIMIT.filter(([k]) => k in limits).map(([k, , f]) => f(r.limits[k])).join(' · ')}로 올림` : '';
+    console.log(`${id} 다시 시도 (${r.status})${lim} — lp wait ${id}`);
     break;
   }
   case 'import': {
@@ -386,5 +419,5 @@ switch (cmd) {
     console.log(screen(rest[0]));
     break;
   default:
-    die(`알 수 없는 명령: ${cmd ?? '(없음)'}\n명령: status [id] | create <파일|-> | wait <id> | approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"] | abort <id> | retry <id> | import <id> patch|branch | cleanup <id> | cleanup --done <저장소> | diff <id> [파일] | call <id> <n> | url [id]`);
+    die(`알 수 없는 명령: ${cmd ?? '(없음)'}\n명령: status [id] | create <파일|-> | wait <id> | approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]… | abort <id> | retry <id> [--usd x] [--min m] | import <id> patch|branch | cleanup <id> | cleanup --done <저장소> | diff <id> [파일] | call <id> <n> | url [id]`);
 }

@@ -67,3 +67,16 @@ test('수정 1차 #3: README의 abort 응답·404·405 설명이 서버 동작�
   assert.match(README, /405는 `\/api\/tasks`에 GET·POST 밖의 메서드, 화면 경로에 GET·HEAD 밖의 메서드/);
   assert.match(README, /`\/api\/tasks\/:id` 아래의 다른 메서드·경로는 404/);
 });
+
+test('L13 C4: README API 표의 모든 행은 이스케이프하지 않은 | 기준 2칸 (값 설명의 |는 \\|)', () => {
+  const lines = README.split('\n');
+  const start = lines.indexOf('| 요청 | 응답 |');
+  assert.ok(start >= 0, 'API 표');
+  const rows = [];
+  for (let i = start + 2; i < lines.length && lines[i].startsWith('|'); i++) rows.push(lines[i]);
+  assert.ok(rows.length >= 10, `API 표 행 ${rows.length}개`);
+  for (const r of rows) {
+    const cells = r.split(/(?<!\\)\|/).slice(1, -1);
+    assert.equal(cells.length, 2, r.slice(0, 80));
+  }
+});

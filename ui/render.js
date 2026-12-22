@@ -221,7 +221,7 @@ export function tallyLine(d) {
  * 상태 상자(끝난 상태: READY·LIMIT·BLOCKED…): 종료 사유, 그 아래 조건 집계와(막힘이면) 다음 단계.
  * 진행 중이면 지금 칸(nowCalls): 실행 중인 호출마다 칸 하나.
  */
-export function nowBox(d, { open } = {}) {
+export function nowBox(d, { open, edits } = {}) {
   if (d.status === 'RUNNING') return nowCalls(d);
   const h = d.headline;
   const buttons = h.actions
@@ -232,9 +232,33 @@ export function nowBox(d, { open } = {}) {
   const next = d.status === 'BLOCKED' && h.next ? `<div class="kv2 small"><span class="k">다음 단계</span><span>${esc(h.next)}</span></div>` : '';
   return `<section class="now ${esc(h.tone)}" aria-label="지금">
 <div class="nowh"><div class="lead">${lead}</div>${buttons ? `<div class="side"><div class="actions">${buttons}</div>${keep}</div>` : ''}</div>
-${tallyLine(d)}${next}${holdLine(d)}
+${tallyLine(d)}${next}${raiseBox(d, edits)}${holdLine(d)}
 ${lintLine(d, { open })}</section>`;
 }
+
+/** 비용 한도로 막힌 작업에 보일 새 비용 한도: 고친 값(같은 작업일 때만) 아니면 지금 쓴 비용·한도 중 큰 값 × 1.5 (쓴 비용보다 높게 잡아 곧바로 다시 막히지 않게) */
+function raiseShown(d, edits) {
+  const mine = edits?.id === d.id ? edits.values['retry:maxUsd'] : undefined;
+  if (mine != null) return mine;
+  return String(Math.ceil(Math.max(d.task.limits.maxUsd, d.usd || 0) * 1.5 * 100 - 1e-9) / 100);
+}
+
+/** 비용 한도로 막힌 작업(BLOCKED·budget): 지금 쓴 비용 / 한도, 새 비용 한도 입력칸, '한도 올려 다시 시도'. 그 밖은 '' */
+function raiseBox(d, edits) {
+  if (d.status !== 'BLOCKED' || d.blocked?.code !== 'budget') return '';
+  return `<div class="raise kv2 small" role="group" aria-label="한도 올려 다시 시도"><span class="k">비용 한도</span><span>지금 쓴 비용 ${esc(money(d.usd, d.usdUnknown))} / 한도 $${esc(d.task.limits.maxUsd)} · <label for="raise-usd">새 한도</label> $ <input id="raise-usd" type="number" inputmode="decimal" min="0.01" step="0.01" data-retry="maxUsd" value="${esc(raiseShown(d, edits))}"> <button type="button" data-act="raise">한도 올려 다시 시도</button></span></div>`;
+}
+
+/** 다시 시도 본문(한도 올리기): 보이는 새 비용 한도와 같은 값. → { ok: true, limits: { maxUsd } } | { ok: false, error }. 값이 지금보다 큰지는 엔진이 본다 */
+export function retryBody(d, edits) {
+  const shown = String(raiseShown(d, edits));
+  const v = Number(shown);
+  if (!shown.trim() || !Number.isFinite(v)) return { ok: false, error: '새 비용 한도: 숫자를 넣는다' };
+  return { ok: true, limits: { maxUsd: v } };
+}
+
+/** 사용자가 고친 다시 시도 한도 입력: 한도·목표 입력과 같은 기억(값 키 retry:<한도>) */
+export const editRetry = (edits, id, key, value) => editLimit(edits, id, `retry:${key}`, value);
 
 /**
  * 다시 그린 뒤 초점을 돌려줄 요소의 선택자: 접힌 칸 제목은 그 칸의 키로, 동작 버튼(중단·다시 시도·가져오기)은 op·mode로.
@@ -245,6 +269,8 @@ export function focusKey(tag, data = {}, parent = {}) {
   if (tag === 'SUMMARY' && parent?.key != null) return `details[data-key=${q(parent.key)}] > summary`;
   if (tag === 'INPUT' && data?.limit) return `input[data-limit=${q(data.limit)}]`;
   if (tag === 'TEXTAREA' && data?.goal != null) return 'textarea[data-goal]';
+  if (tag === 'TEXTAREA' && data?.answer != null) return `textarea[data-answer=${q(data.answer)}]`;
+  if (tag === 'INPUT' && data?.retry) return `input[data-retry=${q(data.retry)}]`;
   if (tag === 'BUTTON' && data?.act === 'action' && data.op) return `button[data-act="action"][data-op=${q(data.op)}]${data.mode ? `[data-mode=${q(data.mode)}]` : ':not([data-mode])'}${data.n ? `[data-n=${q(data.n)}]` : ''}`;
   return null;
 }
@@ -918,11 +944,31 @@ const LIMIT_ROWS = [
 ];
 const limitText = (k, v) => (k === 'maxUsd' ? `$${v}` : k === 'maxRounds' ? `${v}회차` : `${v}분`);
 
+/**
+ * 계획의 질문 칸. 승인 대기(PLANNED)는 질문마다 답 입력칸(textarea data-answer=i, 고친 답은 다시 그려도 남는다),
+ * 승인 뒤에는 질문과 받은 답(빈 답은 '답 없음 — 계획의 기본안')
+ */
+function questionsBox(d, q, edits) {
+  if (!q.length) return '';
+  if (d.status === 'PLANNED') {
+    const items = q.map((x, i) => `<li><div>${esc(x)}</div><textarea data-answer="${i}" rows="2" aria-label="질문 ${i + 1}의 답" placeholder="답 없음 — 계획의 기본안">${esc(answerShown(d, edits, i))}</textarea></li>`).join('');
+    return `<div class="planq" role="note"><b>계획의 질문 ${q.length}건 — 승인 전에 확인하세요</b> <span class="small sub">답을 적으면 구현 지시문에 질문과 함께 들어간다 (비우면 계획의 기본안)</span><ol>${items}</ol></div>`;
+  }
+  const answers = d.plan?.answers || [];
+  const items = q.map((x, i) => `<li><div>${esc(x)}</div><div class="small sub">답: ${esc(answers[i]?.trim() ? answers[i] : '답 없음 — 계획의 기본안')}</div></li>`).join('');
+  return `<div class="planq" role="note"><b>계획의 질문 ${q.length}건</b><ol>${items}</ol></div>`;
+}
+
+/** 이 작업의 i번째 질문 답 칸에 보일 글: 고친 글(같은 작업일 때만) 아니면 '' */
+const answerShown = (d, edits, i) => (edits?.id === d.id && edits.values[`answer:${i}`] != null ? edits.values[`answer:${i}`] : '');
+
+/** 사용자가 고친 질문의 답: 한도·목표 입력과 같은 기억(값 키 answer:<질문 번호>) */
+export const editAnswer = (edits, id, i, value) => editLimit(edits, id, `answer:${i}`, value);
+
 /** 계획 반환 → 본문 칸들(질문·규모·나누기 제안·고른 설계·버린 대안·바꿀 파일·조건별 단계·위험) */
-function planContent(d, p) {
+function planContent(d, p, edits) {
   const ul = (items) => `<ul class="plain">${items.join('') || '<li class="sub">없음</li>'}</ul>`;
-  const q = p.questions || [];
-  const questions = q.length ? `<div class="planq" role="note"><b>계획의 질문 ${q.length}건 — 승인 전에 확인하세요</b><ul>${q.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '';
+  const questions = questionsBox(d, p.questions || [], edits);
   const split = p.split ? `<div class="kv2 plansplit"><span class="k">나누기 제안</span><span>${esc(p.split)}</span></div>` : '';
   const size = `<div class="kv2"><span class="k">규모</span><span>${esc(SIZE_KO[p.size] || p.size)} · 예상 ${esc(p.rounds)}회차</span></div>`;
   const cond = (id) => {
@@ -957,7 +1003,7 @@ export function planBody(d, { edits } = {}) {
   const c = d.plan.call;
   const goal = d.status === 'PLANNED' ? goalBox(d, edits) : '';
   return `<section class="block plan" aria-label="계획"><div class="h2row"><h2>계획</h2><span class="small sub">읽고 목표와 한도를 정해 승인하면 1회차 구현을 시작합니다${c ? ` · ${callLink(c, `호출 #${c}`)}` : ''}</span></div>
-${goal}${planContent(d, p)}</section>`;
+${goal}${planContent(d, p, edits)}</section>`;
 }
 
 /** 승인된 계획(접힌 칸). 계획 단계가 없거나 아직 승인 전이면 '' */
@@ -1016,7 +1062,10 @@ export function approveBody(d, edits) {
     if (!x.shown.trim() || !Number.isFinite(v)) return { ok: false, error: `${x.label}: 숫자를 넣는다` };
     limits[x.k] = v;
   }
-  return goal ? { ok: true, limits, goal } : { ok: true, limits };
+  // 질문이 있으면 답(질문 순서, 빈 칸은 '' = 답 없음)을 보낸다. 질문이 없는 계획은 지금과 같은 본문
+  const q = d.plan?.result?.questions || [];
+  const answers = q.length ? { answers: q.map((_, i) => String(answerShown(d, edits, i)).trim()) } : {};
+  return goal ? { ok: true, limits, goal, ...answers } : { ok: true, limits, ...answers };
 }
 
 /** 오른쪽 열(계획 승인 대기): 한도 세 칸(제안값 또는 사용자가 고친 값을 채운 입력과 근거, 고정 항목은 값과 '작업 파일에 고정') · 승인하고 시작 · 중단 · 작업 정보 */
@@ -1029,6 +1078,7 @@ function planAside(d, { open, edits } = {}) {
   }).join('');
   const abort = (d.headline?.actions || []).find((a) => a.op === 'abort');
   return `<section class="limits" aria-label="한도"><h2>한도</h2>${rows}
+<div class="small sub raisenote">비용 한도에 막혀도 올려 다시 시도할 수 있음</div>
 <div class="actions"><button type="button" class="primary" data-act="approve">승인하고 시작</button>${abort ? `<button type="button" class="quiet" data-act="action" data-op="abort">${esc(abort.label)}</button>` : ''}</div></section>
 ${infoFold(d, { open })}`;
 }
@@ -1042,7 +1092,7 @@ export function dashboardParts(d, { open, logs, edits } = {}) {
   // 승인된 계획은 접힌 칸으로 남긴다 (계획 단계가 없는 작업은 칸이 없다)
   const plan = planFold(d, { open });
   if (d.status === 'RUNNING') return [header(d, { open }), stageStrip(d), nowBox(d, { open }), findingsLine(d, { open }), roundsLine(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
-  return [header(d, { open }), nowBox(d, { open }), conditionTable(d, { open }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
+  return [header(d, { open }), nowBox(d, { open, edits }), conditionTable(d, { open }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
 }
 export const dashboard = (d, opts) => dashboardParts(d, opts).join('\n');
 

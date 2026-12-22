@@ -218,7 +218,8 @@ class Runner {
     const goal = role === 'plan' ? null : goalOf(st);
     if (goal) ctx.goal = goal;
     // 승인된 계획: 구현·수정 지시문에 계획, 검증 지시문에 계획의 파일 목록
-    if (st.plan?.approvedAt && ['impl', 'fix', 'rev1', 'rev2'].includes(role)) ctx.plan = st.plan.result;
+    // 구현·수정 지시문은 계획의 질문과 승인 때 받은 답(plan.answers)을 짝으로 넣는다
+    if (st.plan?.approvedAt && ['impl', 'fix', 'rev1', 'rev2'].includes(role)) ctx.plan = { ...st.plan.result, answers: st.plan.answers ?? [] };
     if (role === 'fix') {
       const prev = st.rounds[round.n - 2];
       ctx.fixes = this.result(prev.med).fixes;
@@ -829,17 +830,23 @@ export class ApproveError extends Error {}
 
 /**
  * 계획 승인: PLANNED 작업의 확정 한도(본문 limits: 적지 않은 항목은 제안값, 고정 항목은 바꿀 수 없음)와
- * 확정 목표(본문 goal: 적으면 그 글, 생략·null이면 계획의 goal)를 상태 기록(plan.approvedAt·plan.limits·plan.goal·plan.direction·plan.notGoals,
+ * 확정 목표(본문 goal: 적으면 그 글, 생략하면 계획의 goal. null은 오류), 계획 질문의 답(본문 answers: 질문과 같은 순서·같은 길이의 문자열 배열,
+ * 빈 문자열은 답 없음. 생략하면 모두 답 없음)을 상태 기록(plan.approvedAt·plan.limits·plan.goal·plan.direction·plan.notGoals·plan.answers,
  * task.limits)에 남기고 RUNNING으로 둔다. 실행(1회차 구현)은 runTask.
- * PLANNED가 아니면 UserError, 한도·목표 오류는 ApproveError(상태는 그대로). → 상태
+ * PLANNED가 아니면 UserError, 한도·목표·답 오류는 ApproveError(상태는 그대로). → 상태
  */
-export function approveTask(id, { limits, goal } = {}, { dataDir } = {}) {
+export function approveTask(id, { limits, goal, answers } = {}, { dataDir } = {}) {
   const dir = S.dataDir(dataDir);
   const st = mustLoad(dir, id);
   if (st.status !== 'PLANNED') throw new UserError(`${id}는 ${st.status} 상태라 승인할 수 없음 (PLANNED만)`);
-  if (goal !== undefined && goal !== null && typeof goal !== 'string') throw new ApproveError(`goal은 문자열이어야 함 (${JSON.stringify(goal)})`);
+  if (goal !== undefined && typeof goal !== 'string') throw new ApproveError(`goal은 문자열이어야 함 (${JSON.stringify(goal)}) — 계획의 목표를 쓰려면 goal을 빼고 보낸다`);
   if (typeof goal === 'string' && !goal.trim()) throw new ApproveError('goal이 비어 있음 (계획의 목표를 쓰려면 goal을 빼고 보낸다)');
   const pr = st.plan?.result || {};
+  const questions = Array.isArray(pr.questions) ? pr.questions : [];
+  if (answers !== undefined) {
+    if (!Array.isArray(answers) || answers.some((a) => typeof a !== 'string')) throw new ApproveError(`answers는 문자열 배열이어야 함 (빈 문자열은 답 없음) (${String(JSON.stringify(answers)).slice(0, 200)})`);
+    if (answers.length !== questions.length) throw new ApproveError(`answers는 계획의 질문 수(${questions.length})와 같은 길이여야 함 (받은 ${answers.length}개) — 답 없는 질문은 빈 문자열`);
+  }
   // 계획에 목표가 없는 이전 기록은 본문 goal이 없으면 목표 없이 승인(지금과 같다)
   const finalGoal = typeof goal === 'string' ? goal.trim() : typeof pr.goal === 'string' && pr.goal.trim() ? pr.goal : null;
   // 이미 쓴 비용(계획 호출): 확정 비용 한도가 첫 구현 호출의 비용 검사를 통과해야 한다
@@ -853,6 +860,7 @@ export function approveTask(id, { limits, goal } = {}, { dataDir } = {}) {
     goal: finalGoal,
     direction: finalGoal && Array.isArray(pr.direction) ? pr.direction : [],
     notGoals: finalGoal && Array.isArray(pr.notGoals) ? pr.notGoals : [],
+    answers: answers !== undefined ? answers.map((a) => a.trim()) : questions.map(() => ''),
   });
   // 만든 프로세스가 이어서 실행한다 (그 사이 recover가 끊김으로 보지 않게)
   Object.assign(st, { status: 'RUNNING', blocked: null, runner: { pid: process.pid, startedAt: now() } });
@@ -860,12 +868,49 @@ export function approveTask(id, { limits, goal } = {}, { dataDir } = {}) {
   return st;
 }
 
-/** 다시 시도: BLOCKED 작업을 막힌 단계부터 이어 간다 */
-export async function retryTask(id, { dataDir } = {}) {
+/** 다시 시도에서 올릴 수 있는 한도 (회차 한도는 여기서 바꾸지 않는다) */
+export const RAISE_KEYS = ['maxUsd', 'callTimeoutMin'];
+
+/**
+ * BLOCKED 작업의 한도 올리기 (다시 시도 전에). limits: { maxUsd?, callTimeoutMin? } — 값마다 지금 값보다 커야 하고,
+ * 비용 한도는 이미 쓴 알려진 비용 이상이어야 한다(아니면 첫 호출 전에 다시 막힌다). 작업 파일에 고정한 한도도 올릴 수 있다(사용자가 그때 정한 값).
+ * 바꾼 값은 task.limits에, 바꾼 기록은 st.limitChanges에 { at, from, to }(바꾼 항목만)로 쌓는다.
+ * BLOCKED가 아니면 UserError, 값 오류는 ApproveError(상태는 그대로). → 상태
+ */
+export function raiseLimits(id, limits, { dataDir } = {}) {
+  const dir = S.dataDir(dataDir);
+  const st = mustLoad(dir, id);
+  if (st.status !== 'BLOCKED') throw new UserError(`${id}는 ${st.status} 상태라 한도를 올려 다시 시도할 수 없음 (BLOCKED만)`);
+  if (limits === null || typeof limits !== 'object' || Array.isArray(limits)) throw new ApproveError(`limits는 { maxUsd?, callTimeoutMin? } 객체여야 함 (${JSON.stringify(limits)})`);
+  const from = {};
+  const to = {};
+  for (const [k, v] of Object.entries(limits)) {
+    if (k === 'maxRounds') throw new ApproveError('limits.maxRounds: 회차 한도는 다시 시도에서 바꾸지 않음 (maxUsd | callTimeoutMin)');
+    if (!RAISE_KEYS.includes(k)) throw new ApproveError(`limits.${k}: 알 수 없는 한도 (${RAISE_KEYS.join(' | ')})`);
+    const cur = st.task.limits[k];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new ApproveError(`limits.${k}: 양수여야 함 (${JSON.stringify(v)})`);
+    if (v <= cur) throw new ApproveError(`limits.${k}: 지금 값 ${k === 'maxUsd' ? `$${cur}` : `${cur}분`}보다 커야 함 (받은 값 ${v})`);
+    from[k] = cur;
+    to[k] = v;
+  }
+  if (to.maxUsd !== undefined) {
+    const spent = st.calls.reduce((s, x) => s + (x.usd ?? 0), 0);
+    if (spent > to.maxUsd) throw new ApproveError(`limits.maxUsd: $${to.maxUsd}는 이미 쓴 비용 $${Number(spent.toFixed(7))}보다 작아 첫 호출 전에 다시 막힘 — 그 이상이어야 함`);
+  }
+  if (!Object.keys(to).length) return st;
+  Object.assign(st.task.limits, to);
+  st.limitChanges = [...(st.limitChanges || []), { at: now(), from, to }];
+  S.save(dir, st);
+  return st;
+}
+
+/** 다시 시도: BLOCKED 작업을 막힌 단계부터 이어 간다. limits를 주면 먼저 올린다(raiseLimits) */
+export async function retryTask(id, { dataDir, limits } = {}) {
   const dir = S.dataDir(dataDir);
   await recover({ dataDir: dir });
   const st = mustLoad(dir, id);
   if (st.status !== 'BLOCKED') throw new UserError(`${id}는 ${st.status} 상태라 다시 시도할 수 없음 (BLOCKED만)`);
+  if (limits !== undefined) raiseLimits(id, limits, { dataDir: dir });
   return runTask(id, { dataDir: dir });
 }
 

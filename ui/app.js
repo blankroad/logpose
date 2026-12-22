@@ -17,7 +17,7 @@ const S = {
   timer: null,
   html: { list: '', main: '', aside: '' },
   parts: [], // 본문 칸별로 그려 둔 HTML
-  limitEdits: null, // 계획 승인 대기 작업에서 고친 한도·목표 입력 { id, values } (다시 그려도 유지, 작업을 바꾸거나 승인하면 버림)
+  limitEdits: null, // 계획 승인 대기 작업에서 고친 한도·목표·질문 답, 막힌 작업의 새 비용 한도 입력 { id, values } (다시 그려도 유지, 작업을 바꾸거나 승인·다시 시도하면 버림)
   drawnId: null, // 본문·오른쪽 열에 마지막으로 그린 상세의 작업 id (승인은 이것과 고른 작업이 같을 때만)
 };
 
@@ -263,9 +263,26 @@ async function approve(id = S.detail?.id) {
   const body = R.approveBody(S.detail, S.limitEdits);
   if (!body.ok) return toast(body.error, true);
   try {
-    const r = await req(`/api/tasks/${id}/approve`, { method: 'POST', body: { limits: body.limits, goal: body.goal } });
+    const r = await req(`/api/tasks/${id}/approve`, { method: 'POST', body: { limits: body.limits, goal: body.goal, answers: body.answers } });
     S.limitEdits = R.afterApprove(S.limitEdits, id);
     toast(`${id} 승인 — 1회차 구현 시작 (한도 ${r.limits.maxRounds}회차 · $${r.limits.maxUsd} · ${r.limits.callTimeoutMin}분)`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+  refresh();
+}
+
+/** 한도 올려 다시 시도(비용 한도로 막힌 작업): 지금 칸의 새 비용 한도로 retry. 값 검사(지금보다 큰지 등)는 서버가 하고 그 사유를 그대로 보인다 */
+async function raise(id = S.detail?.id) {
+  if (!id || S.detail?.id !== id || S.detail.status !== 'BLOCKED') return;
+  if (!R.canApprove(S.drawnId, S.id, id)) return toast('화면의 작업과 고른 작업이 달라 보내지 않음 — 화면이 바뀐 뒤 다시 누른다', true);
+  const body = R.retryBody(S.detail, S.limitEdits);
+  if (!body.ok) return toast(body.error, true);
+  if (!confirm(`${id}의 비용 한도를 $${body.limits.maxUsd}로 올리고 막힌 단계부터 다시 시도할까?`)) return;
+  try {
+    const r = await req(`/api/tasks/${id}/retry`, { method: 'POST', body: { limits: body.limits } });
+    S.limitEdits = R.afterApprove(S.limitEdits, id);
+    toast(`${id} 다시 시도 — 비용 한도 $${r.limits?.maxUsd ?? body.limits.maxUsd}`);
   } catch (e) {
     toast(e.message, true);
   }
@@ -541,6 +558,8 @@ function run(act, v) {
       return action(v.op, v.mode, v.id);
     case 'approve':
       return approve();
+    case 'raise':
+      return raise();
     case 'cleanup-repo':
       return cleanupRepo(v.repo);
     case 'close':
@@ -579,6 +598,17 @@ document.addEventListener('input', (ev) => {
   const el = ev.target;
   if (el?.dataset?.goal == null || !el.closest('#main') || S.detail?.status !== 'PLANNED') return;
   S.limitEdits = R.editGoal(S.limitEdits, S.detail.id, el.value);
+  const parts = R.dashboardParts(S.detail, { open: S.open, logs: S.logs, edits: S.limitEdits });
+  if (parts.length === S.parts.length) S.parts = parts;
+});
+
+// 질문의 답(계획 승인 대기 본문)·새 비용 한도(막힌 작업의 지금 칸): 목표 입력과 같은 방식으로 기억하고 그려 둔 본문 칸을 맞춰 둔다
+document.addEventListener('input', (ev) => {
+  const el = ev.target;
+  if (!el?.closest?.('#main') || !S.detail) return;
+  if (el.dataset?.answer != null && S.detail.status === 'PLANNED') S.limitEdits = R.editAnswer(S.limitEdits, S.detail.id, el.dataset.answer, el.value);
+  else if (el.dataset?.retry && S.detail.status === 'BLOCKED') S.limitEdits = R.editRetry(S.limitEdits, S.detail.id, el.dataset.retry, el.value);
+  else return;
   const parts = R.dashboardParts(S.detail, { open: S.open, logs: S.logs, edits: S.limitEdits });
   if (parts.length === S.parts.length) S.parts = parts;
 });

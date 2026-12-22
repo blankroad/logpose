@@ -142,7 +142,8 @@ export function listItem(saved, now = Date.now()) {
     repo: st.task.repo,
     status: st.status,
     statusText: statusText(st),
-    blocked: st.blocked?.label ? { label: st.blocked.label, reason: st.blocked.reason } : null,
+    // code: 막힌 사유 코드(budget·timeout 등 — 화면이 비용 한도로 막힌 작업에 한도 올리기 칸을 보인다)
+    blocked: st.blocked?.label ? { code: st.blocked.code ?? null, label: st.blocked.label, reason: st.blocked.reason } : null,
     round: o.round,
     // 계획 단계: 계획 단계가 있는 작업이 아직 1회차를 열지 않았으면 'plan' (목록·단계 띠가 '계획'으로 보인다), 아니면 null
     phase: st.task.plan && !st.rounds.length ? 'plan' : null,
@@ -265,6 +266,12 @@ function importedHow(st) {
   return im.mode === 'branch' ? `브랜치 ${im.branch}` : `원본 작업 트리에 적용 (${(im.files || []).length}파일)`;
 }
 
+/** 비용 한도·시간 초과로 막힌 작업의 다음 단계 덧붙임: 같은 작업에서 한도를 올려 다시 시도하는 법 */
+const RAISE_HINT = {
+  budget: (st) => `비용 한도를 올려 이어 가려면 lp retry ${st.id} --usd x — 지금 한도 $${st.task.limits.maxUsd}보다 크고 쓴 비용 이상`,
+  timeout: (st) => `호출 시간을 늘려 이어 가려면 lp retry ${st.id} --min m — 지금 ${st.task.limits.callTimeoutMin}분보다 크게`,
+};
+
 function headlineText(st) {
   const c = counts(st);
   const summary = `완료 조건 ${c.total}개 중 충족 ${c.met} · 확인 중 ${c.checking} · 미충족 ${c.unmet}`;
@@ -326,7 +333,7 @@ function headlineText(st) {
         tone: 'run',
         summary,
         waiting: `계획 승인 대기 — 계획을 읽고 한도를 정해 승인하면 1회차 구현을 시작한다${q ? ` · 계획의 질문 ${q}건` : ''}`,
-        next: `승인(lp approve ${st.id} [--rounds n] [--usd x] [--min m] [--goal "…"]) 또는 중단`,
+        next: `승인(lp approve ${st.id} [--rounds n] [--usd x] [--min m] [--goal "…"]${q ? ' [--answer "…"]…(질문 순서대로)' : ''}) 또는 중단`,
       };
     }
     case 'READY':
@@ -344,7 +351,7 @@ function headlineText(st) {
         tone: 'bad',
         summary,
         waiting: `막힘: ${b.label || '사유 미상'}${b.reason ? ` — ${b.reason}` : ''}`,
-        next: `다시 시도하면 막힌 단계${at}부터 이어 간다. 그만두려면 중단`,
+        next: `다시 시도하면 막힌 단계${at}부터 이어 간다${RAISE_HINT[b.code] ? ` (${RAISE_HINT[b.code](st)})` : ''}. 그만두려면 중단`,
       };
     }
     case 'ABORTED':
@@ -687,7 +694,8 @@ export function roundRows(st) {
 /**
  * 계획 단계: 계획 단계가 없는 작업은 null. 있으면
  * { call(계획 호출 번호|null), result(계획 반환|null), suggestion({ maxRounds|maxUsd|callTimeoutMin: { value, fixed, basis } }|null),
- *   approvedAt, limits(확정 한도|null), fixed(작업 파일에 적은 한도 항목), goal·direction·notGoals(승인 때 확정한 목표, 승인 전·이전 기록은 null·[]) }
+ *   approvedAt, limits(확정 한도|null), fixed(작업 파일에 적은 한도 항목), goal·direction·notGoals(승인 때 확정한 목표, 승인 전·이전 기록은 null·[]),
+ *   answers(승인 때 받은 질문의 답, 승인 전·이전 기록은 null) }
  */
 export function planView(st) {
   if (!st.task.plan) return null;
@@ -702,6 +710,8 @@ export function planView(st) {
     goal: p.goal ?? null,
     direction: p.direction ?? [],
     notGoals: p.notGoals ?? [],
+    // 승인 때 받은 계획 질문의 답(질문과 같은 순서, '' = 답 없음). 승인 전·이전 기록은 null
+    answers: p.answers ?? null,
   };
 }
 
@@ -733,6 +743,8 @@ export function taskDetail(saved, { changes: given = null, now = Date.now(), liv
     remaining: { ...left, toReady: { ...left.toReady, openFixes: left.toReady.openFixes.map(withSay) }, outside: left.outside.map(withSay) },
     lint: lintSummary(st),
     plan: planView(st),
+    // 다시 시도 때 올린 한도 기록 [{ at, from, to }] (없으면 [])
+    limitChanges: st.limitChanges ?? [],
     // 확정 목표 { text, direction, notGoals } | null (계획 단계 작업은 승인 뒤, 계획 단계 없는 작업은 작업 파일의 goal)
     goal: D.goalOf(st),
     headline: headline(st, { now, live }),

@@ -326,15 +326,29 @@ function recheckPart(fixes, round) {
   ];
 }
 
-/** 구현·수정 지시문의 승인된 계획 절 (계획 단계가 있는 작업만) */
+export const NO_ANSWER = '답 없음 — 계획의 기본안';
+
+/**
+ * 구현·수정 지시문의 승인된 계획 절 (계획 단계가 있는 작업만).
+ * 계획에 질문이 있으면 승인 때 받은 답(plan.answers, 질문과 같은 순서)과 짝으로 '계획의 질문과 사용자 답' 절을 붙인다. 빈 답은 NO_ANSWER
+ */
 function planPart(plan) {
   if (!plan) return [];
   const { approach, files, steps, risks } = plan;
+  const qs = Array.isArray(plan.questions) ? plan.questions : [];
+  const answer = (i) => {
+    const a = plan.answers?.[i];
+    return typeof a === 'string' && a.trim() ? a : NO_ANSWER;
+  };
+  const qa = qs.length
+    ? ['', '## 계획의 질문과 사용자 답', '계획이 남긴 질문에 사용자가 승인 때 답했다. 답을 따른다. 답이 없는 질문은 계획의 기본안대로 한다.', ...qs.map((q, i) => `${i + 1}. 질문: ${q}\n   답: ${answer(i)}`)]
+    : [];
   return [
     '',
     '## 승인된 계획',
     '사용자가 아래 계획을 읽고 승인했다. 이 계획대로 한다. 계획에 없는 파일을 바꿔야 하면 summary에 그 파일과 이유를 쓴다.',
     json({ approach, files, steps, risks }),
+    ...qa,
   ];
 }
 
@@ -368,6 +382,10 @@ function goalPart(goal, role) {
 }
 const WORK_ROLE = (role) => role === 'impl' || role === 'fix';
 
+/** 계획 지시문의 언어 규칙: 사용자가 승인 화면에서 한국어로 읽는다 (다른 역할 지시문은 바꾸지 않는다) */
+export const PLAN_LANG =
+  '언어: 사람이 읽는 글(goal, direction, notGoals, approach, alternatives, files.why, steps, risks, questions, split)은 한국어로 쓴다. 코드·파일 경로·식별자·명령은 원문 그대로 둔다.';
+
 const BRIEF = (what) => `brief는 현황판에 원문 대신 보이는 요약이다: 한국어 한 줄, 60자 안팎, 파일 경로·코드 없이 ${what}. 자세한 내용은 다른 필드에 그대로 쓴다.`;
 
 /**
@@ -389,6 +407,7 @@ export function buildPrompt(role, ctx) {
       `먼저 목표와 방향을 세운다. 사용자가 승인하면 구현·검증·중재가 모두 이것을 기준으로 일한다: goal(다듬은 목표 한두 문장 — 왜 하는지, 성공하면 어떤 모습인지, 실제 사용 환경. ${task.goal ? '위 작업 파일의 목표를 바탕으로' : '목적에서 세운다'}), direction(우선할 것 2~5개), notGoals(이번에 좇지 않을 것 1개 이상 — 드문 입력, 목표에 필요 없는 방어·일반화 등).`,
       '반환: goal, direction, notGoals, approach(고른 설계 한두 문단), alternatives([{shape, whyNot}] 버린 대안 하나 이상), files([{path, why}] 바꿀 것으로 예상하는 파일), steps([{conditions: [조건 id], change, verify}] — 모든 조건 id가 어느 단계에든 한 번 이상), risks(문자열 배열), questions(사용자에게 물을 것, 없으면 []), size(small | medium | large), rounds(예상 회차 1~6 정수), split(작업을 나누는 게 낫다면 그 이유, 아니면 null).',
       '작업 파일에 없는 조건 id를 쓰거나 조건을 빠뜨리면 형식 오류로 돌려보낸다.',
+      PLAN_LANG,
     );
   } else if (role === 'fix') {
     const fixes = ctx.fixes || [];

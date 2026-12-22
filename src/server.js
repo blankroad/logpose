@@ -210,18 +210,19 @@ export function createHandler({ dataDir } = {}) {
         throw e;
       }
     }
-    // POST /api/tasks/:id/approve { limits?: { maxRounds?, maxUsd?, callTimeoutMin? }, goal?: 문자열 }: PLANNED → 확정 한도·목표로 1회차 구현 시작
-    // goal을 빼면 계획의 goal이 확정 목표. 빈 글·문자열이 아닌 값은 400
+    // POST /api/tasks/:id/approve { limits?: { maxRounds?, maxUsd?, callTimeoutMin? }, goal?: 문자열, answers?: [문자열] }: PLANNED → 확정 한도·목표로 1회차 구현 시작
+    // goal은 생략만 계획의 goal(빈 글·null·문자열이 아닌 값은 400). answers는 계획 questions와 같은 순서·길이(빈 문자열은 답 없음). 검사는 엔진이 한다
     if (parts.length === 3 && method === 'POST' && parts[2] === 'approve') {
       load(id);
       const body = await readJson(req, {});
-      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, { error: '본문은 { limits?, goal? } 객체여야 함' });
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, { error: '본문은 { limits?, goal?, answers? } 객체여야 함' });
       try {
         await E.recover({ dataDir: dir });
         if (runs.has(id)) throw new E.UserError(`${id}는 이미 실행 중`);
-        const st = E.approveTask(id, { limits: body.limits, goal: body.goal }, { dataDir: dir });
+        const st = E.approveTask(id, { limits: body.limits, goal: body.goal, answers: body.answers }, { dataDir: dir });
         background(id);
-        return [202, { id, status: 'RUNNING', limits: st.task.limits, goal: st.plan.goal ?? null }];
+        // 답을 보냈을 때만 응답에 answers (보내지 않은 승인의 응답은 지금과 같다)
+        return [202, { id, status: 'RUNNING', limits: st.task.limits, goal: st.plan.goal ?? null, ...(body.answers !== undefined ? { answers: st.plan.answers } : {}) }];
       } catch (e) {
         if (e instanceof E.ApproveError) throw new HttpError(400, { error: e.message });
         if (e instanceof E.UserError) throw new HttpError(409, { error: e.message });
@@ -238,14 +239,18 @@ export function createHandler({ dataDir } = {}) {
           const st = await E.abortTask(id, { dataDir: dir });
           return [200, { ...V.listItem(st), imported: st.imported ?? null }];
         }
+        // retry { limits?: { maxUsd?, callTimeoutMin? } }: 한도를 주면 올린 뒤(엔진이 검사, 잘못되면 400·BLOCKED 그대로) 막힌 단계부터
         if (op === 'retry') {
-          await readBody(req);
+          const body = await readJson(req, {});
+          if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, { error: '본문은 { limits? } 객체여야 함' });
           await E.recover({ dataDir: dir });
-          const st = load(id);
+          let st = load(id);
           if (st.status !== 'BLOCKED') throw new E.UserError(`${id}는 ${st.status} 상태라 다시 시도할 수 없음 (BLOCKED만)`);
           if (runs.has(id)) throw new E.UserError(`${id}는 이미 실행 중`);
-          background(id); // runTask가 기다리기 전에 RUNNING으로 저장한다
-          return [202, { id, status: 'RUNNING' }];
+          if (body.limits !== undefined) st = E.raiseLimits(id, body.limits, { dataDir: dir });
+          background(id); // runTask가 기다리기 전에 RUNNING으로 저장한다 (올린 한도는 runTask가 상태를 다시 읽어 쓴다)
+          // 한도를 보냈을 때만 응답에 limits (한도 없는 다시 시도의 응답은 지금과 같다)
+          return [202, { id, status: 'RUNNING', ...(body.limits !== undefined ? { limits: st.task.limits } : {}) }];
         }
         const body = await readJson(req, {});
         const mode = body && typeof body === 'object' ? body.mode : undefined;
@@ -253,6 +258,7 @@ export function createHandler({ dataDir } = {}) {
         const st = await E.importTask(id, mode, { dataDir: dir });
         return [200, { ...V.listItem(st), imported: st.imported }];
       } catch (e) {
+        if (e instanceof E.ApproveError) throw new HttpError(400, { error: e.message });
         if (e instanceof E.UserError || e instanceof E.ImportError) throw new HttpError(409, { error: e.message });
         throw e;
       }
