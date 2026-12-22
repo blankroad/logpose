@@ -5,18 +5,9 @@ const str = { type: 'string' };
 const strArr = { type: 'array', items: str };
 const obj = (properties) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
 
-// brief: 화면이 원문 대신 보이는 한 줄 요약. 길이는 검사하지 않는다(화면이 자른다)
-export const SCHEMAS = {
-  work: obj({
-    brief: str,
-    summary: str,
-    changedFiles: strArr,
-    tests: { type: 'array', items: obj({ condition: str, file: str, name: str }) },
-    outOfScope: strArr,
-    blocked: { type: 'boolean' },
-    blockedReason: str,
-  }),
-  review: obj({
+/** 검증 반환 스키마. withGoal이면 지적마다 goalImpact(breaks 목표를 깨뜨림 | minor 일어나지만 목표를 깨지 않음 | none 드문 입력·하지 않을 것)와 goalWhy를 더한다 */
+function reviewSchema(withGoal) {
+  return obj({
     verdict: { type: 'string', enum: ['pass', 'changes'] },
     conditions: { type: 'array', items: obj({ id: str, status: { type: 'string', enum: ['met', 'unmet', 'unknown'] }, brief: str, evidence: str }) },
     findings: {
@@ -32,19 +23,40 @@ export const SCHEMAS = {
         text: str,
         reason: str,
         repro: str,
+        // 목표 영향(목표가 있는 작업만): null 허용은 criterion과 같은 꼴(codex strict), null이면 앱이 형식 오류로 돌려보낸다
+        ...(withGoal ? { goalImpact: { type: ['string', 'null'], enum: ['breaks', 'minor', 'none', null] }, goalWhy: { type: ['string', 'null'] } } : {}),
       }),
     },
     // 지난 회차 수정 항목마다 정확히 하나: 고쳐졌는지(fixed) 아닌지(unfixed) 판단 못 함(unknown). 1회차는 빈 배열
     rechecks: { type: 'array', items: obj({ fix: str, status: { type: 'string', enum: ['fixed', 'unfixed', 'unknown'] }, evidence: str }) },
+  });
+}
+
+// brief: 화면이 원문 대신 보이는 한 줄 요약. 길이는 검사하지 않는다(화면이 자른다)
+export const SCHEMAS = {
+  work: obj({
+    brief: str,
+    summary: str,
+    changedFiles: strArr,
+    tests: { type: 'array', items: obj({ condition: str, file: str, name: str }) },
+    outOfScope: strArr,
+    blocked: { type: 'boolean' },
+    blockedReason: str,
   }),
+  review: reviewSchema(false),
+  // 확정 목표가 있는 작업의 검증 반환: 지적마다 목표 영향(goalImpact)과 그 이유(goalWhy)가 필수
+  reviewGoal: reviewSchema(true),
   med: obj({
     brief: str,
     decisions: { type: 'array', items: obj({ finding: str, decision: { type: 'string', enum: ['fix', 'hold', 'record'] }, criterion: { type: ['string', 'null'], enum: ['a', 'b', 'c', 'd', null] }, brief: str, reason: str }) },
     fixes: { type: 'array', items: obj({ id: str, findings: strArr, condition: { type: ['string', 'null'] }, brief: str, instruction: str }) },
     summary: str,
   }),
-  // 계획(구현 전, 읽기 전용): 고른 설계·버린 대안·바꿀 파일·조건별 단계·위험·질문·규모·예상 회차·나누기 제안
+  // 계획(구현 전, 읽기 전용): 목표·방향·하지 않을 것, 고른 설계·버린 대안·바꿀 파일·조건별 단계·위험·질문·규모·예상 회차·나누기 제안
   plan: obj({
+    goal: str,
+    direction: strArr,
+    notGoals: strArr,
     approach: str,
     alternatives: { type: 'array', items: obj({ shape: str, whyNot: str }) },
     files: { type: 'array', items: obj({ path: str, why: str }) },
@@ -57,7 +69,12 @@ export const SCHEMAS = {
   }),
 };
 
-export const schemaFor = (role) => (role === 'impl' || role === 'fix' ? SCHEMAS.work : role === 'med' ? SCHEMAS.med : role === 'plan' ? SCHEMAS.plan : SCHEMAS.review);
+/**
+ * 역할의 반환 스키마. ctx.goal(확정 목표)이 있으면 검증은 목표 영향 필드가 있는 스키마(reviewGoal), 없으면 지금 스키마(review).
+ * 에이전트 호출과 반환 검사가 같은 ctx로 부른다.
+ */
+export const schemaFor = (role, ctx) =>
+  role === 'impl' || role === 'fix' ? SCHEMAS.work : role === 'med' ? SCHEMAS.med : role === 'plan' ? SCHEMAS.plan : ctx?.goal?.text ? SCHEMAS.reviewGoal : SCHEMAS.review;
 
 // ───────────── 검증 ─────────────
 
@@ -82,14 +99,19 @@ function checkSchema(s, v, p, errs) {
   }
 }
 
+/** 목표 영향 기준: (c) 검사 실패·(d) 이번 회차 회귀는 목표 영향과 관계없이 차단·수정할 수 있다 */
+const CD = (criterion) => criterion === 'c' || criterion === 'd';
+
 /**
- * 반환 검증·정규화. ctx: { task, round, reviewer(1|2), findings(그 회차 지적 [{id}]), prevFixes(검증: 지난 회차 수정 항목 [{id}], 1회차는 []) }
+ * 반환 검증·정규화. ctx: { task, round, reviewer(1|2), findings(그 회차 지적 [{id, goalImpact}]), prevFixes(검증: 지난 회차 수정 항목 [{id}], 1회차는 []),
+ *   goal(확정 목표 { text, direction, notGoals } | 없음) }
+ * 확정 목표가 있으면 검증 지적의 goalImpact·goalWhy와 중재 fix 판정의 목표 영향 규칙을 함께 본다.
  * → { ok:true, value } | { ok:false, errors:[문장] }. 먼저 선언 스키마(필수·타입·추가 필드)를 보고, 맞을 때만 참조(조건 id·지적 id)를 본다.
  * 검증 반환의 지적 id는 앱이 R<k>-<회차>-<순번>으로 다시 매긴다.
  */
 export function validateResult(role, out, ctx) {
   const errors = [];
-  checkSchema(schemaFor(role), out, '', errors);
+  checkSchema(schemaFor(role, ctx), out, '', errors);
   if (errors.length) return { ok: false, errors };
   const e = (m) => errors.push(m);
   const ids = new Set(ctx.task.conditions.map((c) => c.id));
@@ -122,6 +144,14 @@ export function validateResult(role, out, ctx) {
       } else if (!ids.has(f.condition)) e(`${p}.condition: 작업 파일에 없는 조건 id (${JSON.stringify(f.condition)})`);
       if (f.line !== null && f.line < 0) e(`${p}.line: 0 이상이어야 함`);
       if (f.severity === 'blocking' && blank(f.repro)) e(`${p}.repro: 차단(blocking) 지적인데 재현이 비어 있음 (재현 명령·입력과 기대·실제를 쓴다)`);
+      if (ctx.goal?.text) {
+        // 필드가 있는지와 값의 종류는 목표 스키마(reviewGoal)가 본다
+        if (f.goalImpact === null) e(`${p}.goalImpact: 목표가 있는 작업이라 breaks | minor | none 중 하나를 쓴다`);
+        if (f.goalWhy === null || blank(f.goalWhy)) e(`${p}.goalWhy: 목표 영향의 이유 한 줄이 없음`);
+        if (f.severity === 'blocking' && !CD(f.criterion) && f.goalImpact !== 'breaks') {
+          e(`${p}.goalImpact: 차단 기준 ${f.criterion ? `(${f.criterion})` : '(a)·(b)'}로 낸 차단 지적은 goalImpact가 breaks여야 함 (받은 값 ${JSON.stringify(f.goalImpact)}) — 목표를 깨지 않으면 nonblocking·outOfScope로 낸다. (c) 검사 실패·(d) 이번 회차 회귀만 목표 영향과 관계없이 차단할 수 있다`);
+        }
+      }
     });
     // 수정 재확인: 지난 회차 수정 id마다 정확히 한 항목
     const want = new Set((ctx.prevFixes || []).map((x) => x.id));
@@ -147,10 +177,21 @@ export function validateResult(role, out, ctx) {
         text: f.text,
         reason: f.reason,
         repro: f.repro,
+        goalImpact: f.goalImpact ?? null, // 목표 없는 작업은 null
+        goalWhy: f.goalWhy ?? null,
       })),
       rechecks: out.rechecks.map(({ fix, status, evidence }) => ({ fix, status, evidence })),
     };
   } else if (role === 'plan') {
+    if (blank(out.goal)) e('goal: 목표가 비어 있음 (왜 하는지·성공하면 어떤 모습인지·실제 사용 환경을 한두 문장으로)');
+    if (out.direction.length < 2 || out.direction.length > 5) e(`direction: 우선할 것은 2~5개여야 함 (받은 개수 ${out.direction.length})`);
+    out.direction.forEach((x, i) => {
+      if (blank(x)) e(`direction[${i}]: 비어 있음`);
+    });
+    if (!out.notGoals.length) e('notGoals: 이번에 좇지 않을 것이 하나 이상 있어야 함 (드문 입력·목표에 필요 없는 방어 등)');
+    out.notGoals.forEach((x, i) => {
+      if (blank(x)) e(`notGoals[${i}]: 비어 있음`);
+    });
     if (blank(out.approach)) e('approach: 고른 설계가 비어 있음');
     if (!out.alternatives.length) e('alternatives: 버린 대안이 하나 이상 있어야 함');
     out.alternatives.forEach((a, i) => {
@@ -173,8 +214,11 @@ export function validateResult(role, out, ctx) {
     for (const c of ctx.task.conditions) if (!covered.has(c.id)) e(`steps: 조건 ${c.id}를 다루는 단계가 없음 (모든 조건 id가 어느 단계에든 한 번 이상)`);
     if (out.rounds < 1 || out.rounds > 6) e(`rounds: 1~6 정수여야 함 (받은 값 ${out.rounds})`);
     if (out.split !== null && blank(out.split)) e('split: 나누지 않으면 null, 나누면 이유');
-    const { approach, alternatives, files, steps, risks, questions, size, rounds, split } = out;
+    const { goal, direction, notGoals, approach, alternatives, files, steps, risks, questions, size, rounds, split } = out;
     value = {
+      goal: goal.trim(),
+      direction,
+      notGoals,
       approach,
       alternatives: alternatives.map(({ shape, whyNot }) => ({ shape, whyNot })),
       files: files.map(({ path, why }) => ({ path, why })),
@@ -186,13 +230,23 @@ export function validateResult(role, out, ctx) {
       split,
     };
   } else if (role === 'med') {
-    const known = new Set((ctx.findings || []).map((f) => f.id));
+    const byId = new Map((ctx.findings || []).map((f) => [f.id, f]));
+    const known = new Set(byId.keys());
     const decided = new Map();
     out.decisions.forEach((d, i) => {
       const p = `decisions[${i}]`;
       if (!known.has(d.finding)) e(`${p}.finding: 이번 회차에 없는 지적 id (${JSON.stringify(d.finding)})`);
       else if (decided.has(d.finding)) e(`${p}.finding: 같은 지적에 판정이 둘 (${d.finding})`);
-      else decided.set(d.finding, d.decision);
+      else {
+        decided.set(d.finding, d.decision);
+        if (ctx.goal?.text) {
+          // 목표가 있는 작업: fix는 목표를 깨뜨리는 지적(breaks)이나 기준 (c)·(d)만. minor는 record·hold, none은 record
+          const gi = byId.get(d.finding).goalImpact ?? null;
+          if (d.decision === 'fix' && gi !== 'breaks' && !CD(d.criterion)) {
+            e(`${p}.decision: ${d.finding}의 goalImpact가 ${gi ?? '없음'}이라 fix로 할 수 없음 — fix는 goalImpact가 breaks이거나 기준(criterion)이 c·d인 지적만. minor는 record 또는 hold, none은 record`);
+          } else if (d.decision === 'hold' && gi === 'none') e(`${p}.decision: ${d.finding}의 goalImpact가 none(목표 밖)이라 record로 한다 (hold 불가)`);
+        }
+      }
     });
     for (const id of known) if (!decided.has(id)) e(`decisions: 지적 ${id}의 판정이 없음`);
     const covered = new Set();
@@ -202,6 +256,8 @@ export function validateResult(role, out, ctx) {
       if (blank(x.id)) e(`${p}.id: 수정 항목 id가 없음`);
       else if (fxids.has(x.id)) e(`${p}.id: 중복 (${x.id})`);
       fxids.add(x.id);
+      // 목표가 있는 작업: 수정 항목마다 fix 판정을 받은 지적이 하나 이상 연결돼야 한다(목표 밖 지적을 빈 연결로 고치게 하지 않게)
+      if (ctx.goal?.text && !x.findings.length) e(`${p}.findings: 목표가 있는 작업이라 수정 항목마다 fix 판정을 받은 지적을 하나 이상 연결한다 (빈 배열)`);
       x.findings.forEach((f) => {
         if (!known.has(f)) e(`${p}.findings: 이번 회차에 없는 지적 id (${JSON.stringify(f)})`);
         else if (decided.get(f) !== 'fix') e(`${p}.findings: ${f}는 fix 판정이 아님`);
@@ -293,6 +349,25 @@ function planFilesPart(plan) {
   ];
 }
 
+/** 목표 절의 역할별 규칙 */
+const GOAL_RULE = {
+  work: '목표에 필요하지 않은 방어·일반화는 하지 않는다. 하지 않을 것(드문 입력 등)에 해당하는 경우는 다루지 않는다.',
+  rev: [
+    '지적(findings)마다 goalImpact와 goalWhy(한 줄 이유)를 쓴다. goalImpact: breaks(목표의 실제 사용에서 일어나 목표를 깨뜨림) | minor(실제로 일어나지만 목표를 깨지 않음) | none(드문 입력·하지 않을 것에 해당).',
+    '차단 기준 (a)·(b)로 내는 차단 지적은 goalImpact가 breaks여야 한다. 목표를 깨지 않는 것은 nonblocking 또는 outOfScope로 낸다. (c) 검사 실패·(d) 이번 회차 회귀는 목표 영향과 관계없이 차단할 수 있다. 어기면 형식 오류로 돌려보낸다.',
+  ].join('\n'),
+  med: 'fix로 판정할 수 있는 지적은 goalImpact가 breaks이거나 판정 기준(criterion)이 c·d인 것뿐이다. goalImpact가 minor면 record 또는 hold, none이면 record. 수정 항목(fixes)마다 findings에 fix 판정을 받은 지적을 하나 이상 연결한다(빈 배열 불가). 어기면 형식 오류로 돌려보낸다.',
+};
+
+/** 확정 목표 절 (지시문 맨 앞, 머리 줄 바로 뒤). 목표가 없으면 [] — 지시문은 지금과 같다 */
+function goalPart(goal, role) {
+  if (!goal?.text) return [];
+  const list = (xs) => (xs?.length ? xs.map((x) => `- ${x}`).join('\n') : '(없음)');
+  const rule = WORK_ROLE(role) ? GOAL_RULE.work : role === 'med' ? GOAL_RULE.med : GOAL_RULE.rev;
+  return ['## 목표 (사용자가 승인한 기준)', `목표: ${goal.text}`, `방향(우선할 것):\n${list(goal.direction)}`, `하지 않을 것:\n${list(goal.notGoals)}`, rule, ''];
+}
+const WORK_ROLE = (role) => role === 'impl' || role === 'fix';
+
 const BRIEF = (what) => `brief는 현황판에 원문 대신 보이는 요약이다: 한국어 한 줄, 60자 안팎, 파일 경로·코드 없이 ${what}. 자세한 내용은 다른 필드에 그대로 쓴다.`;
 
 /**
@@ -300,7 +375,8 @@ const BRIEF = (what) => `brief는 현황판에 원문 대신 보이는 요약이
  */
 export function buildPrompt(role, ctx) {
   const { task, round, attempt = 1 } = ctx;
-  const parts = [`[logpose role=${role} round=${round} attempt=${attempt}]`, common(task), ''];
+  const goal = role === 'plan' ? null : ctx.goal;
+  const parts = [`[logpose role=${role} round=${round} attempt=${attempt}]`, ...goalPart(goal, role), common(task), ''];
   if (role === 'impl') {
     parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: brief, summary, changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
   } else if (role === 'plan') {
@@ -309,7 +385,9 @@ export function buildPrompt(role, ctx) {
       '구현하지 않는다. 코드·파일을 고치지 않고 읽기만 한다. 이 계획은 사용자가 읽고 승인한 뒤에야 구현이 시작된다.',
       '도구: 파일 읽기·찾기(Read·Glob·Grep)만 쓴다. 셸 명령·시험을 실행하지 않는다. 계획 호출 뒤 격리 사본이 계획 전과 다르면 이 호출은 실패로 처리되고 작업이 멈춘다.',
       '저장소를 읽고 설계안을 두세 가지 견준 뒤 하나를 고른다. 완료 조건마다 무엇을 바꾸고 어떻게 확인할지 단계로 쓴다. 사소한 작업이면 모든 필드를 짧게 쓴다.',
-      '반환: approach(고른 설계 한두 문단), alternatives([{shape, whyNot}] 버린 대안 하나 이상), files([{path, why}] 바꿀 것으로 예상하는 파일), steps([{conditions: [조건 id], change, verify}] — 모든 조건 id가 어느 단계에든 한 번 이상), risks(문자열 배열), questions(사용자에게 물을 것, 없으면 []), size(small | medium | large), rounds(예상 회차 1~6 정수), split(작업을 나누는 게 낫다면 그 이유, 아니면 null).',
+      ...(task.goal ? [`작업 파일의 목표: ${task.goal}`] : []),
+      `먼저 목표와 방향을 세운다. 사용자가 승인하면 구현·검증·중재가 모두 이것을 기준으로 일한다: goal(다듬은 목표 한두 문장 — 왜 하는지, 성공하면 어떤 모습인지, 실제 사용 환경. ${task.goal ? '위 작업 파일의 목표를 바탕으로' : '목적에서 세운다'}), direction(우선할 것 2~5개), notGoals(이번에 좇지 않을 것 1개 이상 — 드문 입력, 목표에 필요 없는 방어·일반화 등).`,
+      '반환: goal, direction, notGoals, approach(고른 설계 한두 문단), alternatives([{shape, whyNot}] 버린 대안 하나 이상), files([{path, why}] 바꿀 것으로 예상하는 파일), steps([{conditions: [조건 id], change, verify}] — 모든 조건 id가 어느 단계에든 한 번 이상), risks(문자열 배열), questions(사용자에게 물을 것, 없으면 []), size(small | medium | large), rounds(예상 회차 1~6 정수), split(작업을 나누는 게 낫다면 그 이유, 아니면 null).',
       '작업 파일에 없는 조건 id를 쓰거나 조건을 빠뜨리면 형식 오류로 돌려보낸다.',
     );
   } else if (role === 'fix') {
@@ -347,13 +425,15 @@ export function buildPrompt(role, ctx) {
       '검사가 실패했으면 그 원인을 차단 지적(c)으로 낸다.',
     );
   } else if (role === 'med') {
+    // 목표가 없는 작업: 검증 반환의 빈 목표 영향 칸(null)은 지시문에 넣지 않는다 (지시문은 지금과 같다)
+    const rv = (r) => (goal?.text || !r?.findings ? r : { ...r, findings: r.findings.map(({ goalImpact, goalWhy, ...f }) => f) });
     parts.push(
       `## 할 일 (중재, ${round}회차)`,
       '두 검증 결과를 대조해 지적마다 판정한다: fix(이번에 고친다), hold(보류, 사용자 판단), record(기록만). 모든 지적에 판정을 낸다. fix 판정 지적은 모두 fixes 항목에 넣고, 항목마다 구현이 그대로 따를 지시를 쓴다. 차단 기준에 해당하지 않는 지적은 fix로 하지 않는다.',
       CRITERIA,
       `검사 결과: exit ${ctx.check?.exit} (${ctx.check?.pass ? '통과' : '실패'})`,
-      `검증 1:\n${json(ctx.reviews?.rev1)}`,
-      `검증 2:\n${json(ctx.reviews?.rev2)}`,
+      `검증 1:\n${json(rv(ctx.reviews?.rev1))}`,
+      `검증 2:\n${json(rv(ctx.reviews?.rev2))}`,
       '반환: brief, decisions(finding은 위 지적 id, decision, criterion, brief, reason), fixes(id, findings, condition, brief, instruction), summary.',
       BRIEF('이번 중재 결과가 무엇인지(맨 위 brief), 왜 그렇게 판정했는지(decisions), 무엇을 고칠지(fixes)'),
     );

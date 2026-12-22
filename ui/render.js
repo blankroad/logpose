@@ -89,6 +89,10 @@ const basisOf = (d) => (d.status === 'DONE' ? d.imported?.from : d.status);
 const nowLabel = (d, f) => (basisOf(d) === 'LIMIT' && f.now === 'open' ? '남은 수정' : f.nowLabel);
 const sevTag = (f) => `<span class="sev${f.severity === 'blocking' ? ' b' : ''}">${esc(SEV_KO[f.severity] || f.severity)}</span>`;
 const SEV_KO = { blocking: '차단', nonblocking: '비차단', outOfScope: '범위 밖' };
+/** 지적의 목표 영향 (src/view.js GOAL_IMPACT_KO) */
+const GOAL_IMPACT_KO = { breaks: '목표를 깨뜨림', minor: '작음', none: '목표 밖' };
+const GOAL_TONE = { breaks: 'bad', minor: 'none', none: 'none' };
+const goalTag = (f) => (f.goalImpact ? tag(f.goalImpactLabel || GOAL_IMPACT_KO[f.goalImpact] || f.goalImpact, GOAL_TONE[f.goalImpact] || 'none') : '');
 
 const tag = (label, tone) => `<span class="s ${tone}">${esc(label)}</span>`;
 const condTag = (status) => tag(...(COND[status] || [status, 'none']));
@@ -166,12 +170,24 @@ export function taskList(list, selected, open) {
 }
 
 // ───────────── 맨 위 ─────────────
-export function header(d) {
+/** 목표·방향·하지 않을 것 전체 글 (호버·펼침) */
+const goalFull = (g) =>
+  [`목표: ${g.text}`, g.direction?.length ? `방향(우선할 것):\n${g.direction.map((x) => `- ${x}`).join('\n')}` : '', g.notGoals?.length ? `하지 않을 것:\n${g.notGoals.map((x) => `- ${x}`).join('\n')}` : ''].filter(Boolean).join('\n\n');
+
+/** 머리의 확정 목표 한 줄: 넘치면 말줄임, 전체는 호버(title)와 눌러 펼침(방향·하지 않을 것 포함). 목표가 없으면 '' */
+function goalLine(d, open) {
+  const g = d.goal;
+  if (!g?.text) return '';
+  const full = goalFull(g);
+  return `<details class="goalline small" data-key="goal"${openAttr(open, 'goal')}><summary title="${esc(full)}"><span class="k">목표</span> ${esc(oneLine(g.text))}</summary><div class="full">${esc(full)}</div></details>`;
+}
+
+export function header(d, { open } = {}) {
   // 진행 중에는 상태·회차를 단계 띠가 보인다
   const where = d.status === 'RUNNING' ? [] : [tag(d.statusText, STATUS_TONE[d.status] || 'none'), d.phase === 'plan' ? '계획' : `${d.round}/${d.maxRounds}회차`];
   const meta = [esc(d.id), ...where, `경과 ${esc(dur(d.elapsedMs))}`, esc(money(d.usd, d.usdUnknown))].join(' · ');
   const cleaned = d.cleaned ? `<div class="cleaned small"><span class="s none">정리함 · ${esc(stamp(d.cleaned.at))}</span> <span class="sub">${esc(cleanedText(d.cleaned))}</span></div>` : '';
-  return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div>${cleaned}</div>`;
+  return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div>${goalLine(d, open)}${cleaned}</div>`;
 }
 
 /** 줄바꿈(과 그 앞뒤 공백)을 공백 하나로: 여러 줄 오류 메시지도 한 줄에 */
@@ -228,6 +244,7 @@ export function focusKey(tag, data = {}, parent = {}) {
   const q = (v) => `"${String(v).replace(/["\\]/g, '\\$&')}"`;
   if (tag === 'SUMMARY' && parent?.key != null) return `details[data-key=${q(parent.key)}] > summary`;
   if (tag === 'INPUT' && data?.limit) return `input[data-limit=${q(data.limit)}]`;
+  if (tag === 'TEXTAREA' && data?.goal != null) return 'textarea[data-goal]';
   if (tag === 'BUTTON' && data?.act === 'action' && data.op) return `button[data-act="action"][data-op=${q(data.op)}]${data.mode ? `[data-mode=${q(data.mode)}]` : ':not([data-mode])'}${data.n ? `[data-n=${q(data.n)}]` : ''}`;
   return null;
 }
@@ -779,15 +796,20 @@ export function findingList(d, { open } = {}) {
   const main = fs.filter((f) => f.round === r);
   const labels = uniq(main.map((f) => nowLabel(d, f)));
   const common = labels.length === 1 ? labels[0] : null;
-  const items = main.map((f) => bullet(f.say, `finding:${f.id}`, open, { pre: sevTag(f), meta: [findingLink(f.id, f.ref), esc(f.condition ?? '조건 없음'), esc(f.location), !common && tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')].filter(Boolean).join(' · ') }));
+  const items = main.map((f) => bullet(f.say, `finding:${f.id}`, open, { pre: sevTag(f), meta: [findingLink(f.id, f.ref), esc(f.condition ?? '조건 없음'), esc(f.location), goalTag(f), !common && tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')].filter(Boolean).join(' · ') }));
+  // 목표 영향 칸: 목표가 있는 작업이거나 목표 영향이 적힌 지적이 있을 때만
+  const gi = !!d.goal || fs.some((f) => f.goalImpact);
   const mixed = fs.some((f) => f.round !== r); // 회차가 섞이면(제목의 회차와 다른 것이 있으면) 출처에 회차도
   const n = (s) => fs.filter((f) => f.severity === s).length;
   const rows = fs
     .map(
-      (f) => `<tr><td>${findingLink(f.id, mixed ? f.refRound : f.ref)}</td><td>${sevTag(f)}</td><td>${more(f.say, `findings:${f.id}`, open)}</td><td class="m">${esc(f.condition ?? '—')}</td><td class="m">${esc(f.location || '—')}</td><td>${tag(f.decisionLabel, 'none')}</td><td>${tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')}</td></tr>`,
+      (f) => `<tr><td>${findingLink(f.id, mixed ? f.refRound : f.ref)}</td><td>${sevTag(f)}</td><td>${more(f.say, `findings:${f.id}`, open)}</td><td class="m">${esc(f.condition ?? '—')}</td><td class="m">${esc(f.location || '—')}</td>${gi ? `<td${f.goalWhy ? ` title="${esc(f.goalWhy)}"` : ''}>${goalTag(f) || '—'}</td>` : ''}<td>${tag(f.decisionLabel, 'none')}</td><td>${tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')}</td></tr>`,
     )
     .join('');
-  const table = scroll(`<table class="t"><thead><tr><th style="width:15%">출처</th><th style="width:7%">구분</th><th style="width:34%">지적</th><th style="width:6%">조건</th><th style="width:14%">위치</th><th style="width:12%">중재</th><th style="width:12%">지금</th></tr></thead><tbody>${rows}</tbody></table>`);
+  const head = gi
+    ? '<th style="width:13%">출처</th><th style="width:7%">구분</th><th style="width:30%">지적</th><th style="width:6%">조건</th><th style="width:12%">위치</th><th style="width:10%">목표 영향</th><th style="width:11%">중재</th><th style="width:11%">지금</th>'
+    : '<th style="width:15%">출처</th><th style="width:7%">구분</th><th style="width:34%">지적</th><th style="width:6%">조건</th><th style="width:14%">위치</th><th style="width:12%">중재</th><th style="width:12%">지금</th>';
+  const table = scroll(`<table class="t"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>`);
   return `<section class="block" aria-label="지적"><div class="h2row"><h2>지적</h2><span class="small sub">${esc([`${r}회차`, common].filter(Boolean).join(' · '))}</span></div>
 <ul class="plain findings">${items.join('') || `<li class="sub">${r}회차 지적 없음${waitingRevs(d, r)}</li>`}</ul>
 ${fold('findings', open, `지적 전체 ${fs.length}건 <span class="small sub">차단 ${n('blocking')} · 비차단 ${n('nonblocking')} · 범위 밖 ${n('outOfScope')}</span>`, table)}</section>`;
@@ -916,13 +938,26 @@ function planContent(d, p) {
 <h3>위험</h3>${ul((p.risks || []).map((r) => `<li>${esc(r)}</li>`))}`;
 }
 
-/** 계획 승인 대기 본문: 계획 전체 */
-export function planBody(d) {
+/** 이 작업의 목표 칸에 보일 글: 고친 글(같은 작업일 때만) 아니면 계획의 goal (이전 기록은 '') */
+const goalShown = (d, edits) => (edits?.id === d.id && edits.values.goal != null ? edits.values.goal : d.plan?.result?.goal ?? '');
+
+/** 계획 승인 대기의 목표 칸(본문 맨 위): 고칠 수 있는 목표 입력칸, 방향, 하지 않을 것 */
+function goalBox(d, edits) {
+  const p = d.plan.result;
+  const ul = (xs) => `<ul class="plain">${(xs || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li class="sub">없음</li>'}</ul>`;
+  return `<div class="goalbox" role="group" aria-label="목표"><label class="k" for="plan-goal">목표</label><textarea id="plan-goal" data-goal rows="3">${esc(goalShown(d, edits))}</textarea>
+<div class="small sub">고칠 수 있다 — 승인하면 이 글이 확정 목표가 되고, 구현·검증·중재가 이것을 기준으로 일한다${p.goal ? '' : ' (이 계획에는 목표가 없다: 비워 두면 목표 없이 승인)'}</div>
+<div class="kv2"><span class="k">방향</span>${ul(p.direction)}</div><div class="kv2"><span class="k">하지 않을 것</span>${ul(p.notGoals)}</div></div>`;
+}
+
+/** 계획 승인 대기 본문: 목표 칸(맨 위)과 계획 전체. edits: 고친 입력값(목표 글 포함) */
+export function planBody(d, { edits } = {}) {
   const p = d.plan?.result;
   if (!p) return '<section class="block plan" aria-label="계획"><h2>계획</h2><div class="small sub">계획 없음</div></section>';
   const c = d.plan.call;
-  return `<section class="block plan" aria-label="계획"><div class="h2row"><h2>계획</h2><span class="small sub">읽고 한도를 정해 승인하면 1회차 구현을 시작합니다${c ? ` · ${callLink(c, `호출 #${c}`)}` : ''}</span></div>
-${planContent(d, p)}</section>`;
+  const goal = d.status === 'PLANNED' ? goalBox(d, edits) : '';
+  return `<section class="block plan" aria-label="계획"><div class="h2row"><h2>계획</h2><span class="small sub">읽고 목표와 한도를 정해 승인하면 1회차 구현을 시작합니다${c ? ` · ${callLink(c, `호출 #${c}`)}` : ''}</span></div>
+${goal}${planContent(d, p)}</section>`;
 }
 
 /** 승인된 계획(접힌 칸). 계획 단계가 없거나 아직 승인 전이면 '' */
@@ -940,6 +975,9 @@ export function editLimit(edits, id, key, value) {
   const base = edits?.id === id ? edits.values : {};
   return { id, values: { ...base, [key]: String(value) } };
 }
+
+/** 사용자가 고친 목표 글: 한도 입력과 같은 기억(값 키 goal)에 둔다 — 다른 작업·승인 뒤에는 따라오지 않는다 */
+export const editGoal = (edits, id, value) => editLimit(edits, id, 'goal', value);
 
 /** 승인 요청(작업 id)이 성공한 뒤의 고친 값: 그 작업의 것이면 버리고, 응답을 기다리는 사이 다른 작업에서 고친 값은 그대로 둔다 */
 export function afterApprove(edits, id) {
@@ -963,10 +1001,14 @@ export const keepDetail = (requestedId, selectedId) => requestedId != null && re
 export const canApprove = (drawnId, selectedId, id) => id != null && drawnId === id && selectedId === id;
 
 /**
- * 승인 본문: 이 작업의 고친 값(없으면 제안값)으로 고정이 아닌 항목들. → { ok: true, limits } | { ok: false, error }
- * 화면을 다시 그려도 보이는 값과 보내는 값이 같다(둘 다 limitInputs에서 나온다)
+ * 승인 본문: 이 작업의 고친 값(없으면 제안값)으로 고정이 아닌 항목들과 목표 글. → { ok: true, limits, goal? } | { ok: false, error }
+ * 화면을 다시 그려도 보이는 값과 보내는 값이 같다(둘 다 limitInputs·goalShown에서 나온다).
+ * 계획에 목표가 있는데 목표 칸을 비우거나 공백만 남기면 보내지 않고 오류(목표를 입력한다). 목표가 없는 이전 계획은 빈 칸이면 goal을 빼고 보낸다(목표 없이 승인)
  */
 export function approveBody(d, edits) {
+  const goal = String(goalShown(d, edits)).trim();
+  const planGoal = d.plan?.result?.goal;
+  if (!goal && typeof planGoal === 'string' && planGoal.trim()) return { ok: false, error: '목표: 비어 있음 — 목표를 입력한다 (계획의 목표로 되돌리려면 계획의 글을 다시 넣는다)' };
   const limits = {};
   for (const x of limitInputs(d, edits)) {
     if (x.shown == null) continue;
@@ -974,7 +1016,7 @@ export function approveBody(d, edits) {
     if (!x.shown.trim() || !Number.isFinite(v)) return { ok: false, error: `${x.label}: 숫자를 넣는다` };
     limits[x.k] = v;
   }
-  return { ok: true, limits };
+  return goal ? { ok: true, limits, goal } : { ok: true, limits };
 }
 
 /** 오른쪽 열(계획 승인 대기): 한도 세 칸(제안값 또는 사용자가 고친 값을 채운 입력과 근거, 고정 항목은 값과 '작업 파일에 고정') · 승인하고 시작 · 중단 · 작업 정보 */
@@ -993,14 +1035,14 @@ ${infoFold(d, { open })}`;
 
 // ───────────── 본문 ─────────────
 /** 본문의 칸들(위에서 아래로). 화면은 바뀐 칸만 다시 그린다 */
-export function dashboardParts(d, { open, logs } = {}) {
+export function dashboardParts(d, { open, logs, edits } = {}) {
   // 진행 중: 제목 · 단계 띠 · 지금(호출마다 칸) · 지적 한 줄 · 지난 회차 한 줄. 조건 표·남은 것은 빼고 조건 요약은 오른쪽 열에
-  // 계획 승인 대기: 제목 · 단계 띠 · 계획 전체(한도 입력과 승인은 오른쪽 열) · 기록
-  if (d.status === 'PLANNED') return [header(d), stageStrip(d), planBody(d, { open }), historyFold(d, { open })];
+  // 계획 승인 대기: 제목 · 단계 띠 · 목표 칸과 계획 전체(한도 입력과 승인은 오른쪽 열) · 기록
+  if (d.status === 'PLANNED') return [header(d, { open }), stageStrip(d), planBody(d, { open, edits }), historyFold(d, { open })];
   // 승인된 계획은 접힌 칸으로 남긴다 (계획 단계가 없는 작업은 칸이 없다)
   const plan = planFold(d, { open });
-  if (d.status === 'RUNNING') return [header(d), stageStrip(d), nowBox(d, { open }), findingsLine(d, { open }), roundsLine(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
-  return [header(d), nowBox(d, { open }), conditionTable(d, { open }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
+  if (d.status === 'RUNNING') return [header(d, { open }), stageStrip(d), nowBox(d, { open }), findingsLine(d, { open }), roundsLine(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
+  return [header(d, { open }), nowBox(d, { open }), conditionTable(d, { open }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
 }
 export const dashboard = (d, opts) => dashboardParts(d, opts).join('\n');
 
@@ -1075,7 +1117,8 @@ export function findingPanel(d, id, { open } = {}) {
   if (!f) return `<div class="ph"><h2>지적 ${esc(id)}</h2></div><p class="sub">이 작업에 없는 지적</p>`;
   const k = (s) => `finding:${f.id}:${s}`;
   const line = (pre, say, key) => `<div class="bi">${pre ? `<span class="pre">${pre}</span>` : ''}${more(say, k(key), open)}</div>`;
-  const head = [esc(f.condition ?? '조건 없음'), esc(`${f.severityLabel}${f.criterion ? ` (${f.criterion})` : ''}`), f.location && `<span class="m">${esc(f.location)}</span>`].filter(Boolean).join(' · ');
+  const impact = f.goalImpact ? `목표 영향 ${goalTag(f)}${f.goalWhy ? ` <span class="sub">${esc(f.goalWhy)}</span>` : ''}` : '';
+  const head = [esc(f.condition ?? '조건 없음'), esc(`${f.severityLabel}${f.criterion ? ` (${f.criterion})` : ''}`), f.location && `<span class="m">${esc(f.location)}</span>`, impact].filter(Boolean).join(' · ');
   const raw = `<dl class="kv raw"><dt>내용</dt><dd>${esc(f.text)}</dd><dt>이유</dt><dd>${esc(f.reason || '—')}</dd><dt>재현</dt><dd>${esc(f.repro || '—')}</dd><dt>검증자 id</dt><dd class="m">${esc(f.agentId || '—')}</dd></dl>`;
   const steps = [
     `<li class="${f.severity === 'blocking' ? 'bad' : 'none'}"><div class="w">검증 · ${esc(f.sourceLabel)}${f.reviewCall ? ` · ${callLink(f.reviewCall, `호출 #${f.reviewCall}`)}` : ''}</div>${head}<details class="more" data-key="${esc(k('raw'))}"${openAttr(open, k('raw'))}><summary>내용·이유·재현 원문</summary><div class="full">${raw}</div></details></li>`,

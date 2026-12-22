@@ -47,6 +47,7 @@ export const DECISION_KO = { fix: '수정', hold: '보류', record: '기록' };
 export const SEV_KO = { blocking: '차단', nonblocking: '비차단', outOfScope: '범위 밖' };
 export const CALL_KO = { running: '진행 중', ok: '완료', invalid: '형식 오류', failed: '실패', timeout: '시간 초과', aborted: '중단', interrupted: '끊김', blocked: '진행 불가' };
 export const SIZE_KO = { small: '작음', medium: '보통', large: '큼' };
+export const GOAL_IMPACT_KO = { breaks: '목표를 깨뜨림', minor: '작음', none: '목표 밖' };
 const JUDGE_KO = { met: '충족', unmet: '미충족', unknown: '판정 없음' };
 const RECHECK_KO = { fixed: '고쳐짐', unfixed: '고쳐지지 않음', unknown: '확인 못 함' };
 
@@ -325,7 +326,7 @@ function headlineText(st) {
         tone: 'run',
         summary,
         waiting: `계획 승인 대기 — 계획을 읽고 한도를 정해 승인하면 1회차 구현을 시작한다${q ? ` · 계획의 질문 ${q}건` : ''}`,
-        next: `승인(lp approve ${st.id} [--rounds n] [--usd x] [--min m]) 또는 중단`,
+        next: `승인(lp approve ${st.id} [--rounds n] [--usd x] [--min m] [--goal "…"]) 또는 중단`,
       };
     }
     case 'READY':
@@ -564,6 +565,7 @@ export function findingRows(st) {
       ref, // 읽을 수 있는 출처: '검증2 · 3번' (회차가 섞이면 refRound)
       refRound: `${l.round}회차 ${ref}`,
       severityLabel: SEV_KO[l.severity] || l.severity,
+      goalImpactLabel: l.goalImpact ? GOAL_IMPACT_KO[l.goalImpact] || l.goalImpact : null,
       decisionLabel: l.decision ? decisionLabel(l.decision) : med ? '판정 없음' : '중재 전',
       nowLabel: NOW_KO[l.now] || l.now,
     };
@@ -606,7 +608,7 @@ function callDigest(c) {
     return {
       verdict: r.verdict,
       conditions: (r.conditions || []).map((x) => ({ id: x.id, status: x.status, say: pair(x.brief, x.evidence) })),
-      findings: (r.findings || []).map((f) => ({ id: f.id, condition: f.condition, severity: f.severity, say: pair(f.brief, f.text) })),
+      findings: (r.findings || []).map((f) => ({ id: f.id, condition: f.condition, severity: f.severity, goalImpact: f.goalImpact ?? null, say: pair(f.brief, f.text) })),
     };
   }
   return {
@@ -685,12 +687,22 @@ export function roundRows(st) {
 /**
  * 계획 단계: 계획 단계가 없는 작업은 null. 있으면
  * { call(계획 호출 번호|null), result(계획 반환|null), suggestion({ maxRounds|maxUsd|callTimeoutMin: { value, fixed, basis } }|null),
- *   approvedAt, limits(확정 한도|null), fixed(작업 파일에 적은 한도 항목) }
+ *   approvedAt, limits(확정 한도|null), fixed(작업 파일에 적은 한도 항목), goal·direction·notGoals(승인 때 확정한 목표, 승인 전·이전 기록은 null·[]) }
  */
 export function planView(st) {
   if (!st.task.plan) return null;
   const p = st.plan || {};
-  return { call: p.call ?? null, result: p.result ?? null, suggestion: p.suggestion ?? null, approvedAt: p.approvedAt ?? null, limits: p.limits ?? null, fixed: st.task.limitsFixed || [] };
+  return {
+    call: p.call ?? null,
+    result: p.result ?? null,
+    suggestion: p.suggestion ?? null,
+    approvedAt: p.approvedAt ?? null,
+    limits: p.limits ?? null,
+    fixed: st.task.limitsFixed || [],
+    goal: p.goal ?? null,
+    direction: p.direction ?? [],
+    notGoals: p.notGoals ?? [],
+  };
 }
 
 /** 상세: 목록 한 줄 + 작업 파일·호출·조건·지적·회차·남은 것·지금 남은 것·변경 파일. home: 이 기기의 홈(화면이 셸 로그 경로를 ~로) */
@@ -721,6 +733,8 @@ export function taskDetail(saved, { changes: given = null, now = Date.now(), liv
     remaining: { ...left, toReady: { ...left.toReady, openFixes: left.toReady.openFixes.map(withSay) }, outside: left.outside.map(withSay) },
     lint: lintSummary(st),
     plan: planView(st),
+    // 확정 목표 { text, direction, notGoals } | null (계획 단계 작업은 승인 뒤, 계획 단계 없는 작업은 작업 파일의 goal)
+    goal: D.goalOf(st),
     headline: headline(st, { now, live }),
     tally: tally(st, conditions),
     checkHead: checkHead(st),

@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { runAgent } from './agents.js';
-import { conditionRound } from './derive.js';
+import { conditionRound, goalOf } from './derive.js';
 import { approveLimits, suggestLimits } from './limits.js';
 import { compareLint, violationLines } from './lint.js';
 import * as G from './git.js';
@@ -214,6 +214,9 @@ class Runner {
   context(round, role) {
     const { st } = this;
     const ctx = { task: st.task, round: round.n };
+    // 확정 목표: 구현·수정·검증·중재 지시문 맨 앞과 반환 검사의 기준 (없으면 지금과 같다)
+    const goal = role === 'plan' ? null : goalOf(st);
+    if (goal) ctx.goal = goal;
     // 승인된 계획: 구현·수정 지시문에 계획, 검증 지시문에 계획의 파일 목록
     if (st.plan?.approvedAt && ['impl', 'fix', 'rev1', 'rev2'].includes(role)) ctx.plan = st.plan.result;
     if (role === 'fix') {
@@ -245,6 +248,7 @@ class Runner {
       reviewer: role === 'rev2' ? 2 : 1,
       findings: role === 'med' ? [...base.reviews.rev1.findings, ...base.reviews.rev2.findings] : [],
       prevFixes: base.prevFixes || [],
+      ...(base.goal ? { goal: base.goal } : {}),
     };
     let formatErrors = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -265,7 +269,7 @@ class Runner {
         effort: cfg.effort,
         cwd: st.workspace,
         prompt,
-        schema: schemaFor(role),
+        schema: schemaFor(role, vctx),
         files: { log: this.file(c.n, 'log'), schema: this.file(c.n, 'schema.json'), out: this.file(c.n, 'out.txt') },
         timeoutMs: this.timeoutMs,
         signal: this.signal,
@@ -824,20 +828,32 @@ export async function abortTask(id, { dataDir, waitMs = 60_000 } = {}) {
 export class ApproveError extends Error {}
 
 /**
- * 계획 승인: PLANNED 작업의 확정 한도(본문 limits: 적지 않은 항목은 제안값, 고정 항목은 바꿀 수 없음)를
- * 상태 기록(plan.approvedAt·plan.limits, task.limits)에 남기고 RUNNING으로 둔다. 실행(1회차 구현)은 runTask.
- * PLANNED가 아니면 UserError, 한도 오류는 ApproveError. → 상태
+ * 계획 승인: PLANNED 작업의 확정 한도(본문 limits: 적지 않은 항목은 제안값, 고정 항목은 바꿀 수 없음)와
+ * 확정 목표(본문 goal: 적으면 그 글, 생략·null이면 계획의 goal)를 상태 기록(plan.approvedAt·plan.limits·plan.goal·plan.direction·plan.notGoals,
+ * task.limits)에 남기고 RUNNING으로 둔다. 실행(1회차 구현)은 runTask.
+ * PLANNED가 아니면 UserError, 한도·목표 오류는 ApproveError(상태는 그대로). → 상태
  */
-export function approveTask(id, { limits } = {}, { dataDir } = {}) {
+export function approveTask(id, { limits, goal } = {}, { dataDir } = {}) {
   const dir = S.dataDir(dataDir);
   const st = mustLoad(dir, id);
   if (st.status !== 'PLANNED') throw new UserError(`${id}는 ${st.status} 상태라 승인할 수 없음 (PLANNED만)`);
+  if (goal !== undefined && goal !== null && typeof goal !== 'string') throw new ApproveError(`goal은 문자열이어야 함 (${JSON.stringify(goal)})`);
+  if (typeof goal === 'string' && !goal.trim()) throw new ApproveError('goal이 비어 있음 (계획의 목표를 쓰려면 goal을 빼고 보낸다)');
+  const pr = st.plan?.result || {};
+  // 계획에 목표가 없는 이전 기록은 본문 goal이 없으면 목표 없이 승인(지금과 같다)
+  const finalGoal = typeof goal === 'string' ? goal.trim() : typeof pr.goal === 'string' && pr.goal.trim() ? pr.goal : null;
   // 이미 쓴 비용(계획 호출): 확정 비용 한도가 첫 구현 호출의 비용 검사를 통과해야 한다
   const spent = st.calls.reduce((s, x) => s + (x.usd ?? 0), 0);
   const r = approveLimits(st.task, st.plan?.suggestion, limits, { spent });
   if (!r.ok) throw new ApproveError(r.error);
   st.task.limits = r.limits;
-  Object.assign(st.plan, { approvedAt: now(), limits: r.limits });
+  Object.assign(st.plan, {
+    approvedAt: now(),
+    limits: r.limits,
+    goal: finalGoal,
+    direction: finalGoal && Array.isArray(pr.direction) ? pr.direction : [],
+    notGoals: finalGoal && Array.isArray(pr.notGoals) ? pr.notGoals : [],
+  });
   // 만든 프로세스가 이어서 실행한다 (그 사이 recover가 끊김으로 보지 않게)
   Object.assign(st, { status: 'RUNNING', blocked: null, runner: { pid: process.pid, startedAt: now() } });
   S.save(dir, st);

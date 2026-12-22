@@ -210,17 +210,18 @@ export function createHandler({ dataDir } = {}) {
         throw e;
       }
     }
-    // POST /api/tasks/:id/approve { limits?: { maxRounds?, maxUsd?, callTimeoutMin? } }: PLANNED → 확정 한도로 1회차 구현 시작
+    // POST /api/tasks/:id/approve { limits?: { maxRounds?, maxUsd?, callTimeoutMin? }, goal?: 문자열 }: PLANNED → 확정 한도·목표로 1회차 구현 시작
+    // goal을 빼면 계획의 goal이 확정 목표. 빈 글·문자열이 아닌 값은 400
     if (parts.length === 3 && method === 'POST' && parts[2] === 'approve') {
       load(id);
       const body = await readJson(req, {});
-      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, { error: '본문은 { limits? } 객체여야 함' });
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, { error: '본문은 { limits?, goal? } 객체여야 함' });
       try {
         await E.recover({ dataDir: dir });
         if (runs.has(id)) throw new E.UserError(`${id}는 이미 실행 중`);
-        const st = E.approveTask(id, { limits: body.limits }, { dataDir: dir });
+        const st = E.approveTask(id, { limits: body.limits, goal: body.goal }, { dataDir: dir });
         background(id);
-        return [202, { id, status: 'RUNNING', limits: st.task.limits }];
+        return [202, { id, status: 'RUNNING', limits: st.task.limits, goal: st.plan.goal ?? null }];
       } catch (e) {
         if (e instanceof E.ApproveError) throw new HttpError(400, { error: e.message });
         if (e instanceof E.UserError) throw new HttpError(409, { error: e.message });

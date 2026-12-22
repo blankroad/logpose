@@ -6,6 +6,7 @@
 //        tryWrite:{상대경로:내용}(실패해도 계속), tryShell:셸 명령(하위 프로세스, 실패해도 계속), ls(호출 기록에 cwd의 항목 목록) }
 // result에 한 줄 요약(brief)이 빠져 있으면 원문으로 채워 낸다(시나리오마다 되풀이해 쓰지 않게). noBrief면 받은 그대로 낸다.
 // 검증 반환에 rechecks가 빠져 있으면 지시문의 지난 회차 수정 항목마다 unknown 한 항목으로 채운다.
+// 검증 지적의 goalImpact·goalWhy는 채우지 않는다(시나리오가 쓴 그대로: 목표 없는 작업은 빼고, 목표 있는 작업은 쓴다).
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

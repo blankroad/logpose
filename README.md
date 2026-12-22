@@ -62,6 +62,7 @@ npm run app:pack                          # dist/에 logpose-win32-x64 같은 �
   "title": "math.js에 clamp·mean 추가",
   "repo": "/home/dev/mini-math",
   "purpose": "작은 수학 모듈에 clamp와 mean 함수를 더한다",
+  "goal": "펌웨어 빌드 스크립트가 쓰는 clamp·mean이 Ubuntu 빌드 서버에서 바로 쓰인다",
   "conditions": [
     { "id": "C1", "name": "clamp 경계와 오류", "text": "clamp(x, lo, hi)는 x를 [lo, hi]로 자르고, lo > hi이면 RangeError", "verify": "review" },
     { "id": "C2", "text": "mean(xs)는 산술 평균, 빈 배열이면 RangeError", "verify": "review" },
@@ -84,6 +85,7 @@ npm run app:pack                          # dist/에 logpose-win32-x64 같은 �
 | 필드 | 뜻 |
 | --- | --- |
 | `title`, `purpose` | 필수. 비어 있지 않은 문자열 |
+| `goal` | 선택. 비어 있지 않은 문자열(왜 하는지, 성공하면 어떤 모습인지, 실제 사용 환경). 계획 단계가 없는 작업은 이것이 확정 목표, 계획 단계가 있으면 계획이 이것을 바탕으로 목표를 다듬는다. 빼면 목표 없음(아래 목표 규칙 없이 지금과 같다) |
 | `repo` | 필수. git 저장소의 **최상위** 경로(상대 경로는 실행 폴더 기준으로 풀어 실제 경로로 저장) |
 | `conditions` | 필수, 하나 이상. `id`(중복 없음)·`text`·`verify`. `check` = 검사 명령 통과만으로 판정, `review` = 검사 통과 + 검증 두 명의 충족 판정. 선택 `name`: 30자 이내 짧은 이름 — 진행 중 화면 오른쪽 조건 목록에 문장 대신 보인다(없으면 문장의 첫 `:`·`(`·마침표 앞 부분이 30자 이내면 그것, 아니면 문장을 두 줄까지). 전체 문장은 호버와 누르면 펼침 |
 | `owned` | 필수. 문자열 배열(빈 배열 가능). 에이전트에게 "이 밖은 고치지 않는다"로 전한다 |
@@ -98,10 +100,11 @@ npm run app:pack                          # dist/에 logpose-win32-x64 같은 �
 
 ### 계획 단계
 
-`roles.plan`이 있고 `plan`이 `false`가 아니면, 구현 전에 계획 호출(역할 `plan`, 0회차) 하나를 격리 사본에서 읽기 전용으로 돈다(claude는 중재와 같은 `Read, Glob, Grep` — Bash 없음, codex는 `read-only`). 계획 호출 뒤 격리 사본이 호출 전과 다르면 그 호출을 실패로 보고 `BLOCKED`(에이전트 진행 불가, 사유에 바뀐 파일)로 멈춘다(승인·구현으로 넘어가지 않음). 반환은 `{approach, alternatives[{shape, whyNot}], files[{path, why}], steps[{conditions, change, verify}], risks, questions, size: small|medium|large, rounds(1~6), split(나누기 이유 | null)}`이고, 없는 조건 id를 쓰거나 조건을 빠뜨리면 형식 오류(한 번 다시, 또 틀리면 BLOCKED)다. 그 뒤 앱이 한도를 제안하고 `PLANNED`(계획 승인 대기)에서 멈춘다(에이전트 프로세스는 남지 않고 서버를 다시 띄워도 그대로).
+`roles.plan`이 있고 `plan`이 `false`가 아니면, 구현 전에 계획 호출(역할 `plan`, 0회차) 하나를 격리 사본에서 읽기 전용으로 돈다(claude는 중재와 같은 `Read, Glob, Grep` — Bash 없음, codex는 `read-only`). 계획 호출 뒤 격리 사본이 호출 전과 다르면 그 호출을 실패로 보고 `BLOCKED`(에이전트 진행 불가, 사유에 바뀐 파일)로 멈춘다(승인·구현으로 넘어가지 않음). 반환은 `{goal(다듬은 목표 한두 문장), direction(우선할 것 2~5개), notGoals(이번에 좇지 않을 것 1개 이상), approach, alternatives[{shape, whyNot}], files[{path, why}], steps[{conditions, change, verify}], risks, questions, size: small|medium|large, rounds(1~6), split(나누기 이유 | null)}`이고, 없는 조건 id를 쓰거나 조건을 빠뜨리면 형식 오류(한 번 다시, 또 틀리면 BLOCKED)다. 그 뒤 앱이 한도를 제안하고 `PLANNED`(계획 승인 대기)에서 멈춘다(에이전트 프로세스는 남지 않고 서버를 다시 띄워도 그대로).
 
 - **한도 제안**(모델에게 묻지 않는다): 회차는 계획의 `rounds`. 비용은 데이터 폴더의 지난 작업에서 이 작업의 claude 역할마다 같은 역할·같은 모델 호출의 평균 비용 × 회차당 호출 수 × 회차 × 1.5의 합(+ 계획 호출 비용). 기록이 없는 역할은 몫을 빼고 근거에 적고, 아무 기록도 없으면 기본값. codex 비용은 알 수 없어 빠진다. 호출 시간은 같은 모델들의 지난 최장 호출 × 2를 분으로 올림(최소 20분). 제안마다 근거 한 줄. 작업 파일에 적은 항목은 제안하지 않고 고정.
-- **승인**: 화면의 `승인하고 시작` 또는 `lp approve <id> [--rounds n] [--usd x] [--min m]`. 확정 한도는 `task.limits`와 `plan.limits`·`plan.approvedAt`에 남고 1회차 구현이 시작된다. PLANNED에서 중단할 수 있다.
+- **승인**: 화면의 `승인하고 시작` 또는 `lp approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"]`. 확정 한도는 `task.limits`와 `plan.limits`·`plan.approvedAt`에 남고 1회차 구현이 시작된다. PLANNED 화면 맨 위의 목표 칸(계획의 goal로 채움)은 고칠 수 있고, 승인 본문의 `goal`(또는 `--goal`)이 확정 목표가 된다(빼면 계획의 goal). 계획에 목표가 있는데 화면의 목표 칸을 비우면 승인하지 않고 목표를 입력하라고 알린다(목표가 없는 이전 계획은 빈 칸으로 승인). 확정 목표·방향·하지 않을 것은 `plan.goal`·`plan.direction`·`plan.notGoals`에 남는다. PLANNED에서 중단할 수 있다.
+- **목표의 쓰임**: 확정 목표가 있으면 구현·수정·검증·중재 지시문 맨 앞에 목표·방향·하지 않을 것을 넣는다. 구현·수정은 목표에 필요하지 않은 방어·일반화를 하지 않는다. 검증은 지적마다 `goalImpact`(`breaks` 목표의 실제 사용에서 일어나 목표를 깨뜨림 · `minor` 일어나지만 목표를 깨지 않음 · `none` 드문 입력·하지 않을 것)와 `goalWhy`(한 줄)를 쓰고, 차단 기준 (a)·(b)의 차단 지적은 `breaks`여야 한다((c) 검사 실패·(d) 이번 회차 회귀는 관계없음). 중재의 `fix`는 `breaks`이거나 기준이 (c)·(d)인 지적만, `minor`는 `record`·`hold`, `none`은 `record`이고, 수정 항목마다 `fix` 판정 지적을 하나 이상 `findings`에 연결한다. 어기면 형식 오류(한 번 다시, 또 틀리면 BLOCKED). 목표가 없는 작업은 이 규칙 없이 지금과 같다. 검증이 영향을 부풀리는 것은 앱이 막지 않는다(중재가 판단).
 - **계획의 쓰임**: 구현·수정 지시문에 승인된 계획(approach·files·steps·risks)을, 검증 지시문에 계획의 바꿀 파일 목록을 넣는다. 검증은 목록에 없는 파일이 바뀌었으면 지적으로 낸다(막지는 않는다. 차단 여부는 검증·중재가 정한다).
 
 ## 흐름
@@ -133,7 +136,7 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 
 - **정리**: 끝난 작업(DONE·ABORTED)만 사용자가 정리한다(자동 정리는 없다). 격리 사본(`work/<id>`)과 남은 시작 상태 사본을 지우고, `branch`로 가져온 작업이면 원본의 `logpose/<id>` 브랜치가 원본의 현재 HEAD에 이미 합쳐졌을 때만(HEAD의 조상인지로 판단하고 upstream 설정은 보지 않는다. 지우기 직전에 다시 확인하고 그 사이 끝 커밋이 바뀌었으면 남긴다) 지운다. 합쳐지지 않았거나 체크아웃된 브랜치, 원본이 없어진 경우는 남기고 이유를 적는다. 원본의 다른 브랜치·작업 트리·index·HEAD와 작업 기록(상태 파일·호출 로그)은 그대로다. 결과는 상태 파일의 `cleaned: {at, removed: [...], kept: [{what, reason}]}`이고, 다시 정리하면 남은 것만 다시 시도한다. 정리한 작업은 상세·호출·지적은 그대로 보이고 diff는 볼 수 없다. READY·LIMIT·BLOCKED는 가져오기 전 결과가 격리 사본에 있어 정리할 수 없다(409).
 - **호출**: 단계마다 호출 하나. 번호·회차·역할·종류·모델·시도·시각·종료 코드·토큰·비용·세션 id·상태(`ok`·`invalid`·`failed`·`timeout`·`aborted`·`interrupted`·`blocked`)·구조화 반환을 남긴다.
-- **구조화 반환**: 구현·수정 `{brief, summary, changedFiles, tests[{condition, file, name}], outOfScope, blocked, blockedReason}`, 검증 `{verdict, conditions[{id, status: met|unmet|unknown, brief, evidence}], findings[{id, condition, severity: blocking|nonblocking|outOfScope, criterion, file, line, brief, text, reason, repro}], rechecks[{fix, status: fixed|unfixed|unknown, evidence}]}`(`rechecks`: 2회차부터 지시문에 보인 지난 회차 수정 id마다 정확히 한 항목, 빠진 id·없는 id·중복은 형식 오류. 1회차와 지난 회차 수정 항목이 없으면 빈 배열), 중재 `{brief, decisions[{finding, decision: fix|hold|record, criterion, brief, reason}], fixes[{id, findings, condition, brief, instruction}], summary}`. `brief`는 현황판이 원문 대신 보이는 한 줄 요약(60자 안팎, 길이는 검사하지 않음)이다. 스키마(`src/prompts.js`)는 claude `--json-schema`와 codex `--output-schema`에 그대로 넘긴다.
+- **구조화 반환**: 구현·수정 `{brief, summary, changedFiles, tests[{condition, file, name}], outOfScope, blocked, blockedReason}`, 검증 `{verdict, conditions[{id, status: met|unmet|unknown, brief, evidence}], findings[{id, condition, severity: blocking|nonblocking|outOfScope, criterion, file, line, brief, text, reason, repro, goalImpact, goalWhy}], rechecks[{fix, status: fixed|unfixed|unknown, evidence}]}`(`goalImpact: breaks|minor|none`·`goalWhy`는 확정 목표가 있는 작업의 스키마에만 있다 — 목표 없는 작업은 두 필드 없는 지금 스키마. `rechecks`: 2회차부터 지시문에 보인 지난 회차 수정 id마다 정확히 한 항목, 빠진 id·없는 id·중복은 형식 오류. 1회차와 지난 회차 수정 항목이 없으면 빈 배열), 중재 `{brief, decisions[{finding, decision: fix|hold|record, criterion, brief, reason}], fixes[{id, findings, condition, brief, instruction}], summary}`. `brief`는 현황판이 원문 대신 보이는 한 줄 요약(60자 안팎, 길이는 검사하지 않음)이다. 스키마(`src/prompts.js`)는 claude `--json-schema`와 codex `--output-schema`에 그대로 넘긴다.
 - **형식 검사**: 스키마(필수·타입·추가 필드)와 참조(작업 파일에 있는 조건 id, review 조건마다 판정, 그 회차의 지적 id, fix 판정 지적은 모두 수정 항목에)를 본다. 틀리면 오류 목록을 붙여 같은 호출을 한 번 더 부르고, 또 틀리면 BLOCKED(`format`). 검증 지적 id는 앱이 `R<검증자>-<회차>-<순번>`으로 다시 매긴다.
 - **검사**: 종료 코드 0이면 통과. 실패해도 검증·중재로 넘긴다(검증은 실패 원인을 차단 지적 (c)로 낸다). 명령을 띄울 수 없거나 exit 126·127이면 BLOCKED(`check`), 시간 초과면 BLOCKED(`timeout`).
 - **적대적 검증**: 두 검증은 서로 다른 가정에서 출발해 그것을 입증하려 한다. **검증 1**은 "완료 조건이 실제로는 충족되지 않았다"고 가정하고 경계값·오류 경로·실패를 성공으로 표시하는 곳·시험이 조건을 실제로 확인하는지를 깨려 한다. **검증 2**는 "변경이 기존 동작을 깼다"고 가정하고 바뀐 코드를 부르는 곳·건드리지 않은 경로·데이터 손실·다른 플랫폼과 설정을 깨려 한다. 차단 기준과 요구 밖 제안의 처리(비차단·범위 밖)는 둘 다 같다. 차단(`blocking`) 지적의 `repro`(재현)가 비어 있으면 앱이 형식 오류로 돌려보낸다.
@@ -177,10 +180,10 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 
 - **왼쪽**: 저장소(작업 파일의 `repo`)마다 묶음 하나와 그 밑의 작업(상태·회차·작업 id·조건 충족 수). 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위. 묶음 제목은 저장소 이름(겹치면 상위 폴더까지), 마우스를 올리면 저장소 경로. 정리한 작업은 묶음 맨 아래 "정리한 작업 n개" 한 줄로 접힌다(누르면 펼침).
 - **요약과 원문**: 판정 근거·지적·중재 이유·수정 지시는 에이전트가 쓴 한 줄 요약(`brief`)으로 보인다. 글 끝에 ▸가 있으면 원문이 따로 있다: 마우스를 올리면 툴팁으로, 누르거나 키보드(Tab → Enter·Space)로 펼치면 그 아래에 전체가 보인다. `brief`가 없는 예전 작업은 원문 첫 줄을 60자에서 잘라 보인다. 펼친 칸은 다시 읽어도 열려 있다.
-- **맨 위**: 제목과 메타 한 줄(작업 id·상태·회차 n/최대·경과·비용), **지금** 칸 — 조건 충족 수, 지금 실행 중인 역할과 경과, 그 아래 최근 활동과 "마지막 활동 n초 전"(에이전트는 도구 호출·명령 같은 최근 단계, 검사·린트 명령은 출력 마지막 1~2줄. 격리 사본·시작 상태 사본 경로는 상대 경로로, 그 밖의 사용자 홈 경로는 `~`로 — 검사·린트 호출의 로그 보기도 같다, 원문 로그는 그대로. 파이프·리다이렉트 없는 단순 셸 명령 중 `cat`·`head`·`tail`·`sed -n`·`nl`·`less`·`wc` + 파일은 읽기, `rg`·`grep`·`find`·`ls`·`git grep`은 검색으로 센다. 설명 글에 섞인 코드 펜스는 `〔코드 n줄〕`로 줄여 보인다), 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch / 끝난 작업의 정리 — 확인 창에 지울 격리 사본 경로·크기와 브랜치 이름). 정리한 작업은 제목 아래에 "정리함 · 시각"과 지운 것·남긴 것(이유) 한 줄. `lint`가 있는 작업은 **린트** 한 줄(마지막 린트 결과 "새 위반 n · 기존 위반 m · k회차" 또는 "아직 안 돎")이 더 보이고, 새 위반이 있으면 펼쳐서 줄 원문을 본다.
+- **맨 위**: 제목과 메타 한 줄(작업 id·상태·회차 n/최대·경과·비용), 확정 목표가 있으면 `목표` 한 줄(넘치면 말줄임, 전체와 방향·하지 않을 것은 호버·누르면 펼침), **지금** 칸 — 조건 충족 수, 지금 실행 중인 역할과 경과, 그 아래 최근 활동과 "마지막 활동 n초 전"(에이전트는 도구 호출·명령 같은 최근 단계, 검사·린트 명령은 출력 마지막 1~2줄. 격리 사본·시작 상태 사본 경로는 상대 경로로, 그 밖의 사용자 홈 경로는 `~`로 — 검사·린트 호출의 로그 보기도 같다, 원문 로그는 그대로. 파이프·리다이렉트 없는 단순 셸 명령 중 `cat`·`head`·`tail`·`sed -n`·`nl`·`less`·`wc` + 파일은 읽기, `rg`·`grep`·`find`·`ls`·`git grep`은 검색으로 센다. 설명 글에 섞인 코드 펜스는 `〔코드 n줄〕`로 줄여 보인다), 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch / 끝난 작업의 정리 — 확인 창에 지울 격리 사본 경로·크기와 브랜치 이름). 정리한 작업은 제목 아래에 "정리함 · 시각"과 지운 것·남긴 것(이유) 한 줄. `lint`가 있는 작업은 **린트** 한 줄(마지막 린트 결과 "새 위반 n · 기존 위반 m · k회차" 또는 "아직 안 돎")이 더 보이고, 새 위반이 있으면 펼쳐서 줄 원문을 본다.
 - **완료 조건**: 조건마다 한 줄 — 지금 상태, 증거 n/m, 지금 회차의 검사·검증1·검증2. 줄을 펼치면 조건 원문, 그 조건의 과정(시각순: 구현의 시험, 검사, 검증 판정·지적, 중재, 수정 지시)과 연결된 파일(누르면 diff).
 - **통합 준비됨까지 남은 것**: 기다리는 판정과 아직 풀리지 않은 수정 항목, 린트 새 위반(줄 원문). "조건 밖으로 남는 것 n건"(보류·기록·비차단·범위 밖)은 접힌 칸.
-- **지적**: 지금 손이 가는 것(중재 전·수정 대기·재확인 중·해결 안 됨)만. 전체 표(조건·위치·출처·중재 판정·지금)는 "지적 전체 n건" 접힌 칸. 요약을 누르면 원문이 펼쳐지고, 번호를 누르면 상세 패널이 열린다.
+- **지적**: 지금 손이 가는 것(중재 전·수정 대기·재확인 중·해결 안 됨)만. 전체 표(조건·위치·출처·중재 판정·지금, 목표가 있는 작업은 목표 영향: 목표를 깨뜨림·작음·목표 밖)는 "지적 전체 n건" 접힌 칸. 요약을 누르면 원문이 펼쳐지고, 번호를 누르면 상세 패널이 열린다.
 - **회차**: 회차마다 한 줄(시간·거친 단계·비용). 펼치면 풀려던 것, 한 일, 중재, 단계(누르면 그 호출), 결과.
 - 접힌 칸: **지금 실행 중**(실시간 출력), **기록**(호출 전체, 최근 먼저).
 - **오른쪽**: 변경 파일(관련 조건·+/−, 누르면 diff). 마지막으로 구현·수정이 끝난 회차 기준이라 도는 중인 변경은 보이지 않는다. 목적·비범위·소유 경로·검사 명령·역할·한도·위치(원본·기준 커밋·격리 사본)는 "작업 정보" 접힌 칸.
@@ -201,10 +204,10 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 | --- | --- |
 | `GET /api/tasks` | `{tasks: [{id, title, repo, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, usdUnknown, callCount, cleaned, createdAt, updatedAt, actions}]}` (`actions`: 그 상태에서 할 수 있는 동작 `[{op, mode?, label}]`, `headline.actions`와 같음. `cleaned`: 정리 기록 또는 `null`) |
 | `POST /api/tasks` (작업 파일) | 201 `{id, status: "RUNNING"}`. 작업 파일 오류는 400 `{error, errors: [{field, message}]}` |
-| `GET /api/tasks/:id` | 목록 한 줄(`phase`: 계획 단계가 있는 작업이 1회차 전이면 `"plan"`) + `plan`(계획 단계가 없으면 `null`, 있으면 `{call, result, suggestion, approvedAt, limits, fixed}`), `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작), `changes`, `imported`, `lint`(`lint`가 없는 작업은 `null`, 있으면 `{command, ran, round, call, new, existing, text, lines}`: 마지막 린트 결과와 새 위반 줄 원문) |
+| `GET /api/tasks/:id` | 목록 한 줄(`phase`: 계획 단계가 있는 작업이 1회차 전이면 `"plan"`) + `plan`(계획 단계가 없으면 `null`, 있으면 `{call, result, suggestion, approvedAt, limits, fixed, goal, direction, notGoals}`), `goal`(확정 목표 `{text, direction, notGoals}` | `null`), `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작), `changes`, `imported`, `lint`(`lint`가 없는 작업은 `null`, 있으면 `{command, ran, round, call, new, existing, text, lines}`: 마지막 린트 결과와 새 위반 줄 원문) |
 | `GET /api/tasks/:id/calls/:n` | `{call, prompt, result, raw, lines}` (`lines`: 로그 끝 64KiB) |
 | `GET /api/tasks/:id/diff[?file=]` | `{files: [{path, status, add, del, conditions}], add, del, tree, file, patch, truncated}` (시작 상태 대비, 마지막으로 저장된 회차까지). 정리한 작업은 410 `{error: "정리한 작업이라 diff를 볼 수 없습니다(격리 사본을 지움)", cleaned}` |
-| `POST /api/tasks/:id/approve` `{limits?: {maxRounds?, maxUsd?, callTimeoutMin?}}` | PLANNED → 202 `{id, status: "RUNNING", limits}`(확정 한도, 적지 않은 항목은 제안값). 고정 항목을 바꾸려 하거나 잘못된 값은 400, PLANNED가 아니면 409 |
+| `POST /api/tasks/:id/approve` `{limits?: {maxRounds?, maxUsd?, callTimeoutMin?}, goal?}` | PLANNED → 202 `{id, status: "RUNNING", limits, goal}`(확정 한도, 적지 않은 항목은 제안값. 확정 목표: 본문 goal, 없으면 계획의 goal). 고정 항목을 바꾸려 하거나 잘못된 값, 빈 글·문자열이 아닌 goal은 400, PLANNED가 아니면 409 |
 | `POST /api/tasks/:id/abort` | RUNNING·PLANNED·BLOCKED → 200 목록 한 줄. `status`는 중단 처리 뒤의 실제 상태: BLOCKED·PLANNED는 바로 ABORTED, RUNNING은 엔진이 멈춘 뒤의 상태(보통 ABORTED, 프로세스 정리를 확인하지 못하면 BLOCKED(`reap`), 그 사이 끝났으면 그 상태) |
 | `POST /api/tasks/:id/retry` | BLOCKED → 202 `{id, status: "RUNNING"}` |
 | `POST /api/tasks/:id/import` `{mode: "patch" \| "branch"}` | READY·LIMIT → 200 목록 한 줄 + `imported` |

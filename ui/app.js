@@ -17,7 +17,7 @@ const S = {
   timer: null,
   html: { list: '', main: '', aside: '' },
   parts: [], // 본문 칸별로 그려 둔 HTML
-  limitEdits: null, // 계획 승인 대기 작업에서 고친 한도 입력 { id, values } (다시 그려도 유지, 작업을 바꾸거나 승인하면 버림)
+  limitEdits: null, // 계획 승인 대기 작업에서 고친 한도·목표 입력 { id, values } (다시 그려도 유지, 작업을 바꾸거나 승인하면 버림)
   drawnId: null, // 본문·오른쪽 열에 마지막으로 그린 상세의 작업 id (승인은 이것과 고른 작업이 같을 때만)
 };
 
@@ -108,7 +108,7 @@ function draw() {
     return;
   }
   if (!S.detail) return;
-  setParts($('#main'), R.dashboardParts(S.detail, { open: S.open, logs: S.logs }));
+  setParts($('#main'), R.dashboardParts(S.detail, { open: S.open, logs: S.logs, edits: S.limitEdits }));
   setHtml($('#aside'), 'aside', R.aside(S.detail, { open: S.open, edits: S.limitEdits }));
   S.drawnId = S.detail.id;
   if (S.panel?.type === 'finding') drawPanel(R.findingPanel(S.detail, S.panel.id, { open: S.open }));
@@ -250,7 +250,7 @@ async function action(op, mode, id = S.detail?.id) {
   refresh();
 }
 
-/** 계획 승인: 오른쪽 열의 한도 입력값으로 approve (고정 항목은 입력이 없어 보내지 않는다). 다른 작업이면 그 작업을 연다 */
+/** 계획 승인: 오른쪽 열의 한도 입력값과 본문의 목표 글로 approve (고정 항목은 입력이 없어 보내지 않는다). 다른 작업이면 그 작업을 연다 */
 async function approve(id = S.detail?.id) {
   if (!id) return;
   if (S.detail?.id !== id || S.detail.status !== 'PLANNED') {
@@ -263,7 +263,7 @@ async function approve(id = S.detail?.id) {
   const body = R.approveBody(S.detail, S.limitEdits);
   if (!body.ok) return toast(body.error, true);
   try {
-    const r = await req(`/api/tasks/${id}/approve`, { method: 'POST', body: { limits: body.limits } });
+    const r = await req(`/api/tasks/${id}/approve`, { method: 'POST', body: { limits: body.limits, goal: body.goal } });
     S.limitEdits = R.afterApprove(S.limitEdits, id);
     toast(`${id} 승인 — 1회차 구현 시작 (한도 ${r.limits.maxRounds}회차 · $${r.limits.maxUsd} · ${r.limits.callTimeoutMin}분)`);
   } catch (e) {
@@ -572,6 +572,15 @@ document.addEventListener('input', (ev) => {
   if (!el?.dataset?.limit || !el.closest('#aside') || S.detail?.status !== 'PLANNED') return;
   S.limitEdits = R.editLimit(S.limitEdits, S.detail.id, el.dataset.limit, el.value);
   S.html.aside = R.aside(S.detail, { open: S.open, edits: S.limitEdits });
+});
+
+// 목표 입력(계획 승인 대기 본문): 고친 글을 같은 기억에 두고, 그려 둔 본문 칸도 맞춰 두어 2초 갱신이 입력 중인 칸을 다시 그리지 않는다
+document.addEventListener('input', (ev) => {
+  const el = ev.target;
+  if (el?.dataset?.goal == null || !el.closest('#main') || S.detail?.status !== 'PLANNED') return;
+  S.limitEdits = R.editGoal(S.limitEdits, S.detail.id, el.value);
+  const parts = R.dashboardParts(S.detail, { open: S.open, logs: S.logs, edits: S.limitEdits });
+  if (parts.length === S.parts.length) S.parts = parts;
 });
 
 document.addEventListener('keydown', (ev) => {

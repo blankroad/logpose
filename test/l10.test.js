@@ -20,6 +20,9 @@ const LP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills
 const H = { 'x-todo-client': '1', 'content-type': 'application/json' };
 
 const planOk = (over = {}) => ({
+  goal: '시험 저장소에 c1.txt를 더해 조건을 채운다',
+  direction: ['조건을 채운다', '작게 만든다'],
+  notGoals: ['드문 입력 방어'],
   approach: '설계 A: 파일 c1.txt를 더한다',
   alternatives: [{ shape: '설계 B: 한 파일에 몰기', whyNot: '조건별로 나누기 어려움' }],
   files: [{ path: 'c1.txt', why: 'C1 결과' }],
@@ -351,7 +354,7 @@ test('C8(d)·C4: approve — 고정 한도 변경·잘못된 값은 400, PLANNED
 
   r = await api(srv.url, `/api/tasks/${id}/approve`, { method: 'POST', body: { limits: { maxRounds: 2, maxUsd: 4 } } });
   assert.equal(r.status, 202);
-  assert.deepEqual(r.json, { id, status: 'RUNNING', limits: { maxRounds: 2, maxUsd: 4, callTimeoutMin: 1 } });
+  assert.deepEqual(r.json, { id, status: 'RUNNING', limits: { maxRounds: 2, maxUsd: 4, callTimeoutMin: 1 }, goal: planOk().goal });
   d = await until(srv.url, id, (j) => j.status === 'READY');
   assert.equal(d.maxRounds, 2);
   assert.ok(d.plan.approvedAt);
@@ -507,7 +510,7 @@ test('C7: lp wait은 PLANNED에서 멈추고 status가 계획 전체와 한도 �
   assert.match(out, /위험:\n- 경로가 겹칠 수 있음/);
   assert.match(out, /한도 제안\n한도\s+값\s+근거\n회차\s+2회차\s+계획의 예상 회차 2 \(규모 small\)\n비용\s+\$5\.01\s+지난 기록 없음 — 기본 구현 예산 \$5\.00 \+ 계획 호출 \$0\.01/);
   assert.match(out, /호출 시간\s+1분 \(고정\)\s+작업 파일에 고정/);
-  assert.match(out, /할 수 있는 동작 \(사용자 확인 뒤\): lp approve T-0001 \[--rounds n\] \[--usd x\] \[--min m\] \| lp abort T-0001/);
+  assert.match(out, /할 수 있는 동작 \(사용자 확인 뒤\): lp approve T-0001 \[--rounds n\] \[--usd x\] \[--min m\] \[--goal "…"\] \| lp abort T-0001/);
 
   r = await lp(srv.port, 'status');
   assert.match(r.out, /T-0001\s+계획 승인 대기\s+계획\s/);
@@ -628,7 +631,7 @@ test('F4·C6: 회차를 2→4로 고치고 작업 정보를 펼친 뒤 다시 �
   const side = R.aside(again, { open: new Set(['info']), edits });
   assert.match(side, /data-limit="maxRounds"[^>]*value="4"/);
   assert.match(side, /data-key="info" open/);
-  assert.deepEqual(R.approveBody(again, edits), { ok: true, limits: { maxRounds: 4, maxUsd: d.plan.suggestion.maxUsd.value } });
+  assert.deepEqual(R.approveBody(again, edits), { ok: true, limits: { maxRounds: 4, maxUsd: d.plan.suggestion.maxUsd.value }, goal: planOk().goal });
   // 다른 작업의 입력은 적용되지 않는다
   const other = { ...again, id: 'T-0999' };
   assert.match(R.aside(other, { open: new Set(), edits }), /data-limit="maxRounds"[^>]*value="2"/);
@@ -642,7 +645,7 @@ test('F4·C6: 회차를 2→4로 고치고 작업 정보를 펼친 뒤 다시 �
   assert.match(app, /R\.aside\(S\.detail, \{ open: S\.open, edits: S\.limitEdits \}\)/);
   assert.match(app, /S\.limitEdits = R\.editLimit\(S\.limitEdits, S\.detail\.id, el\.dataset\.limit, el\.value\)/);
   assert.match(app, /const body = R\.approveBody\(S\.detail, S\.limitEdits\)/);
-  assert.match(app, /body: \{ limits: body\.limits \} \}\);\n\s+S\.limitEdits = R\.afterApprove\(S\.limitEdits, id\);/);
+  assert.match(app, /body: \{ limits: body\.limits, goal: body\.goal \} \}\);\n\s+S\.limitEdits = R\.afterApprove\(S\.limitEdits, id\);/);
   assert.match(app, /S\.detail = null;\n\s+S\.limitEdits = null;/);
   assert.doesNotMatch(app, /querySelectorAll\('#aside \[data-limit\]'\)/, '승인 값을 DOM에서 다시 읽지 않는다');
 });

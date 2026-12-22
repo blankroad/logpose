@@ -121,10 +121,17 @@ export function validateTask(raw, { cwd = process.cwd() } = {}) {
   if (raw.plan !== undefined && typeof raw.plan !== 'boolean') err('plan', `true | false 중 하나여야 함 (${JSON.stringify(raw.plan)})`);
   const planStage = !!roles.plan && raw.plan !== false;
 
+  // 목표(선택): 왜 하는지, 성공하면 어떤 모습인지, 실제 사용 환경. 적으면 비어 있지 않은 문자열
+  let goal = null;
+  if (raw.goal !== undefined) {
+    if (!isStr(raw.goal)) err('goal', `비어 있지 않은 문자열(목표)이어야 함 (${JSON.stringify(raw.goal)})`);
+    else goal = raw.goal.trim();
+  }
+
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
     errors: [],
-    task: { title: raw.title, repo, purpose: raw.purpose, conditions, nonScope, owned: raw.owned, check: raw.check, ...(lint ? { lint } : {}), roles, limits, ...(planStage ? { plan: true, limitsFixed: fixed } : {}) },
+    task: { title: raw.title, repo, purpose: raw.purpose, ...(goal ? { goal } : {}), conditions, nonScope, owned: raw.owned, check: raw.check, ...(lint ? { lint } : {}), roles, limits, ...(planStage ? { plan: true, limitsFixed: fixed } : {}) },
   };
 }

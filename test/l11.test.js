@@ -21,6 +21,9 @@ const LP = path.join(ROOT, 'skills', 'logpose', 'scripts', 'lp.mjs');
 const H = { 'x-todo-client': '1', 'content-type': 'application/json' };
 
 const planOk = (over = {}) => ({
+  goal: '시험 저장소에 c1.txt를 더해 조건을 채운다',
+  direction: ['조건을 채운다', '작게 만든다'],
+  notGoals: ['드문 입력 방어'],
   approach: '설계 A: 파일 c1.txt를 더한다',
   alternatives: [{ shape: '설계 B', whyNot: '나누기 어려움' }],
   files: [{ path: 'c1.txt', why: 'C1 결과' }],
@@ -595,7 +598,7 @@ test('L11 C5: lp approve — 한도 옵션의 모든 등장에 값이 있어야 
   for (const [argv, flag] of cases) {
     const r = await lp(port, 'approve', 'T-0001', ...argv);
     assert.equal(r.code, 1, `${argv.join(' ')}: ${r.out}`);
-    assert.equal(r.err, `${flag} 뒤에 값이 없음\n사용법: lp approve <id> [--rounds n] [--usd x] [--min m]\n`, argv.join(' '));
+    assert.equal(r.err, `${flag} 뒤에 값이 없음\n사용법: lp approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"]\n`, argv.join(' '));
     assert.deepEqual(seen, [], `${argv.join(' ')}: 승인 요청을 보내지 않는다`);
   }
   // 값이 모두 있으면 보낸다 (같은 옵션이 여러 번이면 마지막 값, --port는 어디 있어도 된다)
@@ -627,7 +630,7 @@ test('L11 C5 F4: lp approve — 빈 값을 준 뒤 같은 옵션에 정상 값�
   for (const [argv, flag] of cases) {
     const r = await lp(port, 'approve', 'T-0001', ...argv);
     assert.equal(r.code, 1, `${JSON.stringify(argv)}: ${r.out}`);
-    assert.equal(r.err, `${flag} 뒤에 값이 없음\n사용법: lp approve <id> [--rounds n] [--usd x] [--min m]\n`, JSON.stringify(argv));
+    assert.equal(r.err, `${flag} 뒤에 값이 없음\n사용법: lp approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"]\n`, JSON.stringify(argv));
     assert.deepEqual(seen, [], `${JSON.stringify(argv)}: 요청 0건`);
   }
 });

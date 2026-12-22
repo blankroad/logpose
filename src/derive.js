@@ -7,6 +7,21 @@ const resultOf = (st, n) => {
   return c && c.status === 'ok' ? c.result : null;
 };
 
+/**
+ * 확정 목표: { text, direction, notGoals } | null. 엔진(지시문·반환 검사)과 화면이 같은 것을 쓴다.
+ * 계획 단계가 있는 작업은 승인 때 기록한 plan.goal·direction·notGoals (승인 전이거나 목표 없이 승인된 이전 기록은 null).
+ * 계획 단계가 없는 작업은 작업 파일의 goal (방향·하지 않을 것은 빈 배열), 없으면 null — 지금과 같다
+ */
+export function goalOf(st) {
+  if (st.task?.plan) {
+    const p = st.plan;
+    if (!p?.approvedAt || typeof p.goal !== 'string' || !p.goal.trim()) return null;
+    return { text: p.goal, direction: Array.isArray(p.direction) ? p.direction : [], notGoals: Array.isArray(p.notGoals) ? p.notGoals : [] };
+  }
+  const g = st.task?.goal;
+  return typeof g === 'string' && g.trim() ? { text: g, direction: [], notGoals: [] } : null;
+}
+
 /** 린트 관문 결과(그 회차의 lint 호출 result) 또는 null */
 export const lintResult = (st, round) => (round ? resultOf(st, round.lint) : null);
 
@@ -107,6 +122,8 @@ export function findingLives(st) {
         brief: f.brief ?? null,
         text: f.text,
         reason: f.reason,
+        goalImpact: f.goalImpact ?? null, // 이전 기록·목표 없는 작업은 null
+        goalWhy: f.goalWhy ?? null,
         decision: d ? { decision: d.decision, criterion: d.criterion, brief: d.brief ?? null, reason: d.reason } : null,
         fix: d?.decision === 'fix' && fx ? { id: fx.id, brief: fx.brief ?? null, instruction: fx.instruction, round: round.n + 1 } : null,
         followUp: d?.decision === 'fix' && next ? { round: next.n, status: row?.status ?? null, judges: row?.judges ?? null } : null,
