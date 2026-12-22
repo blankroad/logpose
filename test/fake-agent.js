@@ -41,7 +41,7 @@ for (const [p, c] of Object.entries(entry.write || {})) {
   fs.writeFileSync(p, c);
 }
 for (const [p, c] of Object.entries(entry.writeAbs || {})) fs.writeFileSync(p, c);
-// 쓰기 시도(읽기 전용 경계 시험): 막혀도 계속한다
+// 쓰기 시도: 실패해도 계속한다
 for (const [p, c] of Object.entries(entry.tryWrite || {})) {
   try {
     fs.writeFileSync(p, c);

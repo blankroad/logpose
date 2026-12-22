@@ -254,6 +254,8 @@ class Runner {
         throw blockErr('budget', `알려진 비용 합 $${Number(spent.toFixed(7))}가 한도 $${st.task.limits.maxUsd}를 넘음 (${role} 호출 전)`, { round: round.n, role });
       }
       const prompt = buildPrompt(role, { ...base, attempt, formatErrors });
+      // 계획: 호출 전 비교 기준 (호출 뒤 비교해 바뀌었으면 그 호출을 실패로 본다. 앞선 계획이 남긴 변경이 있으면 호출하지 않고 BLOCKED)
+      const preTree = role === 'plan' ? this.planBaseline() : null;
       const c = this.newCall(round.n, role, cfg.kind, cfg.model, attempt);
       fs.writeFileSync(this.file(c.n, 'prompt.txt'), prompt);
       const r = await runAgent({
@@ -268,11 +270,12 @@ class Runner {
         timeoutMs: this.timeoutMs,
         signal: this.signal,
         onSpawn: (pgid) => this.spawned(c, pgid),
-        readOnly: role === 'plan', // 계획: 격리 사본 쓰기를 OS 경계로 막는다 (준비할 수 없으면 실패 → BLOCKED)
       });
       Object.assign(c, { endedAt: now(), exit: r.exit, tokens: r.tokens, usd: r.usd, sessionId: r.sessionId });
       if (r.timedOut && r.reaped === false) c.error = `프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못함`;
       fs.writeFileSync(this.file(c.n, 'json'), r.output !== undefined ? JSON.stringify(r.output, null, 2) : r.raw);
+      // 계획: 정상 종료·비정상 종료·시간 초과 모두 사본 변경을 먼저 본다(바뀌었으면 그 사유가 우선). 중단은 기준이 남아 다시 시도 때 잡힌다
+      if (preTree && !r.aborted) this.planWrote(c, preTree, r);
       this.afterProcess(c, r, round, role);
       const v = r.output === undefined ? { ok: false, errors: [`반환을 JSON으로 해석할 수 없음: ${String(r.raw).slice(0, 300)}`] } : validateResult(role, r.output, vctx);
       if (!v.ok) {
@@ -295,11 +298,59 @@ class Runner {
     }
   }
 
+  /**
+   * 계획 호출 전 비교 기준 (상태 기록 st.planBase). 처음 계획 호출 전에 한 번 구해 두고, 계획이 채택될 때까지 다시 시도에서도 같은 기준을 쓴다
+   * (앞선 계획이 남긴 변경을 새 기준에 흡수하지 않는다). 기준은 Git이 무시하는 파일도 담는다(planTree). 지금 사본이 기준과 다르면 호출하지 않고 BLOCKED(바뀐 파일).
+   * 사본의 파일은 되돌리거나 지우지 않는다. 상태를 구할 수 없으면 BLOCKED
+   */
+  planBaseline() {
+    const { st } = this;
+    const block = (why) => blockErr('agent', why, { round: 0, role: 'plan' });
+    let cur;
+    try {
+      cur = planTree(st.workspace);
+    } catch (e) {
+      throw block(`계획 호출 전에 격리 사본 상태를 확인할 수 없음: ${e.message}`);
+    }
+    if (st.planBase == null) {
+      st.planBase = cur;
+      this.save();
+      return cur;
+    }
+    if (cur !== st.planBase) {
+      throw block(`앞선 계획 호출이 바꾼 격리 사본이 그대로 남음${changeList(st.workspace, st.planBase, cur)} (계획은 읽기만 한다. 계획 전 상태로 되돌리기 전에는 다시 계획하지 않고 승인·구현으로 넘어가지 않음)`);
+    }
+    return st.planBase;
+  }
+
+  /**
+   * 계획 호출 뒤 격리 사본이 호출 전(pre)과 다르면 그 호출을 실패로 보고 BLOCKED(에이전트 진행 불가, 사유에 바뀐 파일).
+   * 프로세스가 비정상 종료·시간 초과로 끝났어도 같은 비교를 하고, 바뀌었으면 이 사유가 그 차단보다 우선한다(r: runAgent 결과).
+   * 계획은 읽기만 한다(claude는 Read·Glob·Grep, codex는 read-only) — 이 확인은 그래도 바뀐 경우를 잡는다
+   */
+  planWrote(c, pre, r = {}) {
+    let why = null;
+    try {
+      const cur = planTree(this.st.workspace);
+      if (cur !== pre) why = `계획 호출이 격리 사본을 바꿈${changeList(this.st.workspace, pre, cur)} (계획은 읽기만 한다. 승인·구현으로 넘어가지 않음)`;
+    } catch (e) {
+      why = `계획 호출 뒤 격리 사본 상태를 확인할 수 없음: ${e.message}`;
+    }
+    if (!why) return;
+    const end = r.timedOut ? ` · 호출은 ${this.st.task.limits.callTimeoutMin}분을 넘겨 끝남` : r.failed ? ` · 호출도 실패: ${r.failed}` : '';
+    const note = r.note ? ` (${r.note})` : c.error ? ` (${c.error})` : '';
+    why += end + note;
+    Object.assign(c, { status: 'failed', error: why });
+    this.save();
+    throw blockErr('agent', why, { round: 0, role: 'plan' });
+  }
+
   accept(round, role, c, value) {
     c.status = 'ok';
     c.result = value;
     if (role === 'plan') {
       this.st.plan = { call: c.n, result: value, suggestion: null, approvedAt: null, limits: null };
+      delete this.st.planBase; // 채택한 계획 호출은 사본을 바꾸지 않았다(planWrote) — 비교 기준은 더 쓰지 않는다
       return;
     }
     round[slot(role)] = c.n;
@@ -596,6 +647,12 @@ function listText(all) {
   return all.length ? `: ${all.slice(0, 20).join(', ')}${more}` : '';
 }
 
+/**
+ * 계획 호출 전후 비교용 사본 tree: Git 스냅숏(추적·무시되지 않는 미추적)에 Git이 무시하는 사본 안 미추적 파일까지 경로와 내용으로 넣는다.
+ * 그래서 두 tree의 차이(changeList)에 무시된 파일의 생성(A)·수정(M)·삭제(D)도 같은 목록으로 들어간다
+ */
+const planTree = (ws) => G.snapshot(ws, { withIgnored: true });
+
 /** 두 tree 사이 바뀐 경로 글 */
 function changeList(root, a, b) {
   return listText(G.changes(root, a, b).map((x) => `${x.status} ${x.path}`));
@@ -646,7 +703,9 @@ export function limitHistory(dir, exceptId) {
       if (st) broken++;
       continue;
     }
-    tasks.push({ id, calls: st.calls.map(({ role, kind, model, usd, startedAt, endedAt, round, status }) => ({ role, kind, model, usd, startedAt, endedAt, round, status })) });
+    // 객체가 아닌 항목(null 등)은 그대로 넘긴다: suggestLimits가 깨진 항목으로 세어 뺀다
+    const pick = (c) => (c && typeof c === 'object' && !Array.isArray(c) ? { role: c.role, kind: c.kind, model: c.model, usd: c.usd, startedAt: c.startedAt, endedAt: c.endedAt, round: c.round, status: c.status } : c);
+    tasks.push({ id, calls: st.calls.map(pick) });
   }
   return { tasks, broken };
 }

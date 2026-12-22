@@ -956,6 +956,12 @@ function limitInputs(d, edits) {
   });
 }
 
+/** 상세 응답을 반영하나: 요청한 작업 id가 지금 고른 작업 id와 같을 때만 (다르면 늦게 온 다른 작업의 응답이라 버린다) */
+export const keepDetail = (requestedId, selectedId) => requestedId != null && requestedId === selectedId;
+
+/** 승인 요청을 보내나: 화면에 그려진 상세의 작업 id와 지금 고른 작업 id가 모두 승인할 작업 id와 같을 때만 */
+export const canApprove = (drawnId, selectedId, id) => id != null && drawnId === id && selectedId === id;
+
 /**
  * 승인 본문: 이 작업의 고친 값(없으면 제안값)으로 고정이 아닌 항목들. → { ok: true, limits } | { ok: false, error }
  * 화면을 다시 그려도 보이는 값과 보내는 값이 같다(둘 다 limitInputs에서 나온다)

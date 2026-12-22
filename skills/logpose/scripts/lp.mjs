@@ -19,31 +19,51 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const args = process.argv.slice(2);
-const take = (name, def) => {
-  const i = args.indexOf(`--${name}`);
-  if (i < 0) return def;
-  const v = args[i + 1];
-  args.splice(i, 2);
-  return v;
-};
-const port = take('port', process.env.LOGPOSE_PORT || '4777');
-const timeoutSec = Number(take('timeout', '3600'));
-const intervalSec = Number(take('interval', '5'));
-// 승인 한도 옵션: 생략은 undefined, 옵션만 있고 값이 없으면(끝이거나 다음이 옵션) MISSING — 옵션만 지우고 다음 옵션은 남긴다
-const MISSING = Symbol('값 없음');
-const takeValue = (name) => {
-  const i = args.indexOf(`--${name}`);
-  if (i < 0) return undefined;
-  const v = args[i + 1];
-  if (v === undefined || v.startsWith('--')) {
-    args.splice(i, 1);
-    return MISSING;
+// 승인 한도 옵션(--rounds·--usd·--min)은 다른 옵션을 떼거나 같은 옵션의 값을 덮기 전에 원래 순서에서 모든 등장을 검사한다:
+// 바로 뒤 토큰이 없거나 빈 문자열이거나 다른 옵션(--port 등)이면 그 옵션을 limitMissing에 적는다(첫 것). 같은 옵션이 여러 번이면 마지막 값.
+// 등록한 이름만 일치시키고(Map: constructor 같은 이름은 옵션이 아님), 명령이 approve가 아니면 한도 옵션을 떼지 않는다(다른 명령의 위치 인수 보존)
+const LIMIT_FLAGS = new Map([
+  ['--rounds', 'maxRounds'],
+  ['--usd', 'maxUsd'],
+  ['--min', 'callTimeoutMin'],
+]);
+function parseArgs(raw, withLimits) {
+  const args = [];
+  const limitFlags = {};
+  let limitMissing = null;
+  for (let i = 0; i < raw.length; i++) {
+    const k = withLimits ? LIMIT_FLAGS.get(raw[i]) : undefined;
+    if (!k) {
+      args.push(raw[i]);
+      continue;
+    }
+    const v = raw[i + 1];
+    if (v === undefined || v === '' || v.startsWith('--')) {
+      limitMissing ??= raw[i];
+      continue;
+    }
+    limitFlags[k] = v;
+    i++;
   }
-  args.splice(i, 2);
-  return v;
-};
-const approveFlags = { maxRounds: takeValue('rounds'), maxUsd: takeValue('usd'), callTimeoutMin: takeValue('min') };
+  const take = (name, def) => {
+    const i = args.indexOf(`--${name}`);
+    if (i < 0) return def;
+    const v = args[i + 1];
+    args.splice(i, 2);
+    return v;
+  };
+  const port = take('port', process.env.LOGPOSE_PORT || '4777');
+  const timeout = take('timeout', '3600');
+  const interval = take('interval', '5');
+  return { args, limitFlags, limitMissing, port, timeout, interval };
+}
+let parsed = parseArgs(process.argv.slice(2), true);
+if (parsed.args[0] !== 'approve') parsed = parseArgs(process.argv.slice(2), false);
+const { args, port } = parsed;
+const approveFlags = parsed.limitFlags;
+const approveMissing = parsed.limitMissing;
+const timeoutSec = Number(parsed.timeout);
+const intervalSec = Number(parsed.interval);
 const base = `http://127.0.0.1:${port}`;
 const END = new Set(['PLANNED', 'READY', 'LIMIT', 'BLOCKED', 'ABORTED', 'DONE']);
 
@@ -274,9 +294,8 @@ switch (cmd) {
     const limits = {};
     const FLAG = { maxRounds: 'rounds', maxUsd: 'usd', callTimeoutMin: 'min' };
     // 모든 옵션을 검사한 뒤에만 요청을 보낸다
+    if (approveMissing) die(`${approveMissing} 뒤에 값이 없음\n사용법: lp approve <id> [--rounds n] [--usd x] [--min m]`);
     for (const [k, v] of Object.entries(approveFlags)) {
-      if (v === undefined) continue;
-      if (v === MISSING) die(`--${FLAG[k]} 뒤에 값이 없음\n사용법: lp approve <id> [--rounds n] [--usd x] [--min m]`);
       const n = Number(v);
       if (!v || !Number.isFinite(n)) die(`--${FLAG[k]}은 숫자여야 함 (${v})`);
       limits[k] = n;

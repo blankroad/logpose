@@ -98,7 +98,7 @@ npm run app:pack                          # dist/에 logpose-win32-x64 같은 �
 
 ### 계획 단계
 
-`roles.plan`이 있고 `plan`이 `false`가 아니면, 구현 전에 계획 호출(역할 `plan`, 0회차) 하나를 격리 사본에서 읽기 전용으로 돈다(claude는 검증과 같은 도구, codex는 `read-only`). 반환은 `{approach, alternatives[{shape, whyNot}], files[{path, why}], steps[{conditions, change, verify}], risks, questions, size: small|medium|large, rounds(1~6), split(나누기 이유 | null)}`이고, 없는 조건 id를 쓰거나 조건을 빠뜨리면 형식 오류(한 번 다시, 또 틀리면 BLOCKED)다. 그 뒤 앱이 한도를 제안하고 `PLANNED`(계획 승인 대기)에서 멈춘다(에이전트 프로세스는 남지 않고 서버를 다시 띄워도 그대로).
+`roles.plan`이 있고 `plan`이 `false`가 아니면, 구현 전에 계획 호출(역할 `plan`, 0회차) 하나를 격리 사본에서 읽기 전용으로 돈다(claude는 중재와 같은 `Read, Glob, Grep` — Bash 없음, codex는 `read-only`). 계획 호출 뒤 격리 사본이 호출 전과 다르면 그 호출을 실패로 보고 `BLOCKED`(에이전트 진행 불가, 사유에 바뀐 파일)로 멈춘다(승인·구현으로 넘어가지 않음). 반환은 `{approach, alternatives[{shape, whyNot}], files[{path, why}], steps[{conditions, change, verify}], risks, questions, size: small|medium|large, rounds(1~6), split(나누기 이유 | null)}`이고, 없는 조건 id를 쓰거나 조건을 빠뜨리면 형식 오류(한 번 다시, 또 틀리면 BLOCKED)다. 그 뒤 앱이 한도를 제안하고 `PLANNED`(계획 승인 대기)에서 멈춘다(에이전트 프로세스는 남지 않고 서버를 다시 띄워도 그대로).
 
 - **한도 제안**(모델에게 묻지 않는다): 회차는 계획의 `rounds`. 비용은 데이터 폴더의 지난 작업에서 이 작업의 claude 역할마다 같은 역할·같은 모델 호출의 평균 비용 × 회차당 호출 수 × 회차 × 1.5의 합(+ 계획 호출 비용). 기록이 없는 역할은 몫을 빼고 근거에 적고, 아무 기록도 없으면 기본값. codex 비용은 알 수 없어 빠진다. 호출 시간은 같은 모델들의 지난 최장 호출 × 2를 분으로 올림(최소 20분). 제안마다 근거 한 줄. 작업 파일에 적은 항목은 제안하지 않고 고정.
 - **승인**: 화면의 `승인하고 시작` 또는 `lp approve <id> [--rounds n] [--usd x] [--min m]`. 확정 한도는 `task.limits`와 `plan.limits`·`plan.approvedAt`에 남고 1회차 구현이 시작된다. PLANNED에서 중단할 수 있다.
@@ -138,7 +138,7 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 - **검사**: 종료 코드 0이면 통과. 실패해도 검증·중재로 넘긴다(검증은 실패 원인을 차단 지적 (c)로 낸다). 명령을 띄울 수 없거나 exit 126·127이면 BLOCKED(`check`), 시간 초과면 BLOCKED(`timeout`).
 - **적대적 검증**: 두 검증은 서로 다른 가정에서 출발해 그것을 입증하려 한다. **검증 1**은 "완료 조건이 실제로는 충족되지 않았다"고 가정하고 경계값·오류 경로·실패를 성공으로 표시하는 곳·시험이 조건을 실제로 확인하는지를 깨려 한다. **검증 2**는 "변경이 기존 동작을 깼다"고 가정하고 바뀐 코드를 부르는 곳·건드리지 않은 경로·데이터 손실·다른 플랫폼과 설정을 깨려 한다. 차단 기준과 요구 밖 제안의 처리(비차단·범위 밖)는 둘 다 같다. 차단(`blocking`) 지적의 `repro`(재현)가 비어 있으면 앱이 형식 오류로 돌려보낸다.
 - **비용 한도**: 에이전트 호출을 띄우기 전에 알려진 비용(claude `total_cost_usd`) 합이 `maxUsd`를 넘으면 BLOCKED(`budget`). codex 호출은 비용을 알 수 없어 합에 들어가지 않는다.
-- **에이전트 권한**: claude `-p --output-format stream-json --verbose --permission-mode dontAsk --tools … --allowedTools … --json-schema … --model … [--effort …]`. 도구는 구현·수정 `Read, Edit, Write, Bash, Glob, Grep`, 검증·계획 `Read, Bash, Glob, Grep`, 중재 `Read, Glob, Grep`. Bash가 있으면 `git commit·push·reset·checkout·switch·restore·stash·rebase·merge·clean·add·rm`을 `--disallowedTools`로 거부한다. codex `exec -m … [-c model_reasoning_effort=…] -s workspace-write(구현·수정) | read-only(검증·중재·계획) -C <격리 사본> --skip-git-repo-check --color never --json --output-schema … -o … -`. 지시문은 표준 입력으로 보낸다.
+- **에이전트 권한**: claude `-p --output-format stream-json --verbose --permission-mode dontAsk --tools … --allowedTools … --json-schema … --model … [--effort …]`. 도구는 구현·수정 `Read, Edit, Write, Bash, Glob, Grep`, 검증 `Read, Bash, Glob, Grep`, 중재·계획 `Read, Glob, Grep`. Bash가 있으면 `git commit·push·reset·checkout·switch·restore·stash·rebase·merge·clean·add·rm`을 `--disallowedTools`로 거부한다. codex `exec -m … [-c model_reasoning_effort=…] -s workspace-write(구현·수정) | read-only(검증·중재·계획) -C <격리 사본> --skip-git-repo-check --color never --json --output-schema … -o … -`. 지시문은 표준 입력으로 보낸다.
 - **다시 시도**: BLOCKED 작업을 막힌 단계부터 이어 간다(이미 채택된 호출은 되풀이하지 않음). 작업 파일·한도는 바꿀 수 없다.
 - **재시작**: 서버가 시작할 때와 목록 요청 때(5초에 한 번) 실행하던 프로세스가 죽은 RUNNING 작업을 BLOCKED(`restart`)로 바꾸고, 남은 에이전트 프로세스 그룹은 리더의 시작 시각이 기록과 같을 때만 정리한다.
 
@@ -246,4 +246,4 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 
 ## v1과의 관계
 
-v1(의도 확인·요구 초안 승인·계획 승인, node 프로필의 케이스 단위 판정, 보호 파일·우회 표시·테스트 잠금·린트 수정, 문서 단계, 교차 검토, OS 실행 경계(bwrap), 서명 기록)은 [`v1` 태그](../../tree/v1)에 그대로 있다. v2는 그 기능을 넣지 않고, task-team 코딩 흐름(구현 → 검사 → 독립 검증 2명 → 중재 → 수정)을 앱이 직접 돌리는 것에 집중한다. 설계는 [`team-plan/v2/DESIGN.md`](team-plan/v2/DESIGN.md).
+v1(의도 확인·요구 초안 승인·계획 승인, node 프로필의 케이스 단위 판정, 보호 파일·우회 표시·테스트 잠금·린트 수정, 문서 단계, 교차 검토, OS 실행 경계, 서명 기록)은 [`v1` 태그](../../tree/v1)에 그대로 있다. v2는 그 기능을 넣지 않고, task-team 코딩 흐름(구현 → 검사 → 독립 검증 2명 → 중재 → 수정)을 앱이 직접 돌리는 것에 집중한다. 설계는 [`team-plan/v2/DESIGN.md`](team-plan/v2/DESIGN.md).

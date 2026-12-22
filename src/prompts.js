@@ -307,6 +307,7 @@ export function buildPrompt(role, ctx) {
     parts.push(
       '## 할 일 (계획)',
       '구현하지 않는다. 코드·파일을 고치지 않고 읽기만 한다. 이 계획은 사용자가 읽고 승인한 뒤에야 구현이 시작된다.',
+      '도구: 파일 읽기·찾기(Read·Glob·Grep)만 쓴다. 셸 명령·시험을 실행하지 않는다. 계획 호출 뒤 격리 사본이 계획 전과 다르면 이 호출은 실패로 처리되고 작업이 멈춘다.',
       '저장소를 읽고 설계안을 두세 가지 견준 뒤 하나를 고른다. 완료 조건마다 무엇을 바꾸고 어떻게 확인할지 단계로 쓴다. 사소한 작업이면 모든 필드를 짧게 쓴다.',
       '반환: approach(고른 설계 한두 문단), alternatives([{shape, whyNot}] 버린 대안 하나 이상), files([{path, why}] 바꿀 것으로 예상하는 파일), steps([{conditions: [조건 id], change, verify}] — 모든 조건 id가 어느 단계에든 한 번 이상), risks(문자열 배열), questions(사용자에게 물을 것, 없으면 []), size(small | medium | large), rounds(예상 회차 1~6 정수), split(작업을 나누는 게 낫다면 그 이유, 아니면 null).',
       '작업 파일에 없는 조건 id를 쓰거나 조건을 빠뜨리면 형식 오류로 돌려보낸다.',

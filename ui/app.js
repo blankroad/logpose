@@ -18,6 +18,7 @@ const S = {
   html: { list: '', main: '', aside: '' },
   parts: [], // 본문 칸별로 그려 둔 HTML
   limitEdits: null, // 계획 승인 대기 작업에서 고친 한도 입력 { id, values } (다시 그려도 유지, 작업을 바꾸거나 승인하면 버림)
+  drawnId: null, // 본문·오른쪽 열에 마지막으로 그린 상세의 작업 id (승인은 이것과 고른 작업이 같을 때만)
 };
 
 async function req(path, { method = 'GET', body } = {}) {
@@ -103,11 +104,13 @@ function draw() {
   if (!S.id) {
     setHtml($('#main'), 'main', `<p class="placeholder">${S.list.length ? '왼쪽에서 작업을 고른다.' : '작업이 없다. 에이전트가 lp create로 만든다.'}</p>`);
     setHtml($('#aside'), 'aside', '');
+    S.drawnId = null;
     return;
   }
   if (!S.detail) return;
   setParts($('#main'), R.dashboardParts(S.detail, { open: S.open, logs: S.logs }));
   setHtml($('#aside'), 'aside', R.aside(S.detail, { open: S.open, edits: S.limitEdits }));
+  S.drawnId = S.detail.id;
   if (S.panel?.type === 'finding') drawPanel(R.findingPanel(S.detail, S.panel.id, { open: S.open }));
 }
 
@@ -128,14 +131,22 @@ async function refresh() {
       S.id = S.list[0].id;
     }
     if (S.id) {
+      const id = S.id;
+      let d = null;
       try {
-        S.detail = await req(`/api/tasks/${S.id}`);
+        d = await req(`/api/tasks/${id}`);
       } catch (e) {
         if (e.status !== 404) throw e;
-        S.detail = null;
-        setHtml($('#main'), 'main', `<p class="placeholder">작업 없음: ${R.esc(S.id)}</p>`);
       }
-      if (S.detail && S.open.has('running')) await pullRunningLogs(); // 상태 상자의 활동 줄은 상세에 실려 온다. 원문 줄은 펼쳤을 때만
+      // 응답을 기다리는 사이 다른 작업을 골랐으면 이 응답은 버린다 (늦게 온 A 응답이 지금 고른 B의 상세·입력을 덮지 않게)
+      if (R.keepDetail(id, S.id)) {
+        S.detail = d;
+        if (!d) {
+          setHtml($('#main'), 'main', `<p class="placeholder">작업 없음: ${R.esc(id)}</p>`);
+          S.drawnId = null;
+        }
+        if (S.detail && S.open.has('running')) await pullRunningLogs(); // 상태 상자의 활동 줄은 상세에 실려 온다. 원문 줄은 펼쳤을 때만
+      }
     }
     draw();
   } catch (e) {
@@ -146,11 +157,13 @@ async function refresh() {
 }
 
 async function pullRunningLogs() {
+  const id = S.id;
   const running = S.detail.calls.filter((c) => c.status === 'running').map((c) => c.n);
   for (const k of Object.keys(S.logs)) if (!running.includes(Number(k))) delete S.logs[k];
   for (const n of running) {
     try {
-      S.logs[n] = (await req(`/api/tasks/${S.id}/calls/${n}`)).lines;
+      const lines = (await req(`/api/tasks/${id}/calls/${n}`)).lines;
+      if (R.keepDetail(id, S.id)) S.logs[n] = lines;
     } catch {}
   }
 }
@@ -244,6 +257,8 @@ async function approve(id = S.detail?.id) {
     location.hash = `#/${id}`;
     return toast('계획을 읽고 한도를 정한 뒤 승인하고 시작을 누른다');
   }
+  // 화면에 그려진 상세의 작업과 지금 고른 작업이 다르면 보내지 않는다 (보이는 한도와 다른 작업에 승인이 가지 않게)
+  if (!R.canApprove(S.drawnId, S.id, id)) return toast('화면의 작업과 고른 작업이 달라 승인하지 않음 — 화면이 바뀐 뒤 다시 누른다', true);
   // 보이는 값과 같은 출처(고친 값, 없으면 제안값): 오른쪽 열을 다시 그려도 고친 값이 간다
   const body = R.approveBody(S.detail, S.limitEdits);
   if (!body.ok) return toast(body.error, true);

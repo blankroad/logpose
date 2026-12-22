@@ -19,12 +19,28 @@ const msOf = (c) => {
   return Number.isFinite(a) && Number.isFinite(b) && b >= a ? b - a : null;
 };
 const num1 = (x) => Math.round(x * 10) / 10;
+const optStr = (v) => v === undefined || v === null || typeof v === 'string';
+
+/**
+ * 지난 호출 항목을 계산에 쓸 수 있나: 객체이고 role·kind는 문자열, model·startedAt·endedAt·status는 문자열(또는 없음),
+ * usd는 유한한 수(또는 없음: 비용 미집계), round는 정수(또는 없음). 아니면(null·배열·타입이 다른 필드·Infinity 같은 유한하지 않은 비용)
+ * 그 항목만 뺀다 — 비용·호출 수·소요 시간 어느 계산에도 들어가지 않는다
+ */
+export function usableCall(c) {
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
+  if (typeof c.role !== 'string' || typeof c.kind !== 'string') return false;
+  if (!optStr(c.model) || !optStr(c.startedAt) || !optStr(c.endedAt) || !optStr(c.status)) return false;
+  if (!(c.usd === undefined || c.usd === null || (typeof c.usd === 'number' && Number.isFinite(c.usd)))) return false;
+  if (!(c.round === undefined || c.round === null || Number.isInteger(c.round))) return false;
+  return true;
+}
 
 /**
  * 한도 제안. → { maxRounds, maxUsd, callTimeoutMin } 각각 { value, fixed, basis(근거 한 줄) }
  * - task: 정규화한 작업(roles, limits, limitsFixed: 작업 파일에 적은 항목 — 제안하지 않고 그 값을 '작업 파일에 고정'으로)
  * - plan: 계획 반환({ rounds, size })
  * - history: { tasks: [{ id, calls: [{ role, kind, model, usd, startedAt, endedAt, round, status }] }], broken(읽을 수 없던 기록 수) }
+ *   깨진 호출 항목(usableCall이 아닌 것)은 빼고 그 건수를 근거에 적는다
  *   이 작업 자신은 넣지 않는다(지난 작업 기록만)
  * - spent: 이 작업이 이미 쓴 알려진 비용(계획 호출). 비용 한도는 작업 전체 합으로 보므로 더한다
  * 회차: 계획의 rounds(1~6).
@@ -36,8 +52,17 @@ const num1 = (x) => Math.round(x * 10) / 10;
  */
 export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0 }) {
   const fixed = new Set(task.limitsFixed || []);
-  const tasks = history.tasks || [];
-  const brokenNote = history.broken ? ` · 읽을 수 없는 기록 ${history.broken}건 뺌` : '';
+  // 깨진 호출 항목(null·필드 타입이 다른 것)은 그 항목만 빼고, 같은 기록의 유효한 호출은 그대로 쓴다
+  let badCalls = 0;
+  const tasks = (Array.isArray(history.tasks) ? history.tasks : [])
+    .filter((t) => t && typeof t === 'object')
+    .map((t) => {
+      const all = Array.isArray(t.calls) ? t.calls : [];
+      const calls = all.filter(usableCall);
+      badCalls += all.length - calls.length;
+      return { ...t, calls };
+    });
+  const brokenNote = (history.broken ? ` · 읽을 수 없는 기록 ${history.broken}건 뺌` : '') + (badCalls ? ` · 깨진 호출 항목 ${badCalls}건 뺌` : '');
   const out = {};
 
   // 회차
@@ -57,7 +82,7 @@ export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0 }
       codex.push(ROLE_KO[k] || k);
       continue;
     }
-    const same = tasks.flatMap((t) => (t.calls || []).filter((c) => c.kind === 'claude' && c.model === cfg.model && roleKey(c.role) === k).map((c) => ({ ...c, task: t.id })));
+    const same = tasks.flatMap((t) => t.calls.filter((c) => c.kind === 'claude' && c.model === cfg.model && roleKey(c.role) === k).map((c) => ({ ...c, task: t.id })));
     const costed = same.filter((c) => typeof c.usd === 'number' && Number.isFinite(c.usd));
     if (!costed.length) {
       // 일치 기록이 0건인 것과, 기록은 있으나 모두 비용이 없는 것을 구별해 적는다
@@ -90,7 +115,7 @@ export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0 }
   let count = 0;
   let cut = 0;
   for (const t of tasks) {
-    for (const c of t.calls || []) {
+    for (const c of t.calls) {
       if (c.kind === 'shell' || !models.has(c.model)) continue;
       // 끊긴 호출(interrupted)의 종료 시각은 복구 시각이라 실제 호출 시간이 아니다
       if (c.status === 'interrupted') {
@@ -117,18 +142,19 @@ export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0 }
 
 /**
  * 승인 본문의 한도 검사와 확정. given: { maxRounds?, maxUsd?, callTimeoutMin? } | undefined
- * → { ok: true, limits } | { ok: false, error }. 적지 않은 항목은 제안값, 고정 항목은 작업 파일 값(다른 값으로 바꾸려 하면 오류)
+ * → { ok: true, limits } | { ok: false, error }. given이 null·객체가 아니면, 개별 값이 null이면 오류. 적지 않은 항목은 제안값, 고정 항목은 작업 파일 값(다른 값으로 바꾸려 하면 오류)
  * spent: 이미 쓴 알려진 비용(계획 호출). 확정 비용 한도가 이보다 작으면 첫 구현 호출의 비용 검사(spent > maxUsd)에서 막히므로 오류
  */
 export function approveLimits(task, suggestion, given, { spent = 0 } = {}) {
-  if (given !== undefined && given !== null && (typeof given !== 'object' || Array.isArray(given))) return { ok: false, error: 'limits는 객체여야 함' };
+  // 키가 없으면(undefined) 제안값 그대로. null·객체가 아닌 값은 오류
+  if (given !== undefined && (given === null || typeof given !== 'object' || Array.isArray(given))) return { ok: false, error: `limits는 객체여야 함 (${JSON.stringify(given)})` };
   const g = given || {};
   for (const k of Object.keys(g)) if (!LIMIT_KEYS.includes(k)) return { ok: false, error: `limits.${k}: 알 수 없는 한도 (${LIMIT_KEYS.join(' | ')})` };
   const fixed = new Set(task.limitsFixed || []);
   const limits = {};
   for (const k of LIMIT_KEYS) {
     const v = g[k];
-    if (v === undefined || v === null) {
+    if (v === undefined) {
       limits[k] = fixed.has(k) ? task.limits[k] : (suggestion?.[k]?.value ?? task.limits[k]);
       continue;
     }

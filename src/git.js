@@ -60,12 +60,19 @@ function withIndexCopy(root, fn) {
  * 파일의 작업 트리 내용. exclude: 넣지 않을 저장소 상대 경로(그 아래 index 항목도 뺀다).
  * 무시 규칙에 걸린 exclude 경로는 add의 제외 pathspec으로 주지 않는다: git add가 무시된 경로를 가리키는 pathspec을 오류로 본다.
  * 그 아래 미추적 파일은 어차피 add -A가 올리지 않고, index 항목은 뒤의 rm --cached가 임시 index에서 뺀다(원본 index는 그대로).
+ * withIgnored: 무시 규칙에 걸린 미추적 파일도 경로와 내용으로 넣는다(add -f, 임시 index에만). 계획 호출 전후 비교용 — exclude와 함께 쓰지 않는다.
+ *   그 내용은 이 저장소의 객체로 저장된다(격리 사본에서만 쓴다).
  */
-export function snapshot(root, { exclude = [] } = {}) {
+export function snapshot(root, { exclude = [], withIgnored = false } = {}) {
+  if (withIgnored && exclude.length) throw new Error('snapshot: withIgnored와 exclude를 함께 쓸 수 없음');
   return withIndexCopy(root, (env) => {
     // 임시 index에서만 assume-unchanged 표시(소문자 태그)를 지운다: add -A가 그 파일의 실제 작업 트리 내용을 보게
     const assumed = git(root, ['ls-files', '-v', '-z'], { env }).stdout.split('\0').filter((l) => /^[a-z] /.test(l));
     if (assumed.length) git(root, ['update-index', '--no-assume-unchanged', '-z', '--stdin'], { env, input: assumed.map((l) => `${l.slice(2)}\0`).join('') });
+    if (withIgnored) {
+      git(root, ['add', '-A', '-f', '--', '.'], { env });
+      return git(root, ['write-tree'], { env }).stdout.trim();
+    }
     const ignored = ignoredSet(root, exclude, { noIndex: true });
     git(root, ['add', '-A', '--', '.', ...exclude.filter((p) => !ignored.has(p)).map((p) => `:(exclude,literal)${p}`)], { env });
     // -f: 임시 index에서만 빼므로, 스테이징 내용이 HEAD·작업 트리와 달라도(git rm의 안전 검사) 뺀다

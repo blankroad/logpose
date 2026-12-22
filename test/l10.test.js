@@ -6,7 +6,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readOnlyBoundary } from '../src/agents.js';
 import * as E from '../src/engine.js';
 import { approveLimits, suggestLimits } from '../src/limits.js';
 import { buildPrompt, validateResult } from '../src/prompts.js';
@@ -109,9 +108,9 @@ test('C8(a)·C2: roles.plan 있음 → 읽기 전용 계획 호출 하나 → PL
   const args = readArgs(s.env);
   assert.deepEqual(args.map((a) => a.role), ['plan']);
   const a = args[0];
-  // claude: 검증과 같은 도구 묶음(읽기 전용) + git 쓰기 거부
-  assert.equal(a.argv[a.argv.indexOf('--tools') + 1], 'Read,Bash,Glob,Grep');
-  assert.ok(a.argv.includes('--disallowedTools'));
+  // claude: 중재와 같은 읽기 도구 묶음(Bash 없음, L11)
+  assert.equal(a.argv[a.argv.indexOf('--tools') + 1], 'Read,Glob,Grep');
+  assert.ok(!a.argv.includes('--disallowedTools'));
   assert.ok(!a.argv.join(' ').includes('Edit'));
   assert.equal(a.argv[a.argv.indexOf('--model') + 1], 'claude-opus-5-5');
   assert.equal(a.cwd, fs.realpathSync(st.workspace));
@@ -543,52 +542,7 @@ test('C7: README와 SKILL이 계획 단계를 적는다', () => {
 });
 
 // ───────────── 수정 1차 ─────────────
-// F1: claude 계획은 검증과 같은 도구(Bash 포함)를 쓰되, Bash와 그 하위 프로세스의 격리 사본 쓰기는 읽기 전용 경계가 막는다
-test('F1·C2: 계획 호출이 격리 사본에 쓰려 해도(직접·하위 셸) 승인 전과 구현 시작 시점에 사본이 그대로', async () => {
-  const s0 = setup({});
-  const outside = path.join(s0.root, 'outside.txt'); // 사본 밖 쓰기는 막지 않는다: 가짜가 실제로 셸을 돌렸다는 증거
-  const sc = ready();
-  sc.plan = { result: planOk(), tryWrite: { 'plan-wrote.txt': 'x', 'src/x.txt': 'y' }, tryShell: `echo y > shell-wrote.txt; mkdir made-dir; rm -f README.md; echo z > "${outside}"` };
-  sc.impl = { ...sc.impl, ls: true };
-  fs.writeFileSync(process.env.FAKE_SCENARIO, JSON.stringify(sc));
-  const { id } = E.createTask(planTask(s0.repo), { dataDir: s0.dataDir });
-  const before = fs.readdirSync(load(s0.dataDir, id).workspace).sort();
-  let st = await E.runTask(id, { dataDir: s0.dataDir });
-  assert.equal(st.status, 'PLANNED', JSON.stringify(st.blocked));
-  const plan = readArgs(s0.env)[0];
-  assert.equal(plan.argv[plan.argv.indexOf('--tools') + 1], 'Read,Bash,Glob,Grep', '검증과 같은 도구 묶음');
-  assert.equal(fs.readFileSync(outside, 'utf8').trim(), 'z', '하위 셸이 실제로 돌았다');
-  assert.deepEqual(fs.readdirSync(st.workspace).sort(), before, '승인 전: 사본 변경 없음');
-  E.approveTask(id, {}, { dataDir: s0.dataDir });
-  st = await E.runTask(id, { dataDir: s0.dataDir });
-  assert.equal(st.status, 'READY', JSON.stringify(st.blocked));
-  const impl = readArgs(s0.env).find((a) => a.role === 'impl');
-  assert.deepEqual(impl.ls, before, '구현 시작 시점: 사본 변경 없음');
-});
-
-test('F1·C2: 읽기 전용 경계를 준비할 수 없으면 계획 호출은 BLOCKED, 다시 시도로 이어 간다', async () => {
-  const s = setup(ready());
-  const keep = { a: process.env.LOGPOSE_SANDBOX_EXEC, b: process.env.LOGPOSE_BWRAP };
-  process.env.LOGPOSE_SANDBOX_EXEC = path.join(s.root, 'no-sandbox-exec');
-  process.env.LOGPOSE_BWRAP = path.join(s.root, 'no-bwrap');
-  let st;
-  const { id } = E.createTask(planTask(s.repo), { dataDir: s.dataDir });
-  try {
-    st = await E.runTask(id, { dataDir: s.dataDir });
-  } finally {
-    for (const [k, v] of [['LOGPOSE_SANDBOX_EXEC', keep.a], ['LOGPOSE_BWRAP', keep.b]]) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-  assert.equal(st.status, 'BLOCKED');
-  assert.equal(st.blocked.code, 'agent');
-  assert.equal(st.blocked.role, 'plan');
-  assert.match(st.blocked.reason, /읽기 전용 경계를 준비할 수 없음/);
-  assert.deepEqual(readArgs(s.env), [], '경계 없이 에이전트를 띄우지 않는다');
-  st = await E.retryTask(id, { dataDir: s.dataDir });
-  assert.equal(st.status, 'PLANNED', JSON.stringify(st.blocked));
-});
+// F1(읽기 전용 경계)은 L11에서 걷어냄: 계획 역할에 Bash가 없고, 사본 변경은 엔진이 호출 뒤 확인한다 (test/l11.test.js)
 
 // F2: 손상된 과거 상태 기록이 정상 작업의 목록·재시작·승인·중단을 막지 않는다
 test('F2·C4: 손상된 상태 파일이 있어도 목록·재시작 뒤 PLANNED 유지·승인·중단이 되고, 그 작업 직접 조회는 오류', async () => {
@@ -708,66 +662,7 @@ test('F5·C3: 같은 역할·모델 기록이 모두 비용 없음이면 그 건
 });
 
 // ───────────── 수정 2차 ─────────────
-/** 쓰기를 막지 않는 가짜 경계 도구: 경계 인수(-p 프로필 / bwrap의 -- 앞)를 버리고 명령을 그대로 실행한다 */
-function leakySandbox(root) {
-  const p = path.join(root, 'leaky-sandbox');
-  fs.writeFileSync(p, '#!/bin/sh\nif [ "$1" = "-p" ]; then shift 2; else while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done; shift; fi\nexec "$@"\n');
-  fs.chmodSync(p, 0o755);
-  return p;
-}
-async function withSandboxEnv(tool, fn) {
-  const keep = { a: process.env.LOGPOSE_SANDBOX_EXEC, b: process.env.LOGPOSE_BWRAP };
-  process.env.LOGPOSE_SANDBOX_EXEC = tool;
-  process.env.LOGPOSE_BWRAP = tool;
-  try {
-    return await fn();
-  } finally {
-    for (const [k, v] of [['LOGPOSE_SANDBOX_EXEC', keep.a], ['LOGPOSE_BWRAP', keep.b]]) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
-
-// F6: 시험 쓰기는 실행마다 새로 만든 디렉터리 안에서 하고, 기존 파일은 건드리지 않는다
-test('F6·C2: 이전 확인용 이름의 파일이 있어도 경계가 준비되고 그 파일 내용이 보존되며, 검사 디렉터리는 남지 않는다', () => {
-  const root = tmpdir();
-  const ws = path.join(root, 'ws');
-  fs.mkdirSync(ws);
-  const old = path.join(ws, `.logpose-ro-probe-${process.pid}`);
-  fs.writeFileSync(old, '사용자 파일');
-  fs.mkdirSync(path.join(ws, '.logpose-ro-probe-keep'));
-  fs.writeFileSync(path.join(ws, '.logpose-ro-probe-keep', 'probe'), '그대로');
-  const before = fs.readdirSync(ws).sort();
-  const b = readOnlyBoundary(ws);
-  assert.equal(b.error, undefined, b.error);
-  assert.equal(typeof b.wrap, 'function');
-  assert.equal(fs.readFileSync(old, 'utf8'), '사용자 파일');
-  assert.equal(fs.readFileSync(path.join(ws, '.logpose-ro-probe-keep', 'probe'), 'utf8'), '그대로');
-  assert.deepEqual(fs.readdirSync(ws).sort(), before, '이번 검사가 만든 디렉터리만 지운다');
-});
-
-test('F6·C2: 경계가 쓰기를 막지 못하면 오류(만든 디렉터리만 지움), 계획 호출은 BLOCKED, 다시 시도로 이어 간다', async () => {
-  const s = setup(ready());
-  const tool = leakySandbox(s.root);
-  const ws = path.join(s.root, 'ws');
-  fs.mkdirSync(ws);
-  fs.writeFileSync(path.join(ws, `.logpose-ro-probe-${process.pid}`), '사용자 파일');
-  const before = fs.readdirSync(ws).sort();
-  const b = await withSandboxEnv(tool, () => readOnlyBoundary(ws));
-  assert.match(b.error, /격리 사본 쓰기를 막지 못함/);
-  assert.equal(fs.readFileSync(path.join(ws, `.logpose-ro-probe-${process.pid}`), 'utf8'), '사용자 파일');
-  assert.deepEqual(fs.readdirSync(ws).sort(), before);
-
-  const { id } = E.createTask(planTask(s.repo), { dataDir: s.dataDir });
-  let st = await withSandboxEnv(tool, () => E.runTask(id, { dataDir: s.dataDir }));
-  assert.equal(st.status, 'BLOCKED');
-  assert.equal(st.blocked.role, 'plan');
-  assert.match(st.blocked.reason, /읽기 전용 경계를 준비할 수 없음: .*막지 못함/);
-  assert.deepEqual(readArgs(s.env), [], '경계 없이 에이전트를 띄우지 않는다');
-  st = await E.retryTask(id, { dataDir: s.dataDir });
-  assert.equal(st.status, 'PLANNED', JSON.stringify(st.blocked));
-});
+// F6(경계 시험 쓰기)은 L11에서 걷어냄
 
 // F7: A 승인 응답이 늦게 와도 그 사이 B에서 고친 값은 남는다
 test('F7·C6: A 승인 응답을 기다리는 사이 B로 옮겨 회차를 6으로 고치면, A 응답 뒤에도 B의 화면과 승인 요청이 6', async () => {
