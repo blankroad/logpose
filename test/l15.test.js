@@ -7,9 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { claudeArgs, codexArgs } from '../src/agents.js';
 import * as D from '../src/derive.js';
-import { abortTask, createTask, gitBashFor, raiseLimits, runTask } from '../src/engine.js';
-import { digestTracker, toLines } from '../src/events.js';
-import { SUM_INPUT_MAX, SUM_MAX, buildSumPrompt, validateSum } from '../src/prompts.js';
+import { abortTask, createTask, gitBashFor, raiseLimits, lifecycle, runTask } from '../src/engine.js';
+import { digestTracker, resultLines, toLines } from '../src/events.js';
+import { SUM_ASK, SUM_INPUT_MAX, SUM_MAX, buildSumPrompt, validateSum } from '../src/prompts.js';
 import { startServer } from '../src/server.js';
 import { suggestLimits } from '../src/limits.js';
 import { callPath, load, save } from '../src/store.js';
@@ -149,7 +149,7 @@ const cl = (o) => JSON.stringify(o);
 const bashUse = (id, command, description) => cl({ type: 'assistant', timestamp: '2026-12-23T01:02:03.000Z', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command, description } }] } });
 const toolRes = (id, content, isError = false) => cl({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content }] } });
 
-test('C3: 활동 재료 — Bash 설명, 실패의 끝줄, 성공한 결과의 끝 1~2줄, 메모. 결과가 오면 새 활동으로 다시 센다', () => {
+test('C3: 활동 재료 — Bash 설명, 실패·성공한 명령 결과의 요점, 메모. 결과가 오면 새 활동으로 다시 센다', () => {
   const WS = '/work/T-9';
   const d = digestTracker({ root: WS, home: '/home/u' });
   const lines = toLines(
@@ -169,7 +169,7 @@ test('C3: 활동 재료 — Bash 설명, 실패의 끝줄, 성공한 결과의 �
   assert.equal(b1.desc, 'Run full test suite, show failures');
   assert.equal(b1.out, '# pass 2 / # fail 0');
   const b2 = xs.find((x) => x.desc === '격리 사본 파일 정리');
-  assert.equal(b2.fail, 'ValueError: bad');
+  assert.equal(b2.fail, 'File "x.py" / ValueError: bad');
   assert.ok(xs.some((x) => x.kind === 'memo' && x.target === '이제 C2 시험을 고친다'));
   assert.ok(xs.some((x) => x.kind === 'edit' && x.target === 'src/a.js'));
   const seq = d.seq;
@@ -197,7 +197,7 @@ test('C3: 요약 입력은 크기 상한 안 — 수천 줄 기록이어도 넘�
   assert.match(p, /한국어로 쓴다/);
   assert.match(p, /기록에 없는 것은 쓰지 않는다/);
   assert.match(p, /충족·미충족을 판정하지 않는다/);
-  assert.match(p, new RegExp(`${SUM_MAX.now}자 이내`));
+  assert.match(p, new RegExp(`${SUM_ASK.now}자 이내`));
   assert.match(p, /도구를 쓰지 않/);
   // 구현·수정이 아닌 호출은 조건 줄을 비운다
   assert.match(buildSumPrompt({ task, round: 1, role: 'rev1', call: 4, items: [] }), /conditions: 빈 배열/);
@@ -219,7 +219,7 @@ test('C3: 요약 에이전트는 도구가 없다 — claude는 --tools ""만(�
 
 test('C3: validateSum — done 최근 6개, 항목별 길이 상한, 모르는 조건 id·중복 버림, 형식이 틀리면 ok:false, 구현·수정이 아니면 조건 비움', () => {
   const task = taskFile('/r');
-  const long = '가'.repeat(100);
+  const long = '가'.repeat(150);
   const out = {
     now: long,
     why: long + long,
@@ -353,8 +353,8 @@ const SUM = (over = {}) => ({
   why: '검사에서 C2 시험이 실패해 로그를 읽고 있다',
   done: [
     { at: '10:01', title: '구조 파악', text: '저장소를 읽었다' },
-    { at: '10:07', title: '시험 실행', text: '전체 시험을 돌렸다' },
     { at: '10:04', title: '시험 작성', text: 'C1 시험을 썼다' },
+    { at: '10:07', title: '시험 실행', text: '전체 시험을 돌렸다' },
   ],
   conditions: [{ id: 'C1', text: 'c1 시험을 쓰는 중' }],
   ...over,
@@ -557,25 +557,23 @@ test('C8: README와 SKILL.md가 sum 역할(선택, 하는 일, 비용, 판정에
 
 // ───────────── 수정 1차 ─────────────
 
-test('FIX-1·C4: 요약 비용은 표시 합계에만 — 형식 오류 요약의 알려진 비용으로 표시 합계가 한도를 넘어도 다음 본 호출이 시작된다', async () => {
-  const r = await run(base({ impl: { result: implOk(), ticks: ticks(3, 100), sleepMs: 200, usd: 0.01 }, rev1: { result: allMet(), usd: 0.01 }, rev2: { result: allMet(), usd: 0.01 }, med: { result: medNone(), usd: 0.01 }, sum: { result: { now: 1, why: [], done: {}, conditions: null }, usd: 2 } }), {
+test('C7: 요약 비용도 비용 한도에 든다 — 합계가 한도를 넘으면 다음 본 호출 전에 비용 한도로 멈춘다', async () => {
+  const r = await run(base({ impl: { result: implOk(), ticks: ticks(3, 100), sleepMs: 200, usd: 0.01 }, sum: { result: { now: 1, why: [], done: {}, conditions: null }, usd: 2 } }), {
     over: { limits: { maxRounds: 1, maxUsd: 1, callTimeoutMin: 1 } },
   });
-  assert.equal(r.st.status, 'READY', JSON.stringify(r.st.blocked));
-  assert.deepEqual(r.st.calls.map((c) => c.role), ['impl', 'check', 'rev1', 'rev2', 'med'], '다음 본 호출들이 모두 시작됨');
+  assert.equal(r.st.status, 'BLOCKED');
+  assert.equal(r.st.blocked.code, 'budget', JSON.stringify(r.st.blocked));
+  assert.match(r.st.blocked.reason, /\$2\.01가 한도 \$1를 넘음/);
   const impl = r.st.calls[0];
   assert.match(impl.sumError, /형식 오류/);
   assert.equal(impl.sumUsd, 2, '형식 오류여도 알려진 비용은 남긴다');
-  assert.ok(D.callUsd(r.st) <= 1, '본 호출 비용은 한도 안');
   const d = V.taskDetail(r.st);
-  assert.ok(d.usd > r.st.task.limits.maxUsd, '표시 합계는 한도를 넘음');
-  assert.ok(Math.abs(d.usd - (D.callUsd(r.st) + 2)) < 1e-9, '표시 합계에 요약 비용 포함');
-  assert.equal(d.sumUsd, 2);
+  assert.ok(Math.abs(d.usd - 2.01) < 1e-9, '화면 합계와 한도 검사가 같은 금액을 본다');
   assert.match(text(R.header(d)), /\(요약 \$2\.00\)/);
-  assert.equal(r.sums.length, 1, '쓴 비용(요약 포함)이 한도를 넘은 뒤에는 새 요약을 시작하지 않는다');
+  assert.equal(r.sums.length, 1, '쓴 비용이 한도를 넘은 뒤에는 새 요약을 시작하지 않는다');
 });
 
-test('FIX-1·C4: 한도 올리기·승인 검사도 본 호출 비용만 본다', async () => {
+test('C7: 한도 올리기 검사도 요약 비용을 더한 합을 본다', async () => {
   const root = tmpdir();
   const repo = makeRepo(path.join(root, 'repo'));
   const env = setupFake(root, base({ impl: { result: implOk(), usd: 0.5 }, rev1: { result: allMet(), usd: 0.6 } }));
@@ -583,12 +581,14 @@ test('FIX-1·C4: 한도 올리기·승인 검사도 본 호출 비용만 본다'
   const { id } = createTask(tf, { dataDir: env.LOGPOSE_DATA });
   let st = await runTask(id, { dataDir: env.LOGPOSE_DATA });
   assert.equal(st.blocked?.code, 'budget', JSON.stringify(st.blocked));
-  // 끝난 호출에 요약 비용을 얹어도(표시 합계 $3.11) 본 호출 비용 $1.11 이상인 한도로 올릴 수 있다
   const saved = load(env.LOGPOSE_DATA, id);
   saved.calls[0].sumUsd = 2;
   save(env.LOGPOSE_DATA, saved);
-  st = raiseLimits(id, { maxUsd: 1.5 }, { dataDir: env.LOGPOSE_DATA });
-  assert.equal(st.task.limits.maxUsd, 1.5);
+  const spent = D.spentUsd(saved);
+  assert.ok(spent > 3);
+  assert.throws(() => raiseLimits(id, { maxUsd: 1.5 }, { dataDir: env.LOGPOSE_DATA }), /이미 쓴 비용/);
+  st = raiseLimits(id, { maxUsd: 4 }, { dataDir: env.LOGPOSE_DATA });
+  assert.equal(st.task.limits.maxUsd, 4);
 });
 
 test('FIX-2·C4: Windows에서 Git Bash가 없어도 본 역할이 모두 codex이고 sum만 claude면 본 호출이 시작되고, 그 요약만 건너뛴다', async () => {
@@ -896,7 +896,7 @@ test('FIX-9·C7: 본 호출 종료 뒤 확인된 요약 비용도 원래 호출�
   assert.ok(Math.abs(sumTotal(saved) - 0.007 * log.started) < 1e-9, `${sumTotal(saved)} / ${log.started}회`);
   const d = V.taskDetail(saved);
   assert.ok(Math.abs(d.sumUsd - sumTotal(saved)) < 1e-9);
-  assert.ok(Math.abs(d.usd - (D.callUsd(saved) + sumTotal(saved))) < 1e-9);
+  assert.ok(Math.abs(d.usd - (saved.calls.reduce((a, c) => a + (c.usd ?? 0), 0) + sumTotal(saved))) < 1e-9);
   assert.deepEqual(saved.calls.map((c) => c.role), ['impl', 'check', 'rev1', 'rev2', 'med'], '호출 목록은 늘지 않는다');
 });
 
@@ -929,4 +929,131 @@ test('FIX-9·C7: 실행이 끝난 뒤 온 요약 비용은 저장된 최신 상�
   assert.equal(saved.calls.find((c) => c.role === 'impl').sumUsd, 0.007, '원래 호출에 비용만');
   assert.equal(saved.calls.find((c) => c.role === 'impl').summary, undefined, '문구는 버린다');
   assert.ok(Math.abs(sumTotal(saved) - 0.007 * log.started) < 1e-9);
+});
+
+// ───────────── 가져온 뒤 고침 ─────────────
+
+test('C3: 명령 결과의 요점 — 실패한 시험이 여럿이면 끝 2줄이 아니라 서로 다른 실패를 모두 넘기고 개수를 적는다', () => {
+  // 실제 기록의 모양: 실패 수 줄 없이 ✖ 줄만 남긴 출력. 끝에 같은 실패가 한 번 더 나온다
+  const fails = ['가 시험', '나 시험', '다 시험', '라 시험'];
+  const spec = [...fails.map((x) => `✖ ${x} (12.5ms)`), '✔ 마 시험 (1ms)', '✖ failing tests:', ...fails.map((x) => `✖ ${x} (12.5ms)`)].join('\n');
+  const r = resultLines(spec);
+  assert.match(r, /^실패 줄 4개 \/ /);
+  for (const x of fails) assert.equal(r.split(`✖ ${x}`).length, 2, `${x}는 한 번`);
+  assert.doesNotMatch(r, /마 시험|failing tests/);
+  // 수 줄은 뒤에 다른 줄이 이어져도 남는다
+  assert.equal(resultLines('ok\nℹ tests 9\nℹ pass 8\nℹ fail 1\nℹ cancelled 0\nℹ todo 0\ntime 1s'), 'ℹ tests 9 / ℹ pass 8 / ℹ fail 1 / ℹ cancelled 0 / ℹ todo 0 / time 1s');
+  assert.match(resultLines(Array.from({ length: 20 }, (_, i) => `not ok ${i} - x${i}`).join('\n')), /^실패 줄 20개 중 6개/);
+  assert.equal(resultLines('a\nb\nc'), 'b / c');
+  assert.equal(resultLines(''), '');
+  // 실패로 끝난 명령(종료 코드 1)도 요점이 요약 재료에 들어간다. 읽은 파일의 내용은 넣지 않는다
+  const d = digestTracker();
+  d.push(toLines([bashUse('b1', 'npm test', '전체 시험'), toolRes('b1', `${spec}\nExit code 1`, true)].join('\n')));
+  assert.match(d.since(0)[0].fail, /실패 줄 4개.*라 시험/);
+  d.push(toLines([cl({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: '/r/a.js' } }] } }), toolRes('r1', '✖ 파일 안의 글\n끝')].join('\n')));
+  const read = d.since(0).find((x) => x.kind === 'read');
+  assert.equal(read.out, undefined);
+});
+
+test('C2: 출력 없이 끝난 명령도 새 활동이다 — 완료와 종료 코드를 남겨 다음 요약이 시작된다', async () => {
+  const ev = (type, item) => cl({ type, item: { id: 'c1', type: 'command_execution', command: 'npm test > test.log 2>&1', ...item } });
+  const begin = ev('item.started', {});
+  const end = ev('item.completed', { exit_code: 0, aggregated_output: '', status: 'completed' });
+  const dir = tmpdir();
+  const log = path.join(dir, 'x.log');
+  fs.writeFileSync(log, `${begin}\n`);
+  const c = { n: 1, status: 'running', usd: null };
+  const st = { task: taskFile('/r'), calls: [c] };
+  const prompts = [];
+  const s = new Summarizer({ st, c, role: 'impl', round: 1, cfg: SUM_ROLE, logFile: log, files: (k) => ({ prompt: path.join(dir, `s${k}.p`) }), save() {}, timing: { gapMs: 10, firstMs: 0, pollMs: 10 }, run: async ({ prompt }) => (prompts.push(prompt), { usd: 0.001, output: sumResult({ now: `요약 ${prompts.length}` }) }) }).start();
+  try {
+    await waitFor(() => c.summary?.now === '요약 1');
+    await sleep(100);
+    assert.equal(prompts.length, 1, '새 활동이 없으면 다시 부르지 않는다');
+    fs.appendFileSync(log, `${end}\n`);
+    await waitFor(() => c.summary?.now === '요약 2');
+    assert.match(prompts[1], /실행 npm test > test\.log.* → 끝남 \(종료 코드 0\)/);
+  } finally {
+    s.stop();
+  }
+});
+
+test('C4: 터미널이 닫혀 SIGHUP을 받으면 serve가 돌던 요약 프로세스와 함께 끝난다', { skip: process.platform === 'win32' }, async () => {
+  const root = tmpdir();
+  const repo = makeRepo(path.join(root, 'repo'));
+  const env = setupFake(root, base({ impl: { result: implOk(), ticks: ticks(2, 50), sleepMs: 20_000 }, sum: { result: sumResult(), sleepMs: 20_000 } }));
+  // 서버 경로의 첫 요약은 30초 뒤다: 시험에서만 대기를 없애는 준비 모듈을 먼저 읽힌다
+  const pre = path.join(root, 'fast.mjs');
+  fs.writeFileSync(pre, `import { Summarizer } from ${JSON.stringify(new URL('../src/summary.js', import.meta.url).href)};\nconst start = Summarizer.prototype.start;\nSummarizer.prototype.start = function () { this.firstMs = 0; this.pollMs = 25; return start.call(this); };\n`);
+  const srv = spawn(process.execPath, ['--import', pre, path.join(ROOT, 'bin', 'logpose.js'), 'serve', '--port', '0'], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
+  let main = null;
+  try {
+    let out = '';
+    srv.stdout.on('data', (b) => (out += b));
+    const url = await waitFor(() => /logpose: (http\S+)/.exec(out)?.[1]);
+    const tf = taskFile(repo);
+    tf.roles = { ...tf.roles, sum: SUM_ROLE };
+    const res = await fetch(`${url}/api/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-todo-client': '1' }, body: JSON.stringify(tf) });
+    assert.ok(res.ok, await res.clone().text());
+    const { id } = await res.json();
+    const { pid } = await waitFor(() => readArgs(env.FAKE_ARGS).find((a) => a.role === 'sum' && a.pid));
+    main = load(env.LOGPOSE_DATA, id).calls[0].pgid;
+    assert.ok(alive(pid));
+    srv.kill('SIGHUP');
+    await waitFor(() => srv.exitCode !== null || srv.signalCode !== null, 5_000);
+    assert.equal(srv.exitCode, 0, '정리를 거쳐 끝난다');
+    await waitFor(() => !alive(pid), 5_000);
+  } finally {
+    srv.kill('SIGKILL');
+    // 본 호출은 다음 시작의 재시작 정리에 맡기는 것이 지금 동작이라, 시험이 직접 끝낸다
+    if (main) {
+      try {
+        process.kill(-main, 'SIGKILL');
+      } catch {}
+    }
+  }
+});
+
+test('C7: 다시 시도가 도는 중에 온 지난 실행의 요약 비용은 원래 호출에 한 번 남는다 — 새 실행의 저장이 지우지 않는다', async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const { log, run: sumRun } = lateSum(() => gate);
+  const root = tmpdir();
+  const repo = makeRepo(path.join(root, 'repo'));
+  const env = setupFake(root, base({ impl: { result: { ...implOk(), blocked: true, blockedReason: '막힘' }, ticks: ticks(2, 50), sleepMs: 300, usd: 0.01 } }));
+  const tf = taskFile(repo);
+  tf.roles = { ...tf.roles, sum: SUM_ROLE };
+  const { id } = createTask(tf, { dataDir: env.LOGPOSE_DATA });
+  const life = lifecycle();
+  const first = await runTask(id, { dataDir: env.LOGPOSE_DATA, life, sumTiming: { ...FAST, firstMs: 100 }, sumRun });
+  assert.equal(first.status, 'BLOCKED');
+  assert.equal(log.started, 1);
+  assert.equal(log.resolved.length, 0);
+  // 같은 서버에서 다시 시도: 새 구현 호출이 도는 동안 지난 요약의 비용이 온다
+  fs.writeFileSync(env.FAKE_SCENARIO, JSON.stringify(base({ impl: { result: implOk(), sleepMs: 800, usd: 0.01 } })));
+  const p = runTask(id, { dataDir: env.LOGPOSE_DATA, life, sumTiming: { ...FAST, firstMs: 60_000 }, sumRun });
+  await waitFor(() => load(env.LOGPOSE_DATA, id).calls.some((c) => c.n > first.calls.at(-1).n && c.status === 'running'));
+  release();
+  await waitFor(() => log.resolved.length === 1);
+  const st = await p;
+  assert.equal(st.status, 'READY', JSON.stringify(st.blocked));
+  const saved = load(env.LOGPOSE_DATA, id);
+  assert.equal(saved.calls[0].sumUsd, 0.007, '원래 호출에 한 번');
+  assert.equal(saved.calls[0].summary, undefined, '문구는 옮기지 않는다');
+  assert.ok(Math.abs(sumTotal(saved) - 0.007) < 1e-9);
+});
+
+test('C5: 자정을 넘긴 한 일도 최근이 위 — HH:MM으로 정렬하지 않는다', () => {
+  const d = liveDetail(['rev1'], { rev1: SUM({ done: [{ at: '23:59', title: '먼저 한 일', text: 'x' }, { at: '00:01', title: '나중 한 일', text: 'y' }] }) });
+  const t = text(R.nowCalls(d));
+  assert.ok(t.indexOf('나중 한 일') < t.indexOf('먼저 한 일'));
+});
+
+test('C3·C6: 요약 문구 — 이름 대신 하는 일을 쓰라고 지시하고, 요청 길이보다 상한이 넉넉하며, 조건 줄은 줄바꿈해 다 보인다', () => {
+  const p = buildSumPrompt({ task: taskFile('/r'), round: 1, role: 'impl', call: 1, items: [] });
+  assert.match(p, /파일·함수·변수·시험 이름과 경로·명령어·코드 조각을 쓰지 않는다/);
+  assert.match(p, /숫자는 기록에 적힌 것만/);
+  for (const k of Object.keys(SUM_ASK)) assert.ok(SUM_MAX[k] >= SUM_ASK[k] * 1.5, k);
+  const css = fs.readFileSync(path.join(ROOT, 'ui', 'style.css'), 'utf8');
+  assert.doesNotMatch(/ul\.clist \.cnote \{([^}]*)\}/.exec(css)[1], /nowrap|ellipsis/);
 });

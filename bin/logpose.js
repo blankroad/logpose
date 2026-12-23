@@ -48,6 +48,7 @@ async function main(argv) {
         const stop = () => srv.close().then(resolve);
         process.once('SIGINT', stop);
         process.once('SIGTERM', stop);
+        process.once('SIGHUP', stop); // 터미널 창을 닫을 때: 별도 프로세스 그룹인 진행 요약이 남지 않게 같은 정리를 거친다
       });
       return 0;
     }

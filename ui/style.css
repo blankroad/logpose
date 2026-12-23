@@ -318,7 +318,7 @@ ul.clist .cx[open] > summary { white-space: normal; overflow-wrap: anywhere; }
 ul.clist .cx[open] > summary.two { display: block; -webkit-line-clamp: unset; }
 ul.clist .cx > .full { margin-top: 4px; font-size: 13px; color: var(--sub); overflow-wrap: anywhere; }
 ul.clist .v { font-size: 12px; white-space: nowrap; }
-ul.clist .cnote { grid-column: 2 / -1; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: -2px; }
+ul.clist .cnote { grid-column: 2 / -1; color: var(--sub); line-height: 1.45; overflow-wrap: anywhere; margin-top: -2px; }
 .csum .cnote-hint { margin-top: 6px; }
 .v.ok { color: var(--ok); } .v.bad { color: var(--bad); } .v.wait { color: var(--faint); } .v.run { color: var(--run); }
 .decide { padding: 10px 12px; border-radius: 6px; background: var(--soft); border: 1px solid var(--line); }

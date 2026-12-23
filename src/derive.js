@@ -148,9 +148,7 @@ const ms = (c) => (c.startedAt && c.endedAt ? Date.parse(c.endedAt) - Date.parse
 const sumUsd = (calls) => calls.reduce((s, c) => s + (typeof c.usd === 'number' ? c.usd : 0), 0);
 /** 진행 요약(sum 역할)에 쓴 비용 합: 호출 기록마다 sumUsd */
 const summaryUsd = (calls) => calls.reduce((s, c) => s + (typeof c.sumUsd === 'number' ? c.sumUsd : 0), 0);
-/** 본 호출(계획·구현·수정·검증·중재·검사)에 쓴 알려진 비용 합: 본 작업의 비용 한도 검사는 이것만 본다(요약 비용이 흐름을 막지 않게) */
-export const callUsd = (st) => sumUsd(st.calls);
-/** 작업이 쓴 알려진 비용 합(화면·lp status의 합계): 본 호출 비용 + 진행 요약 비용 */
+/** 작업이 쓴 알려진 비용 합(화면·lp status의 합계, 비용 한도 검사): 본 호출 비용 + 진행 요약 비용 */
 export const spentUsd = (st) => sumUsd(st.calls) + summaryUsd(st.calls);
 const statusMap = (rows) => Object.fromEntries(rows.map((x) => [x.id, x.status]));
 

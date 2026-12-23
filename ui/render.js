@@ -439,12 +439,8 @@ function feedLines(feed) {
 }
 const COUNT_KO = [['read', '읽기'], ['search', '검색'], ['edit', '수정'], ['run', '실행']];
 
-/** 진행 요약의 지금까지 한 일: 최근이 위 (시각 HH:MM 내림차순, 같으면 받은 순서의 뒤가 위) */
-const recentFirst = (done) =>
-  (done || [])
-    .map((x, i) => [x, i])
-    .sort(([a, i], [b, j]) => (String(b.at) < String(a.at) ? -1 : String(b.at) > String(a.at) ? 1 : j - i))
-    .map(([x]) => x);
+/** 진행 요약의 지금까지 한 일: 최근이 위 — 받은 시간순을 뒤집는다 (날짜 없는 HH:MM으로 정렬하면 자정을 넘긴 순서가 틀린다) */
+const recentFirst = (done) => [...(done || [])].reverse();
 
 /**
  * 진행 요약 칸: 지금 하는 일(큰 글자) · 사정 · 지금까지 한 일(최근이 위). 원래 기록(메모·활동 줄)은 '원래 기록 보기'로 접는다(data-key raw:<호출 번호> — 펼친 상태는 다시 그려도 남는다)

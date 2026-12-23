@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { runAgent } from './agents.js';
-import { callUsd, conditionRound, goalOf } from './derive.js';
+import { conditionRound, goalOf, spentUsd } from './derive.js';
 import { approveLimits, suggestLimits } from './limits.js';
 import { compareLint, violationLines } from './lint.js';
 import * as G from './git.js';
@@ -222,12 +222,16 @@ class Runner {
 
   /**
    * 진행 요약 비용을 원래 호출의 요약 소계(sumUsd)에 한 번 더한다. 실행 중이면 지금 상태의 그 호출만 갱신해 저장하고,
-   * 실행이 끝났으면 저장된 최신 상태를 읽어 그 호출에 비용만 병합한다(이 실행의 지난 상태로 덮어쓰지 않는다)
+   * 실행이 끝났으면 같은 작업을 다시 돌리는 Runner(life.live)의 상태에 더한다 — 저장 파일에만 더하면 그 Runner의 다음 저장이 지운다.
+   * 도는 Runner가 없으면 저장된 최신 상태를 읽어 그 호출에 비용만 병합한다(이 실행의 지난 상태로 덮어쓰지 않는다)
    */
   addSumCost(c, usd) {
-    if (!this.finished) {
-      c.sumUsd = (c.sumUsd ?? 0) + usd;
-      this.save();
+    const R = this.finished ? this.life?.live?.get(this.st.id) : this;
+    if (R) {
+      const x = R.call(c.n);
+      if (!x) return;
+      x.sumUsd = (x.sumUsd ?? 0) + usd;
+      R.save();
       return;
     }
     const cur = S.load(this.dir, this.st.id);
@@ -285,7 +289,7 @@ class Runner {
   async planStep() {
     const { st } = this;
     if (st.plan?.call == null) await this.agentStep({ n: 0 }, 'plan');
-    const spent = st.calls.reduce((s, x) => s + (typeof x.usd === 'number' ? x.usd : 0), 0);
+    const spent = spentUsd(st);
     st.plan.suggestion = suggestLimits({ task: st.task, plan: st.plan.result, history: limitHistory(this.dir, st.id), spent });
     this.save();
     return 'PLANNED';
@@ -399,8 +403,8 @@ class Runner {
     let formatErrors = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       this.checkAbort();
-      // 본 호출 비용만 본다: 진행 요약 비용은 화면 합계에만 들어가고 다음 호출을 막지 않는다
-      const spent = callUsd(st);
+      // 진행 요약 비용도 한도에 든다 (화면 합계와 같은 금액으로 판단)
+      const spent = spentUsd(st);
       if (spent > st.task.limits.maxUsd) {
         throw blockErr('budget', `알려진 비용 합 $${Number(spent.toFixed(7))}가 한도 $${st.task.limits.maxUsd}를 넘음 (${role} 호출 전)`, { round: round.n, role });
       }
@@ -1122,7 +1126,7 @@ export function approveTask(id, { limits, goal, answers } = {}, { dataDir } = {}
   // 계획에 목표가 없는 이전 기록은 본문 goal이 없으면 목표 없이 승인(지금과 같다)
   const finalGoal = typeof goal === 'string' ? goal.trim() : typeof pr.goal === 'string' && pr.goal.trim() ? pr.goal : null;
   // 이미 쓴 비용(계획 호출): 확정 비용 한도가 첫 구현 호출의 비용 검사를 통과해야 한다
-  const spent = callUsd(st);
+  const spent = spentUsd(st);
   const r = approveLimits(st.task, st.plan?.suggestion, limits, { spent });
   if (!r.ok) throw new ApproveError(r.error);
   st.task.limits = r.limits;
@@ -1166,7 +1170,7 @@ export function raiseLimits(id, limits, { dataDir } = {}) {
     to[k] = v;
   }
   if (to.maxUsd !== undefined) {
-    const spent = callUsd(st);
+    const spent = spentUsd(st);
     if (spent > to.maxUsd) throw new ApproveError(`limits.maxUsd: $${to.maxUsd}는 이미 쓴 비용 $${Number(spent.toFixed(7))}보다 작아 첫 호출 전에 다시 막힘 — 그 이상이어야 함`);
   }
   if (!Object.keys(to).length) return st;

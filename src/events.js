@@ -45,14 +45,42 @@ function claudeAct(b) {
   };
 }
 
-/** 성공한 결과의 끝 1~2줄 (진행 요약의 재료: 시험 결과 줄 따위). 없으면 '' */
-const lastLines = (s, n = 2) =>
-  String(s || '')
+// 명령 결과에서 진행 요약에 넘길 줄: 시험 하나의 실패(✖, not ok, FAIL), 시험 수(# pass 9, 3 failed), 오류 첫머리
+const FAIL_LINE = /^(?:[✖✗✘]|not ok\b|FAIL(?:ED)?\b|--- FAIL\b)/;
+const COUNT_LINE = /^(?:[ℹ#]\s*)?(?:tests|pass|fail|cancelled)\s+\d+$|\b\d+ (?:passed|failed|passing|failing)\b/i;
+const ERROR_LINE = /^(?:\w*(?:Error|Exception)\b.*:|error(?:\[\w+\])?:|fatal:)/;
+const RESULT_FAILS = 6;
+const RESULT_MAX = 700;
+
+/**
+ * 명령 결과의 요점 (진행 요약의 재료): 끝 2줄 + 시험 수 줄 + 실패한 시험 줄(같은 시험은 한 번, 최대 6개) + 오류 첫머리 2줄, 나온 순서대로 ' / '로 잇는다.
+ * 끝줄만 넘기면 요약이 실패 수를 틀리게 센다. 실패 줄이 있으면 서로 다른 실패 줄이 몇 개인지 앞에 적는다. 없으면 ''
+ */
+export function resultLines(s) {
+  const lines = String(s || '')
     .split('\n')
     .map((l) => l.trim())
-    .filter(Boolean)
-    .slice(-n)
-    .join(' / ');
+    .filter(Boolean);
+  const pick = new Map(); // 줄 번호 → 보일 글
+  const seen = new Set();
+  let errors = 0;
+  lines.forEach((l, i) => {
+    if (COUNT_LINE.test(l)) pick.set(i, l);
+    else if (FAIL_LINE.test(l)) {
+      const name = l.replace(/\s*\([\d.]+\s*m?s\)$/, '');
+      if (/failing tests:?$/i.test(name) || seen.has(name)) return;
+      seen.add(name);
+      if (seen.size <= RESULT_FAILS) pick.set(i, name);
+    } else if (ERROR_LINE.test(l) && errors < 2) {
+      errors++;
+      pick.set(i, l);
+    }
+  });
+  for (let i = Math.max(0, lines.length - 2); i < lines.length; i++) if (!FAIL_LINE.test(lines[i])) pick.set(i, lines[i]);
+  const body = [...pick].sort(([a], [b]) => a - b).map(([, l]) => brief(l, 110));
+  const head = seen.size ? [`실패 줄 ${seen.size}개${seen.size > RESULT_FAILS ? ` 중 ${RESULT_FAILS}개` : ''}`] : [];
+  return [...head, ...body].join(' / ');
+}
 
 const textOf = (content) =>
   typeof content === 'string'
@@ -81,6 +109,12 @@ const lastLine = (s) =>
     .filter(Boolean)
     .pop() || '';
 
+/** 결과 줄에 실을 요점. 실패는 끝줄(tail)을 따로 실으므로 그것과 같으면 '' */
+const resultOut = (s, error) => {
+  const out = resultLines(s);
+  return error && out === lastLine(s) ? '' : out;
+};
+
 function claudeLines(ev, line, R) {
   switch (ev.type) {
     case 'system':
@@ -105,10 +139,10 @@ function claudeLines(ev, line, R) {
       return content
         .filter((b) => b?.type === 'tool_result')
         .map((b) => {
-          const out = b.is_error ? '' : lastLines(textOf(b.content));
+          const out = resultOut(textOf(b.content), b.is_error);
           return {
             ...line('tool-result', brief(`← ${b.is_error ? '오류' : '결과'} ${textOf(b.content)}`, 160)),
-            act: { id: b.tool_use_id ?? null, error: !!b.is_error, ...(b.is_error ? { tail: brief(R(lastLine(textOf(b.content))), 160) } : {}), ...(out ? { out: brief(R(out), 200) } : {}) },
+            act: { id: b.tool_use_id ?? null, error: !!b.is_error, ...(b.is_error ? { tail: brief(R(lastLine(textOf(b.content))), 160) } : {}), ...(out ? { out: brief(R(out), RESULT_MAX) } : {}) },
           };
         });
     }
@@ -134,8 +168,8 @@ function codexItem(ev, line, R) {
       if (done) {
         const tail = lastLine(it.aggregated_output);
         const error = it.status === 'failed' || (it.exit_code != null && it.exit_code !== 0);
-        const out = error ? '' : lastLines(it.aggregated_output);
-        const act = { tool: 'command', id: it.id ?? null, command: String(it.command ?? ''), exit: it.exit_code ?? null, error, ...(error ? { tail: brief(R(tail), 160) } : {}), ...(out ? { out: brief(R(out), 200) } : {}) };
+        const out = resultOut(it.aggregated_output, error);
+        const act = { tool: 'command', id: it.id ?? null, command: String(it.command ?? ''), exit: it.exit_code ?? null, error, ...(error ? { tail: brief(R(tail), 160) } : {}), ...(out ? { out: brief(R(out), RESULT_MAX) } : {}) };
         return [{ ...line('tool-result', brief(`← exit ${it.exit_code ?? '?'}${tail ? ` · ${tail}` : ''}`, 160)), act }];
       }
       return [];
@@ -1131,8 +1165,9 @@ const DIGEST_KEEP = 400; // 들고 있는 항목 수 상한 (요약 입력은 �
 /**
  * 진행 요약(sum 역할)에 넘길 활동 항목을 줄이 올 때마다 쌓는다: { seq, t, kind, target, desc?, fail?, out? }.
  * kind: search·read·edit·run·memo·tool·err (지금 칸의 활동 줄과 같은 분류). desc: Bash 설명(input.description),
- * fail: 실패한 결과의 끝줄, out: 성공한 명령 결과의 끝 1~2줄. 생각 줄·구조화된 최종 반환은 넣지 않는다.
- * 결과가 오면 그 항목의 seq를 새로 매겨 '새 활동'으로 다시 센다.
+ * fail: 실패한 명령 결과의 요점(없으면 종료 코드), out: 성공한 명령 결과의 요점(resultLines — 출력이 없으면 끝났다는 것과 종료 코드).
+ * 읽기·검색·수정의 결과 본문(파일 내용)은 넣지 않는다. 생각 줄·구조화된 최종 반환도 넣지 않는다.
+ * 결과가 오면 출력이 있든 없든 그 항목의 seq를 새로 매겨 '새 활동'으로 다시 센다(끝난 명령을 도는 중으로 요약하지 않게).
  * push(lines, seenAt) → 새 활동이 있었나, since(seq) → 그 뒤의 항목(오래된 것부터), seq: 마지막 번호
  */
 export function digestTracker({ root = '', home = os.homedir() } = {}) {
@@ -1185,9 +1220,9 @@ export function digestTracker({ root = '', home = os.homedir() } = {}) {
         add(x, a.id);
       }
       if (!x) return false;
-      if (a.error) x.fail = cutTo(rel(a.tail || (a.exit != null ? `종료 코드 ${a.exit}` : '실패')), 200);
-      else if (a.out) x.out = cutTo(rel(a.out), 200);
-      else return false;
+      const code = a.exit != null ? `종료 코드 ${a.exit}` : '';
+      if (a.error) x.fail = cutTo(rel((x.kind === 'run' && a.out) || a.tail || code || '실패'), RESULT_MAX);
+      else if (x.kind === 'run' || x.kind === 'tool') x.out = cutTo(rel(a.out || `끝남${code ? ` (${code})` : ''}`), RESULT_MAX);
       return touch(x);
     }
     if (l.kind === 'message') {
