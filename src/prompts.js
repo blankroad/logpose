@@ -1,5 +1,6 @@
 // 역할별 지시문, 구조화 반환 스키마(DESIGN.md 4), 반환 검증·정규화.
 // 스키마는 codex --output-schema strict 모드에 맞춘다: 모든 필드 필수, 추가 필드 없음, 없는 값은 null.
+import { shellNote } from './platform.js';
 
 const str = { type: 'string' };
 const strArr = { type: 'array', items: str };
@@ -394,7 +395,9 @@ const BRIEF = (what) => `brief는 현황판에 원문 대신 보이는 요약이
 export function buildPrompt(role, ctx) {
   const { task, round, attempt = 1 } = ctx;
   const goal = role === 'plan' ? null : ctx.goal;
-  const parts = [`[logpose role=${role} round=${round} attempt=${attempt}]`, ...goalPart(goal, role), common(task), ''];
+  // 검사 명령이 어느 셸에서 도는지: Windows 서버일 때만 구현·수정·검증 지시문에 (그 밖은 지시문이 지금과 같다)
+  const sh = ['impl', 'fix', 'rev1', 'rev2'].includes(role) ? shellNote(ctx.platform) : null;
+  const parts = [`[logpose role=${role} round=${round} attempt=${attempt}]`, ...goalPart(goal, role), common(task), ...(sh ? [sh] : []), ''];
   if (role === 'impl') {
     parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: brief, summary, changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
   } else if (role === 'plan') {

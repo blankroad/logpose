@@ -9,7 +9,7 @@ const USAGE = `사용법:
   logpose app --remote <ssh대상> [--remote-port N] [--port N] [--timeout 초] [--save]
                                         SSH 터널로 원격 서버의 현황판을 여는 앱
   logpose app [--local] [--port N]      이 기기에 떠 있는 서버의 현황판을 여는 앱
-  logpose install                       logpose 명령과 Claude·Codex 스킬 링크 만들기 (macOS·Linux)
+  logpose install                       logpose 명령과 Claude·Codex 스킬 링크 만들기 (macOS·Linux·Windows)
 데이터 폴더: LOGPOSE_DATA (기본 ./data)`;
 
 async function main(argv) {
@@ -32,6 +32,19 @@ async function main(argv) {
       const srv = await startServer({ dataDir: dataDir(), port });
       console.log(`logpose: ${srv.url}`);
       await new Promise((resolve) => {
+        if (process.platform === 'win32') {
+          // Windows: 그룹 신호가 없어 끝나도 자식이 남는다 — 곧바로 수신을 닫고 새 작업·호출을 막은 뒤, 돌던 호출의 프로세스 트리를 끝낸다(시간 한도)
+          let once = false;
+          const stopWin = async () => {
+            if (once) return;
+            once = true;
+            const stopping = srv.stop().catch(() => {}); // 첫 대기 전에 동기로 시작
+            await Promise.race([stopping, new Promise((r) => setTimeout(r, 25_000))]);
+            resolve();
+          };
+          for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.once(sig, stopWin);
+          return;
+        }
         const stop = () => srv.close().then(resolve);
         process.once('SIGINT', stop);
         process.once('SIGTERM', stop);
@@ -43,13 +56,9 @@ async function main(argv) {
       return runApp(rest);
     }
     case 'install': {
-      if (process.platform === 'win32') {
-        console.error('Windows에서는 install 대신 앱 묶음을 씁니다 (npm run app:pack).');
-        return 1;
-      }
       parseFlags(rest, {}); // 받는 옵션이 없다
       const { install } = await import('../src/install.js');
-      const r = install({ root: fileURLToPath(new URL('..', import.meta.url)) });
+      const r = install({ root: fileURLToPath(new URL('..', import.meta.url)), platform: process.platform });
       console.log(r.lines.join('\n'));
       return r.code;
     }
@@ -58,14 +67,21 @@ async function main(argv) {
   }
 }
 
+// Windows: 파이프로 받는 출력이 process.exit에 잘리지 않게 표준 출력·오류를 비운 뒤 끝낸다. macOS·Linux는 지금 그대로
+const exit = (code) => {
+  if (process.platform !== 'win32') return process.exit(code);
+  process.exitCode = code;
+  process.stdout.write('', () => process.stderr.write('', () => process.exit(code)));
+};
+
 main(process.argv.slice(2)).then(
-  (code) => process.exit(code),
+  (code) => exit(code),
   (e) => {
     if (e instanceof AppUsage) {
       console.error(`${e.message}\n${USAGE}`);
-      process.exit(2);
+      return exit(2);
     }
     console.error(e.stack || String(e));
-    process.exit(1);
+    exit(1);
   },
 );

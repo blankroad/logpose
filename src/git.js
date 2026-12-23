@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { samePath } from './platform.js';
 
 const ID_ENV = {
   GIT_AUTHOR_NAME: 'logpose',
@@ -287,8 +288,25 @@ export function commonDir(root) {
   return path.resolve(root, git(root, ['rev-parse', '--git-common-dir']).stdout.trim());
 }
 
+// 줄바꿈 변환 설정: 사본이 원본과 같은 줄바꿈으로 작업 트리를 펼치게 원본의 유효 값을 사본 설정에 복사한다
+const EOL_KEYS = ['core.autocrlf', 'core.eol'];
+
+/**
+ * src의 유효(전역·시스템·저장소 설정을 합친) 줄바꿈 설정을 dir 저장소 설정에 쓴다. 값이 없는 것은 쓰지 않는다.
+ * Git for Windows 기본(core.autocrlf=true)이든 원본 저장소만의 설정이든, 사본의 손대지 않은 파일이 원본과 같은 바이트가 된다.
+ * 스냅숏·diff·apply는 git의 변환을 그대로 쓰므로 tree(내용)는 원본과 같다
+ */
+export function copyEolConfig(src, dir) {
+  for (const k of EOL_KEYS) {
+    const r = git(src, ['config', '--get', k], { allowFail: true });
+    const v = r.status === 0 ? r.stdout.trim() : '';
+    if (v) git(dir, ['config', k, v]);
+  }
+}
+
 /**
  * 격리 사본: 원본을 복제(--no-checkout, 원격 제거)하고 작업 트리를 startTree로 채운 뒤 HEAD를 원본 HEAD 커밋에 분리한다.
+ * 작업 트리를 펼치기 전에 원본의 줄바꿈 설정(core.autocrlf·core.eol)을 복사한다.
  * startTree 객체가 복제에 없으면 원본 객체 저장소를 잠시 대체 저장소로 빌려 담는다. 원본의 info/exclude도 복사한다.
  */
 export function createWorkspace(origin, dir, startTree) {
@@ -308,6 +326,7 @@ export function createWorkspace(origin, dir, startTree) {
     fs.mkdirSync(path.join(dir, '.git', 'info'), { recursive: true });
     fs.copyFileSync(ex, path.join(dir, '.git', 'info', 'exclude'));
   }
+  copyEolConfig(origin, dir);
   git(dir, ['read-tree', '-u', '--reset', startTree]);
   const h = head(origin);
   if (h) git(dir, ['update-ref', '--no-deref', 'HEAD', h]);
@@ -371,6 +390,7 @@ export function checkoutCopy(src, dir, ref, headCommit = null) {
     fs.mkdirSync(path.join(dir, '.git', 'info'), { recursive: true });
     fs.copyFileSync(ex, path.join(dir, '.git', 'info', 'exclude'));
   }
+  copyEolConfig(src, dir);
   git(dir, ['read-tree', '-u', '--reset', ref]);
   if (!headCommit) return; // HEAD는 init 그대로(아직 커밋이 없는 브랜치)
   if (git(dir, ['cat-file', '-e', `${headCommit}^{commit}`], { allowFail: true }).status !== 0) {
@@ -387,7 +407,7 @@ export function isRepoRoot(dir) {
   if (!dir) return false;
   try {
     const top = toplevel(dir);
-    return !!top && fs.realpathSync(top) === fs.realpathSync(dir);
+    return !!top && samePath(fs.realpathSync(top), fs.realpathSync(dir));
   } catch {
     return false;
   }

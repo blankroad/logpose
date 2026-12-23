@@ -6,7 +6,8 @@ import { conditionRound, goalOf } from './derive.js';
 import { approveLimits, suggestLimits } from './limits.js';
 import { compareLint, violationLines } from './lint.js';
 import * as G from './git.js';
-import { groupGone, killStale, leaderStart, processAlive, runProcess } from './proc.js';
+import { cantRun, findGitBash, shellCommand, toSlash } from './platform.js';
+import { callStart, groupGone, killStale, leaderStart, processAlive, runProcess } from './proc.js';
 import { buildPrompt, schemaFor, validateResult } from './prompts.js';
 import * as S from './store.js';
 import { validateTask } from './taskfile.js';
@@ -27,8 +28,7 @@ export function createTask(raw, { dataDir, cwd } = {}) {
   const task = v.task;
   const dir = S.dataDir(dataDir);
   const origin = task.repo;
-  const rel = path.relative(origin, dir);
-  const exclude = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? [rel] : [];
+  const exclude = excludeOf(origin, dir);
   const fp = G.state(origin, { exclude });
   const id = S.allocId(dir);
   const ws = S.workDir(dir, id);
@@ -55,6 +55,67 @@ export function createTask(raw, { dataDir, cwd } = {}) {
   };
   S.save(dir, st);
   return { id, state: st };
+}
+
+/**
+ * 원본 안에 데이터 폴더가 있으면 스냅숏에서 뺄 저장소 상대 경로 [`a/b`] (git pathspec은 `/` 구분자 — Windows의 `a\\b`도 바꾼다).
+ * 원본 밖(다른 드라이브 포함)이면 []. pathImpl: 경로 규칙 (시험은 path.win32)
+ */
+export function excludeOf(origin, dir, pathImpl = path) {
+  const rel = pathImpl.relative(origin, dir);
+  return rel && !rel.startsWith('..') && !pathImpl.isAbsolute(rel) ? [toSlash(rel, pathImpl)] : [];
+}
+
+/**
+ * Windows에서 claude 역할이 있는 작업은 Git Bash가 있어야 한다 → null(필요 없음·찾음은 { path }) | { error }.
+ * claude가 없거나 Windows가 아니면 null
+ */
+export function gitBashFor(task, { platform = process.platform, env = process.env, exists } = {}) {
+  if (platform !== 'win32' || !Object.values(task.roles || {}).some((r) => r?.kind === 'claude')) return null;
+  return findGitBash({ env, ...(exists ? { exists } : {}) });
+}
+
+/**
+ * 호출 기록의 확인한 자손 신원(c.tracked: [{ pid, start }])에 더한다 (누적: 같은 신원은 한 번, 한 번 기록한 것은 빠지지 않는다). 바뀌었으면 true
+ */
+export function addTracked(c, ids) {
+  const have = new Set((c.tracked || []).map((t) => `${t.pid}:${t.start}`));
+  const add = [];
+  for (const t of ids || []) {
+    if (!Number.isInteger(t?.pid) || !Number.isFinite(t?.start) || have.has(`${t.pid}:${t.start}`)) continue;
+    have.add(`${t.pid}:${t.start}`);
+    add.push({ pid: t.pid, start: t.start });
+  }
+  if (!add.length) return false;
+  c.tracked = [...(c.tracked || []), ...add];
+  return true;
+}
+
+/** 호출 하나의 정리 인수: 플랫폼 인수 + 기록한 자손(지금 값) + 정리 중 새로 확인한 신원을 기록에 더하는 onTrack (changed: 더했을 때) */
+const callProcOpts = (c, popt, changed) => ({ ...popt, tracked: c.tracked || [], onTrack: (ids) => addTracked(c, ids) && changed?.() });
+
+/**
+ * 사라진 것을 확인하지 못한 호출(unreaped)의 프로세스 트리를 다시 확인한다 — 다시 시도(Runner)와 중단(abortTask)의 공통 판정.
+ * 기록한 리더(같은 생성 시각)와 확인한 자손(c.tracked, 각자의 신원)이 사라졌으면 표시를 지우고, 남아 있으면 끝내 본 뒤 다시 확인한다.
+ * 정리 중 새로 확인한 신원도 기록에 더한다. → null(모두 확인) | { call, reason }(첫 확인 실패 — 그 호출과 남은 호출의 표시는 그대로). save(): 기록이 바뀔 때마다
+ */
+export async function confirmUnreaped(st, { platform = process.platform, ops, save } = {}) {
+  const popt = platform === 'win32' ? { platform, ...(ops ? { ops } : {}) } : {};
+  for (const c of st.calls.filter((x) => x.unreaped)) {
+    const start = callStart(c, platform);
+    const o = () => callProcOpts(c, popt, save);
+    let gone = await groupGone(c.pgid, start, o());
+    if (!gone) gone = (await killStale(c.pgid, start, o())) || (await groupGone(c.pgid, start, o()));
+    if (!gone) {
+      const why = start === null ? ' (생성 시각을 조회하지 못한 기록이라 같은 프로세스인지 확인할 수 없어 끝내지 않음)' : '';
+      const kids = c.tracked?.length ? ` (기록한 자손 ${c.tracked.length}개 포함)` : '';
+      return { call: c, reason: `호출 ${c.n}(${c.role})의 프로세스 ${c.pgid}와 자손${kids}이 사라진 것을 아직 확인하지 못함${why} — 다음 호출을 시작하거나 사본을 정리하지 않음. 작업 관리자에서 남은 프로세스를 끝낸 뒤 다시 시도` };
+    }
+    c.unreaped = false;
+    c.reapedAt = now();
+    save?.();
+  }
+  return null;
 }
 
 // ───────────── 회차 루프 ─────────────
@@ -86,11 +147,68 @@ const LINT = (role) => role === 'lint' || role === 'lintStart';
 const slot = (role) => (WORK(role) ? 'work' : role);
 
 class Runner {
-  constructor(dir, st, signal) {
+  /**
+   * platform·env: 플랫폼 분기와 환경(시험이 win32로 바꾼다). ops: Windows 프로세스 조작(시험용 가짜), life: 서버 수명(lifecycle — 종료 중이면 새 호출을 시작하지 않는다),
+   * base: 상대 실행 파일 경로를 풀 서버 기준 폴더
+   */
+  constructor(dir, st, signal, { platform = process.platform, env = process.env, ops = null, life = null, base = process.cwd() } = {}) {
     this.dir = dir;
     this.st = st;
     this.signal = signal;
     this.timeoutMs = st.task.limits.callTimeoutMin * 60_000;
+    this.platform = platform;
+    this.env = env;
+    this.ops = ops;
+    this.life = life;
+    this.base = base;
+    this.gitBash = null;
+  }
+
+  get win() {
+    return this.platform === 'win32';
+  }
+
+  /** runProcess·정리 함수에 넘길 플랫폼 인수 (POSIX는 빈 객체: 지금 그대로) */
+  procOpts() {
+    return this.win ? { platform: this.platform, ...(this.ops ? { ops: this.ops } : {}) } : {};
+  }
+
+  /** 서버 종료가 시작됐나 (Windows 서버 종료 처리만 켠다) */
+  stopping() {
+    return !!this.life?.stopping;
+  }
+
+  /** 서버 종료로 멈춤: BLOCKED(재시작으로 끊김). 다시 시도하면 그 단계부터 이어 간다 */
+  shutdownStop(c = null, round = null) {
+    const what = c ? `: 진행 중이던 호출 ${c.n}(${c.role})을 끝내고 결과를 쓰지 않음` : '';
+    return blockErr('restart', `서버 종료로 끊김${what} (다시 시도하면 이 단계부터 이어 간다)`, { round: round?.n ?? c?.round ?? this.st.rounds.at(-1)?.n ?? null, role: c?.role ?? null });
+  }
+
+  /** 서버 종료 중이면 새 호출을 시작하지 않고 멈춘다 */
+  checkShutdown() {
+    if (this.stopping()) throw this.shutdownStop();
+  }
+
+  /**
+   * Windows: claude 역할이 있으면 에이전트를 부르기 전에 Git Bash를 확인한다(없으면 이유·해결법으로 BLOCKED). 다시 시도 때 다시 본다.
+   * 또 사라진 것을 확인하지 못한 앞선 호출(unreaped)이 있으면 먼저 다시 확인하고, 여전히 확인하지 못하면 아무것도 띄우지 않고 BLOCKED(reap)
+   */
+  async preflight() {
+    if (this.win) await this.recheckUnreaped();
+    const g = gitBashFor(this.st.task, { platform: this.platform, env: this.env });
+    if (g?.error) throw blockErr('agent', g.error, { round: this.st.rounds.at(-1)?.n ?? null, role: null });
+    this.gitBash = g?.path ?? null;
+  }
+
+  /** 사라진 것을 확인하지 못한 호출의 프로세스 트리를 다시 확인한다(confirmUnreaped — 중단과 같은 판정). 확인하지 못하면 BLOCKED(reap) */
+  async recheckUnreaped() {
+    const bad = await confirmUnreaped(this.st, { platform: this.platform, ops: this.ops, save: () => this.save() });
+    if (bad) throw blockErr('reap', bad.reason, { round: bad.call.round, role: bad.call.role });
+  }
+
+  /** Windows: 실행 중·종료 처리 중 확인한 자손 신원을 호출 기록에 곧바로 누적 저장한다 */
+  trackedIds(c, ids) {
+    if (addTracked(c, ids)) this.save();
   }
 
   save() {
@@ -153,6 +271,8 @@ class Runner {
 
   async loop() {
     const { st } = this;
+    this.checkShutdown();
+    await this.preflight();
     if (this.planning()) {
       this.checkAbort();
       return this.planStep();
@@ -200,6 +320,7 @@ class Runner {
   }
 
   checkAbort() {
+    this.checkShutdown();
     if (this.signal.aborted) throw new Stop('ABORTED');
   }
 
@@ -208,12 +329,14 @@ class Runner {
     const roles = ['rev1', 'rev2'].filter((r) => round[r] == null);
     const rs = await Promise.allSettled(roles.map((r) => this.agentStep(round, r)));
     const errs = rs.filter((r) => r.status === 'rejected').map((r) => r.reason);
-    if (errs.length) throw errs.find((e) => e instanceof Stop && e.status === 'ABORTED') || errs[0];
+    // Windows: 사라진 것을 확인하지 못한 호출이 있으면 그 막힘이 먼저 (POSIX는 지금 그대로)
+    const reap = this.win ? errs.find((e) => e instanceof Stop && e.blocked?.code === 'reap') : null;
+    if (errs.length) throw reap || errs.find((e) => e instanceof Stop && e.status === 'ABORTED') || errs[0];
   }
 
   context(round, role) {
     const { st } = this;
-    const ctx = { task: st.task, round: round.n };
+    const ctx = { task: st.task, round: round.n, platform: this.platform };
     // 확정 목표: 구현·수정·검증·중재 지시문 맨 앞과 반환 검사의 기준 (없으면 지금과 같다)
     const goal = role === 'plan' ? null : goalOf(st);
     if (goal) ctx.goal = goal;
@@ -274,11 +397,14 @@ class Runner {
         files: { log: this.file(c.n, 'log'), schema: this.file(c.n, 'schema.json'), out: this.file(c.n, 'out.txt') },
         timeoutMs: this.timeoutMs,
         signal: this.signal,
-        onSpawn: (pgid) => this.spawned(c, pgid),
+        onSpawn: (pgid, start) => this.spawned(c, pgid, start),
+        ...(this.win ? { ...this.procOpts(), onTrack: (ids) => this.trackedIds(c, ids), gitBash: this.gitBash, env: this.env, base: this.base } : {}),
       });
       Object.assign(c, { endedAt: now(), exit: r.exit, tokens: r.tokens, usd: r.usd, sessionId: r.sessionId });
       if (r.timedOut && r.reaped === false) c.error = `프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못함`;
       fs.writeFileSync(this.file(c.n, 'json'), r.output !== undefined ? JSON.stringify(r.output, null, 2) : r.raw);
+      // Windows: 사라짐 미확인·서버 종료를 반환 채택·계획 비교·시간 초과 판정보다 먼저
+      this.settle(c, r, round, role);
       // 계획: 정상 종료·비정상 종료·시간 초과 모두 사본 변경을 먼저 본다(바뀌었으면 그 사유가 우선). 중단은 기준이 남아 다시 시도 때 잡힌다
       if (preTree && !r.aborted) this.planWrote(c, preTree, r);
       this.afterProcess(c, r, round, role);
@@ -363,10 +489,41 @@ class Runner {
     if (role === 'med') this.endRound(round);
   }
 
-  spawned(c, pgid) {
+  /**
+   * 띄운 호출의 리더(그룹) 번호와 시작 시각. Windows는 runProcess가 띄운 직후 (pid, null), 목록에서 실제 생성 시각을 조회하면 (pid, 생성 시각)으로
+   * 다시 부른다 — 조회한 생성 시각만 신원 비교에 쓴다(startFrom 'os'). ps는 부르지 않는다
+   */
+  spawned(c, pgid, start) {
     c.pgid = pgid;
-    c.leaderStart = leaderStart(pgid);
+    if (this.win) {
+      c.leaderStart = Number.isFinite(start) ? start : null;
+      if (c.leaderStart !== null) c.startFrom = 'os';
+      else delete c.startFrom;
+    } else c.leaderStart = start ?? leaderStart(pgid);
     this.save();
+  }
+
+  /**
+   * Windows의 공통 판정 (프로세스가 끝난 직후, 결과 저장·채택·시간 초과 판정·다음 단계보다 먼저):
+   * 1) 사라진 것을 확인하지 못했으면(reaped false) 호출에 unreaped 표시를 남기고(프로세스 번호·생성 시각은 그대로) BLOCKED(reap) —
+   *    종료 코드 0·유효한 반환·시간 초과여도 쓰지 않는다. 2) 서버 종료 중이면 강제 종료든 자연 종료든 결과를 쓰지 않고 끊김(interrupted)으로 BLOCKED(재시작으로 끊김).
+   * POSIX(서버 종료 처리 없음)는 아무것도 하지 않는다: 지금 그대로
+   */
+  settle(c, r, round, role) {
+    const ending = this.stopping();
+    if (!this.win && !ending) return;
+    if (this.win && r.reaped === false) {
+      const how = ending ? '서버 종료 중 끝냈지만 ' : r.aborted ? '중단했지만 ' : r.timedOut ? `${this.st.task.limits.callTimeoutMin}분을 넘겨 끝냈지만 ` : '';
+      const reason = `${how}호출 ${c.n}(${role})의 프로세스 ${c.pgid}와 자손이 사라진 것을 확인하지 못함${r.note ? ` (${r.note})` : ''} — 결과를 쓰지 않고 다음 단계를 시작하지 않음. 다시 시도하면 먼저 다시 확인한다`;
+      Object.assign(c, { status: ending ? 'interrupted' : r.aborted ? 'aborted' : r.timedOut ? 'timeout' : 'failed', unreaped: true, error: reason, result: null });
+      this.save();
+      throw blockErr('reap', reason, { round: round.n, role });
+    }
+    if (ending) {
+      Object.assign(c, { status: 'interrupted', result: null, ...(r.note ? { error: r.note } : {}) });
+      this.save();
+      throw this.shutdownStop(c, round);
+    }
   }
 
   /** 프로세스가 끝난 뒤 공통 판정: 중단·시간 초과·실패 */
@@ -415,6 +572,7 @@ class Runner {
         throw blockErr('lint', `${what} 전에 작업 트리 경로 목록을 구할 수 없음: ${e.message}`, { round: round.n, role });
       }
     }
+    this.checkShutdown();
     const c = this.newCall(round.n, role, 'shell', null, 1);
     c.usd = 0;
     if (mark) {
@@ -429,15 +587,18 @@ class Runner {
       }
     }
     fs.writeFileSync(this.file(c.n, 'prompt.txt'), command);
+    // 셸: POSIX /bin/sh -c, Windows cmd.exe /d /s /c (shellCommand)
+    const sh = shellCommand(command, { platform: this.platform, env: this.env });
     const p = await runProcess({
-      bin: '/bin/sh',
-      args: ['-c', command],
+      bin: sh.bin,
+      args: sh.args,
       cwd,
       logFile: this.file(c.n, 'log'),
       timeoutMs: this.timeoutMs,
       signal: this.signal,
-      onSpawn: (pgid) => this.spawned(c, pgid),
+      onSpawn: (pgid, start) => this.spawned(c, pgid, start),
       capture: LINT(role),
+      ...(this.win ? { ...this.procOpts(), onTrack: (ids) => this.trackedIds(c, ids), windowsVerbatimArguments: sh.windowsVerbatimArguments } : {}),
     });
     Object.assign(c, { endedAt: now(), exit: p.code, ...(p.signal ? { signal: p.signal } : {}) });
     // 그룹이 사라진 것을 확인한 호출만 정리한다(아직 쓰는 중일 수 있는 것은 건드리지 않음)
@@ -446,10 +607,13 @@ class Runner {
       : p.reaped === false
         ? (c.cleanError = `린트 호출 #${c.n}의 프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못해 새로 만든 미추적 파일을 지우지 않음`)
         : await cleanLintCall(c, cwd, mark);
+    // Windows: 사라짐 미확인·서버 종료가 결과 저장·실행 불가 판정보다 먼저
+    this.settle(c, { aborted: p.aborted, reaped: p.reaped, timedOut: p.timedOut, note: cleanErr }, round, role);
     // 린트는 신호로 끝난 실행도 실행 불가로 본다(출력이 잘렸을 수 있어 판정에 쓰지 않는다). 시간 초과·중단은 afterProcess가 먼저 가린다
+    // Windows는 cmd.exe가 표준 오류에 낸 "명령이 아님" 진단도 근거로 (종료 코드 1이어도)
     const cant = p.spawnError
       ? `${what}을 띄울 수 없음: ${p.spawnError}`
-      : p.code === 126 || p.code === 127
+      : cantRun(p.code, this.platform, { command, stderr: p.stderrRaw })
         ? `${what}을 실행할 수 없음 (exit ${p.code}): ${p.tail.slice(-500)}`
         : LINT(role) && p.signal
           ? `${what}이 신호 ${p.signal}로 끝남: ${p.tail.slice(-500)}`
@@ -552,7 +716,12 @@ class Runner {
         start = { lines, roots };
         this.save();
       } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch (e) {
+          // Windows: 사라진 것을 확인하지 못한 프로세스가 파일을 쥐고 있으면 지우지 못한다 — 앞선 막힘(reap)을 가리지 않게
+          if (!this.win) throw e;
+        }
       }
     }
     const before = this.treeDrift(round);
@@ -619,9 +788,9 @@ async function cleanLintCall(c, cwd, mark) {
  * 그 호출의 프로세스 그룹이 사라졌다고 확인한 뒤에만, 역할에 맞는 사본(lint: 격리 사본, lintStart: 시작 상태 사본)에 같은 정리를 한다.
  * → 실패 사유 | null
  */
-async function recoverLintClean(dir, st, c) {
+async function recoverLintClean(dir, st, c, { platform = process.platform, popt = {} } = {}) {
   if (!c.cleanBase) return null;
-  if (!groupGone(c.pgid, c.leaderStart)) {
+  if (!(await groupGone(c.pgid, callStart(c, platform), callProcOpts(c, popt)))) {
     c.cleanError = `린트 호출 #${c.n}의 프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못해 새로 만든 미추적 파일을 지우지 않음`;
     return c.cleanError;
   }
@@ -724,8 +893,25 @@ function mustLoad(dir, id) {
   return st;
 }
 
-/** 작업을 끝(READY·LIMIT·BLOCKED·ABORTED)까지 돌린다. 중단 요청 파일을 200ms마다 본다. → 최종 상태 */
-export async function runTask(id, { dataDir } = {}) {
+/**
+ * 서버 수명: 서버 종료가 시작되면(beginShutdown) stopping이 켜지고, 돌던 Runner마다 중단 신호를 보낸다.
+ * Runner는 새 호출을 시작하지 않고, 진행 중 호출을 끝낸 뒤 결과를 쓰지 않고 멈춘다(BLOCKED 재시작으로 끊김 | 사라짐 미확인이면 reap)
+ */
+export function lifecycle() {
+  return { stopping: false, runners: new Set(), live: new Map() };
+}
+
+/** 서버 종료 시작 (동기: 첫 대기 전에 새 호출을 막고 돌던 Runner에 알린다) */
+export function beginShutdown(life) {
+  life.stopping = true;
+  for (const ctl of life.runners) ctl.abort();
+}
+
+/**
+ * 작업을 끝(READY·LIMIT·BLOCKED·ABORTED)까지 돌린다. 중단 요청 파일을 200ms마다 본다. → 최종 상태.
+ * platform·env·ops: 시험용 플랫폼 분기, life: 서버 수명(lifecycle), base: 상대 실행 파일 경로의 기준 폴더(기본 서버 작업 폴더)
+ */
+export async function runTask(id, { dataDir, platform, env, ops, life, base } = {}) {
   const dir = S.dataDir(dataDir);
   const st = mustLoad(dir, id);
   const ctl = new AbortController();
@@ -734,7 +920,9 @@ export async function runTask(id, { dataDir } = {}) {
   Object.assign(st, { status: 'RUNNING', blocked: null, runner: { pid: process.pid, startedAt: now() } });
   S.save(dir, st);
   const poll = setInterval(() => fs.existsSync(abortFile) && ctl.abort(), 200);
-  const R = new Runner(dir, st, ctl.signal);
+  const R = new Runner(dir, st, ctl.signal, { platform, env, ops, life, base });
+  life?.runners.add(ctl);
+  life?.live?.set(id, R); // 서버 종료 정리가 이 Runner의 상태 기록에 새로 확인한 신원을 더해 저장한다(덮어쓰지 않게)
   try {
     st.status = await R.loop();
   } catch (e) {
@@ -746,6 +934,8 @@ export async function runTask(id, { dataDir } = {}) {
       st.blocked = { code: 'error', label: BLOCK_LABELS.error, reason: e.stack || String(e) };
     }
   }
+  life?.runners.delete(ctl);
+  if (life?.live?.get(id) === R) life.live.delete(id);
   clearInterval(poll);
   fs.rmSync(abortFile, { force: true });
   st.runner = null;
@@ -803,13 +993,24 @@ export function requestAbort(id, { dataDir } = {}) {
 
 /**
  * 중단: RUNNING이면 요청을 남기고 엔진이 프로세스 그룹을 정리해 상태를 바꿀 때까지 기다린다. BLOCKED면 바로 ABORTED.
- * → 최종 상태. 그 밖의 상태는 UserError.
+ * 사라진 것을 확인하지 못한 호출(unreaped)이 있으면 ABORTED로 바꾸기 전에 다시 확인한다(confirmUnreaped, 다시 시도와 같은 판정):
+ * 확인하지 못하면 표시와 BLOCKED(reap)을 그대로 두고 UserError(사본을 정리할 수 없게 둔다). 이전에 표시가 남은 채 ABORTED가 된 작업도 다시 요청하면 확인한다.
+ * → 최종 상태. 그 밖의 상태는 UserError. platform·ops: 시험용 플랫폼 분기
  */
-export async function abortTask(id, { dataDir, waitMs = 60_000 } = {}) {
+export async function abortTask(id, { dataDir, waitMs = 60_000, platform = process.platform, ops } = {}) {
   const dir = S.dataDir(dataDir);
-  await recover({ dataDir: dir });
+  await recover({ dataDir: dir, platform, ops });
   const st = mustLoad(dir, id);
-  if (st.status === 'BLOCKED' || st.status === 'PLANNED') {
+  const stuck = st.calls.some((c) => c.unreaped);
+  if (st.status === 'BLOCKED' || st.status === 'PLANNED' || (st.status === 'ABORTED' && stuck)) {
+    if (stuck) {
+      const bad = await confirmUnreaped(st, { platform, ops, save: () => S.save(dir, st) });
+      if (bad) {
+        if (st.status === 'BLOCKED') st.blocked = { code: 'reap', label: BLOCK_LABELS.reap, reason: bad.reason, round: bad.call.round ?? null, role: bad.call.role ?? null };
+        S.save(dir, st);
+        throw new UserError(`${id}: 중단할 수 없음 — ${bad.reason}`);
+      }
+    }
     st.status = 'ABORTED';
     S.save(dir, st);
     return st;
@@ -916,10 +1117,14 @@ export async function retryTask(id, { dataDir, limits } = {}) {
 
 /**
  * 엔진 시작 때: RUNNING인데 실행하던 엔진이 살아 있지 않은 작업 → 진행 중 호출을 interrupted로, 남은 그룹(리더 시작 시각이 기록과
- * 같을 때만)을 정리하고 BLOCKED(재시작으로 끊김). → 바꾼 작업 id 목록
+ * 같을 때만)을 정리하고 BLOCKED(재시작으로 끊김). → 바꾼 작업 id 목록.
+ * Windows: 정리(killStale)했거나 사라진 것(groupGone)을 확인한 호출만 끊김으로 보고, 확인하지 못한 호출이 있으면 unreaped 표시와 함께
+ * BLOCKED(reap) — 다시 시도는 그 호출을 먼저 다시 확인한다. POSIX는 지금 그대로
  */
-export async function recover({ dataDir } = {}) {
+export async function recover({ dataDir, platform = process.platform, ops } = {}) {
   const dir = S.dataDir(dataDir);
+  const win = platform === 'win32';
+  const popt = win ? { platform, ...(ops ? { ops } : {}) } : {};
   const changed = [];
   for (const id of S.list(dir)) {
     // 파싱할 수 없는 상태 기록은 건너뛰고 나머지 작업을 계속 처리한다 (그 작업의 직접 조회는 오류를 그대로 드러낸다)
@@ -932,12 +1137,19 @@ export async function recover({ dataDir } = {}) {
     if (!st || st.status !== 'RUNNING' || (st.runner && processAlive(st.runner.pid))) continue;
     const cut = st.calls.filter((c) => c.status === 'running');
     const cleanErrs = [];
+    const unconfirmed = [];
     for (const c of cut) {
-      await killStale(c.pgid, c.leaderStart);
+      const start = callStart(c, platform);
+      // Windows: 기록한 자손(c.tracked)도 각자의 신원으로 끝내고 확인한다. 정리 중 새로 확인한 신원은 기록에 더해 저장한다
+      const killed = await killStale(c.pgid, start, callProcOpts(c, popt));
+      if (win && !killed && !(await groupGone(c.pgid, start, callProcOpts(c, popt)))) {
+        c.unreaped = true;
+        unconfirmed.push(c);
+      }
       Object.assign(c, { status: 'interrupted', endedAt: now() });
       // 끊긴 린트 호출이 만든 캐시·보고서: 저장한 정리 기준으로 지운다
       if (LINT(c.role)) {
-        const err = await recoverLintClean(dir, st, c);
+        const err = await recoverLintClean(dir, st, c, { platform, popt });
         if (err) {
           c.error = err;
           cleanErrs.push(err);
@@ -945,14 +1157,23 @@ export async function recover({ dataDir } = {}) {
       }
     }
     const last = cut.at(-1);
+    const cutText = `${cut.length ? `엔진이 끊겨 진행 중이던 호출 ${cut.map((c) => `${c.n}(${c.role})`).join(', ')}이 중단됨` : '엔진이 끊김'}${cleanErrs.length ? ` (정리 실패: ${cleanErrs.join('; ')})` : ''}`;
     st.status = 'BLOCKED';
-    st.blocked = {
-      code: 'restart',
-      label: BLOCK_LABELS.restart,
-      reason: `${cut.length ? `엔진이 끊겨 진행 중이던 호출 ${cut.map((c) => `${c.n}(${c.role})`).join(', ')}이 중단됨` : '엔진이 끊김'}${cleanErrs.length ? ` (정리 실패: ${cleanErrs.join('; ')})` : ''}`,
-      round: last?.round ?? null,
-      role: last?.role ?? null,
-    };
+    st.blocked = unconfirmed.length
+      ? {
+          code: 'reap',
+          label: BLOCK_LABELS.reap,
+          reason: `${cutText}. 호출 ${unconfirmed.map((c) => `${c.n}(${c.role}, 프로세스 ${c.pgid}${callStart(c, platform) === null ? ', 생성 시각 모름' : ''})`).join(', ')}의 프로세스와 자손이 사라진 것을 확인하지 못함 — 다시 시도하면 먼저 다시 확인한다`,
+          round: unconfirmed.at(-1).round ?? null,
+          role: unconfirmed.at(-1).role ?? null,
+        }
+      : {
+          code: 'restart',
+          label: BLOCK_LABELS.restart,
+          reason: cutText,
+          round: last?.round ?? null,
+          role: last?.role ?? null,
+        };
     st.runner = null;
     fs.rmSync(S.abortPath(dir, id), { force: true });
     S.save(dir, st);
@@ -966,10 +1187,17 @@ export async function recover({ dataDir } = {}) {
 const CLEANABLE = new Set(['DONE', 'ABORTED']);
 const cleaning = new Map(); // 작업 id → 진행 중인 정리 (같은 작업을 겹쳐 정리하지 않게)
 
+/** 정리 미리 보기·정리의 공통 진입 검사: DONE·ABORTED이고, 사라진 것을 확인하지 못한 호출(unreaped — 사본을 쓰고 있을 수 있음)이 없을 것 */
 function mustCleanable(st) {
   if (!CLEANABLE.has(st.status)) {
     const why = st.status === 'RUNNING' ? '진행 중' : st.status === 'BLOCKED' ? '다시 시도할 수 있음' : '가져오기 전 결과가 격리 사본에 있음';
     throw new UserError(`${st.id}는 ${st.status} 상태라 정리할 수 없음 (DONE·ABORTED만 — ${why})`);
+  }
+  const stuck = (st.calls || []).filter((c) => c.unreaped);
+  if (stuck.length) {
+    throw new UserError(
+      `${st.id}는 호출 ${stuck.map((c) => `${c.n}(${c.role}, 프로세스 ${c.pgid})`).join(', ')}의 프로세스가 사라진 것을 확인하지 못해 정리할 수 없음 (격리 사본을 쓰고 있을 수 있음) — 작업 관리자에서 남은 프로세스를 끝낸 뒤 중단을 다시 요청하면 확인한다`,
+    );
   }
 }
 

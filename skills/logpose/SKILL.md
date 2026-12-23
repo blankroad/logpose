@@ -1,6 +1,6 @@
 ---
 name: logpose
-description: logpose v2(작업 파일을 받아 구현 → 검사 → 독립 검증 2명 → 중재 → 수정을 앱이 회차로 돌리고 완료 조건별 진척을 계산하는 에이전트 개발 하네스)로 저장소 변경 작업을 돌린다. 실행 위치(항상 켜진 Ubuntu, 화면은 Windows 앱), 서버 띄우기, 역할별 에이전트를 사용자에게 확인받아 작업 파일 쓰기, 만들기, 기다리며 조건 표·남은 것 요약, 막힘 처리, 원본으로 가져오기까지 다룬다. 사용자가 "logpose로", "하네스로 구현해", "앱으로 돌려"처럼 요청하거나 task-team 코딩 작업의 구현 엔진으로 logpose를 고른 경우 사용한다. logpose 앱이 부른 단계(지시문 첫 줄이 "[logpose role=")를 수행 중이면 이 스킬을 쓰지 않는다.
+description: logpose v2(작업 파일을 받아 구현 → 검사 → 독립 검증 2명 → 중재 → 수정을 앱이 회차로 돌리고 완료 조건별 진척을 계산하는 에이전트 개발 하네스)로 저장소 변경 작업을 돌린다. 실행 위치(항상 켜진 Ubuntu와 화면은 Windows 앱, 또는 Windows·Linux 각각의 로컬 서버), 서버 띄우기, 역할별 에이전트를 사용자에게 확인받아 작업 파일 쓰기, 만들기, 기다리며 조건 표·남은 것 요약, 막힘 처리, 원본으로 가져오기까지 다룬다. 사용자가 "logpose로", "하네스로 구현해", "앱으로 돌려"처럼 요청하거나 task-team 코딩 작업의 구현 엔진으로 logpose를 고른 경우 사용한다. logpose 앱이 부른 단계(지시문 첫 줄이 "[logpose role=")를 수행 중이면 이 스킬을 쓰지 않는다.
 ---
 
 # logpose 운전 (v2)
@@ -41,9 +41,10 @@ logpose는 흐름과 판정을 앱 코드에 둔 하네스다. 앱이 역할별 
 서버·에이전트 CLI·git·검사 명령은 모두 **저장소가 있는 기기**에서 돈다.
 
 - **권장**: 저장소·서버·에이전트는 항상 켜진 Ubuntu에 있다. 너는 `herdr --remote <host>`로 붙은 Ubuntu의 패인에서 돌므로 `lp`·`git`·경로(`/home/...`)가 모두 Ubuntu 것이다. 사용자는 Windows에서 logpose 앱(원격 모드)으로 화면만 본다.
-- **로컬**: 모두 이 기기에서 같은 방법으로 돌리고, 화면은 `logpose app --local`이나 브라우저로 본다.
+- **로컬**: 모두 이 기기에서 같은 방법으로 돌리고, 화면은 `logpose app --local`이나 브라우저로 본다. 두 로컬 구성이 있다: **Linux(·macOS) 저장소는 그 기기의 서버**, **Windows 저장소는 그 Windows의 서버**. 한 서버는 자기 기기의 저장소만 다룬다(Windows 저장소를 Linux 서버로, 또는 그 반대로 돌리지 않는다).
+- **Windows 로컬**: 실제 Windows 기기에서 아직 확인하지 않았다는 것을 사용자에게 알린다. 준비물은 Node 20 이상, Git for Windows(`git`이 PATH에, claude 역할에는 Git Bash — 못 찾으면 claude 역할이 있는 작업은 에이전트를 부르기 전에 BLOCKED, 다른 곳에 있으면 `CLAUDE_CODE_GIT_BASH_PATH`에 `bash.exe` 경로), claude·codex 설치(`.exe` 또는 npm)와 로그인, codex를 쓰면 codex의 Windows sandbox 설정이다. 검사·린트 명령은 `cmd.exe /d /s /c`에서 도니 작업 파일의 `check`·`lint`를 cmd 문법으로 쓴다(`npm test`, `msbuild /p:Configuration=Release` 등 — sh 문법 아님). `repo`는 `C:\work\repo` 같은 Windows 절대 경로다.
 
-준비 확인(저장소가 있는 기기에서): `node --version`(20 이상), `git --version`, 작업에 쓸 CLI의 `claude --version`·`codex --version`과 로그인. 서버는 macOS·Linux에서만 돈다.
+준비 확인(저장소가 있는 기기에서): `node --version`(20 이상), `git --version`, 작업에 쓸 CLI의 `claude --version`·`codex --version`과 로그인. 서버는 macOS·Linux·Windows에서 돈다(Windows는 위 확인 상태).
 
 ## 1. 서버
 
@@ -57,6 +58,8 @@ logpose는 흐름과 판정을 앱 코드에 둔 하네스다. 앱이 역할별 
    서버를 끄면 서버가 돌리던 작업은 끊기고, 다음 시작 때 BLOCKED(재시작으로 끊김)가 된다. 작업이 도는 동안 닫지 않는다.
 
    Herdr를 쓸 수 없으면(`HERDR_ENV`가 1이 아님) 사용자에게 터미널에서 위 명령을 실행해 달라고 하고 기다린다.
+
+   Windows 로컬이면 사용자에게 PowerShell 창에서 `<logpose>`로 가 `node bin\logpose.js serve --port 4777`을 띄워 두게 한다(끝낼 때는 Ctrl+C — 서버가 돌리던 호출의 프로세스 트리를 `taskkill`로 끝낸다). `lp`는 `node <logpose>\skills\logpose\scripts\lp.mjs`로 같다.
 3. 사용자에게 화면 여는 법을 알린다: Windows에서 logpose 앱을 켠다(처음 한 번은 logpose 폴더에서 `node bin/logpose.js app --remote <host> --save`, SSH 키 인증 필요). `lp url`의 주소는 서버 기기 안의 주소라 로컬일 때만 브라우저로 열린다. 사용자가 화면에서 직접 가져오기·중단·다시 시도를 해도 된다. 그때는 `lp wait`·`lp status`가 바뀐 상태를 잡는다.
 
 ## 2. 작업 파일 쓰기와 만들기
@@ -139,7 +142,7 @@ BLOCKED 사유별 처리(라벨은 `lp status`의 "막힌 사유" 대괄호 안)
 | 에이전트 진행 불가 | 구현·수정이 `blocked`로 반환(사유 원문), 또는 CLI 비정상 종료·인증·사용량 한도 | 반환 사유면 조건이 모순인지 사용자와 보고 `abort` 뒤 조건을 고친 새 작업, 또는 `retry`. CLI 오류면 사용자가 인증·한도를 해결한 뒤 `retry`. 다른 모델로 바꿔 넘기지 않는다 |
 | 비용 한도 | 알려진 비용 합이 `maxUsd`를 넘음 | 지금 쓴 비용과 한도(`lp status`)를 보이고 사용자가 새 한도를 정하면 `lp retry <id> --usd x`(지금 한도보다 크고 쓴 비용 이상이어야 함 — 같은 작업에서 막힌 단계부터 이어 간다). 한도를 올리지 않은 `retry`는 다시 막힌다. 그만두려면 `abort` |
 | 시간 초과 | 호출이나 검사가 `callTimeoutMin`을 넘음 | `lp call`로 어디서 멈췄는지 보인다. `retry`(그 단계부터), 사용자가 호출 시간을 늘리기로 하면 `lp retry <id> --min m`, 또는 `abort` |
-| 검사 명령 실행 불가 | 검사 명령을 띄울 수 없거나 exit 126·127 | 명령 오타면 `abort` 뒤 새 작업. 환경 문제(도구 미설치 등)면 사용자가 고친 뒤 `retry` |
+| 검사 명령 실행 불가 | 검사 명령을 띄울 수 없거나 exit 126·127(Windows 서버는 cmd.exe의 9009: 명령을 찾을 수 없음) | 명령 오타면 `abort` 뒤 새 작업. 환경 문제(도구 미설치 등)면 사용자가 고친 뒤 `retry` |
 | 린트 명령 실행 불가 | 린트 명령을 띄울 수 없거나 exit 126·127·신호 종료, 시작 상태 사본을 만들 수 없음, 린트가 기존 파일을 바꿈, 또는 린트 전에 격리 사본이 회차 결과와 다름 | 실행 불가는 검사 명령 실행 불가와 같다: 오타면 `abort` 뒤 새 작업, 도구 미설치 등 환경 문제면 사용자가 고친 뒤 `retry`(린트 단계부터). 기존 파일을 바꾸는 명령(자동 수정 등)이면 `abort` 뒤 명령을 고친 새 작업(`retry`는 실행 전 확인에서 다시 막힌다). 린트 전에 이미 다르면 사유의 경로를 사용자에게 보이고 `abort` 뒤 새 작업 |
 | 재시작으로 끊김 | 서버 프로세스가 끊겨 진행 중 호출이 멈춤 | `retry` |
 | 중단 정리 실패 | 중단 때 에이전트 프로세스 그룹이 사라진 것을 확인하지 못함 | 남은 프로세스를 사용자와 확인한 뒤 `retry` 또는 `abort` |

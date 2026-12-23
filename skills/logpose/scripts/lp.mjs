@@ -84,9 +84,29 @@ const intervalSec = Number(parsed.interval);
 const base = `http://127.0.0.1:${port}`;
 const END = new Set(['PLANNED', 'READY', 'LIMIT', 'BLOCKED', 'ABORTED', 'DONE']);
 
+// Windows: 파이프로 받는 출력이 process.exit에 잘리지 않게, 끝낼 때 표준 출력·오류를 비운 뒤 나간다(quit가 던진 Quit를 받아서).
+// macOS·Linux는 지금처럼 process.exit
+const WIN = process.platform === 'win32';
+class Quit extends Error {}
+const flushExit = (code) => process.stdout.write('', () => process.stderr.write('', () => process.exit(code)));
+if (WIN) {
+  process.on('uncaughtException', (e) => {
+    if (!(e instanceof Quit)) {
+      console.error(e?.stack || String(e));
+      process.exitCode = 1;
+    }
+    flushExit(process.exitCode ?? 0);
+  });
+}
+function quit(code) {
+  if (!WIN) process.exit(code);
+  process.exitCode = code;
+  throw new Quit();
+}
+
 function die(msg, code = 1) {
   console.error(msg);
-  process.exit(code);
+  quit(code);
 }
 
 /** quiet: 거부돼도 끝내지 않고 { error }를 돌려준다 (여러 작업을 차례로 다룰 때) */
@@ -311,7 +331,7 @@ switch (cmd) {
       last = now;
       if (Date.now() > end) {
         console.log(`아직 진행 중 (${d.statusText}). 시간 초과는 실패가 아니다 — 다시 lp wait ${id}`);
-        process.exit(2);
+        quit(2);
       }
       await sleep(intervalSec * 1000);
     }
@@ -372,12 +392,15 @@ switch (cmd) {
     let ids;
     if (rest[0] === '--done') {
       const repo = need(rest[1], '저장소 경로');
-      const want = new Set([path.resolve(repo)]);
+      const want = new Set([(WIN ? path.win32 : path).resolve(repo)]);
       try {
         want.add(fs.realpathSync(repo));
       } catch {}
+      // Windows: 구분자(\\ /)·대소문자·끝 구분자를 가리지 않는다 (C:\\Repo와 c:/repo는 같은 저장소)
+      const key = (p) => (WIN && typeof p === 'string' ? p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() : p);
+      const wantKeys = new Set([...want].map(key));
       const { tasks } = await api('GET', '/api/tasks');
-      ids = tasks.filter((t) => want.has(t.repo) && (t.status === 'DONE' || t.status === 'ABORTED') && !t.cleaned).map((t) => t.id).reverse();
+      ids = tasks.filter((t) => wantKeys.has(key(t.repo)) && (t.status === 'DONE' || t.status === 'ABORTED') && !t.cleaned).map((t) => t.id).reverse();
       if (!ids.length) {
         console.log(`정리할 끝난 작업 없음: ${repo}`);
         break;
@@ -391,7 +414,7 @@ switch (cmd) {
         console.log(`${id} 정리 실패 — ${oneLine(r.error)}`);
       } else console.log(`${id} 정리함 — ${cleanedText(r.cleaned)}`);
     }
-    if (failed) process.exit(1);
+    if (failed) quit(1);
     break;
   }
   case 'diff': {

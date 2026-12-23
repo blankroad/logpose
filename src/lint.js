@@ -15,27 +15,61 @@ const BEFORE = /[\s'"`,;:()[\]{}<>|=]/;
 const AFTER = /[\s'"`,;:()[\]{}<>|=]/;
 const at = (s, i) => (i < 0 || i >= s.length ? null : s[i]);
 
+// Windows 루트(드라이브 문자로 시작): 출력에는 \\·/ 표기가 자리마다 섞여 나오고 드라이브 문자·폴더 이름의 대소문자도 다를 수 있다 — 모두 같은 루트로 본다
+// (구성 요소 사이 구분자 자리마다 [\\/], 루트의 구성 요소는 대소문자 무시 — Windows 파일 시스템처럼. 루트 뒤의 상대 경로와 메시지 본문은 글자 그대로)
+const WIN_ABS = /^[A-Za-z]:[\\/]/;
+const reEscape = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** 이름 하나 → 대소문자를 가리지 않는 정규식 조각 (대소문자가 한 글자씩 짝인 글자만 [aA]) */
+const caseless = (x) =>
+  [...x]
+    .map((c) => {
+      const u = c.toUpperCase();
+      const l = c.toLowerCase();
+      return u !== l && [...u].length === 1 && [...l].length === 1 ? `[${reEscape(u)}${reEscape(l)}]` : reEscape(c);
+    })
+    .join('');
+/** 루트 하나 → { re: 찾을 정규식(g), win, len } (POSIX 루트는 끝 / 만 뗀 글자 그대로: 지금과 같은 일치) */
+function rootRe(r) {
+  if (!WIN_ABS.test(r)) {
+    const b = r.replace(/\/+$/, '');
+    return { key: b, re: new RegExp(reEscape(b), 'g'), win: false, len: b.length };
+  }
+  const parts = r.replace(/[\\/]+$/, '').split(/[\\/]+/);
+  const src = parts.map(caseless).join('[\\\\/]');
+  const key = parts.join('\\').toLowerCase();
+  return { key, re: new RegExp(src, 'g'), win: true, len: key.length };
+}
+
 /**
  * 사본 루트(절대 경로 여럿: 실행 경로·실제 경로)를 가리키는 경로를 저장소 상대 경로로: `<루트>/src/a.c` → `src/a.c`, `<루트>` 자체 → `.`.
  * 경로 경계를 확인한다: `<루트>-old/a.c`, `/x<루트>/a.c`처럼 이름만 비슷한 바깥 경로는 그대로 둔다.
+ * Windows 루트(`C:\\…`)는 구분자 자리마다 `\\`·`/`(섞임 포함)와 드라이브 문자·폴더 이름의 대소문자를 가리지 않고, 뒤 구분자 `\\`도 받는다: `c:\\W/t-1\\src\\a.c` → `src\\a.c`.
  */
 export function relativize(line, roots = []) {
   let s = String(line);
-  const rs = [...new Set((roots || []).filter((r) => typeof r === 'string' && r.length > 1).map((r) => r.replace(/\/+$/, '')))].sort((a, b) => b.length - a.length);
-  for (const r of rs) {
+  const seen = new Map();
+  for (const r of (roots || []).filter((x) => typeof x === 'string' && x.length > 1)) {
+    const x = rootRe(r);
+    if (!seen.has(x.key)) seen.set(x.key, x);
+  }
+  const rs = [...seen.values()].sort((a, b) => b.len - a.len);
+  for (const { re, win } of rs) {
     let out = '';
     let i = 0;
     for (;;) {
-      const j = s.indexOf(r, i);
-      if (j < 0) break;
+      re.lastIndex = i;
+      const m = re.exec(s);
+      if (!m) break;
+      const j = m.index;
+      const len = m[0].length;
       const pre = at(s, j - 1);
-      const post = at(s, j + r.length);
-      if ((pre === null || BEFORE.test(pre)) && post === '/') {
+      const post = at(s, j + len);
+      if ((pre === null || BEFORE.test(pre)) && (post === '/' || (win && post === '\\'))) {
         out += s.slice(i, j);
-        i = j + r.length + 1; // `<루트>/` 를 지운다
+        i = j + len + 1; // `<루트>/` 를 지운다
       } else if ((pre === null || BEFORE.test(pre)) && (post === null || AFTER.test(post))) {
         out += `${s.slice(i, j)}.`;
-        i = j + r.length;
+        i = j + len;
       } else {
         out += s.slice(i, j + 1);
         i = j + 1;
@@ -46,12 +80,15 @@ export function relativize(line, roots = []) {
   return s;
 }
 
+/** Windows 루트가 있으면 비교 키의 경로 구분자를 /로 맞춘다(src\\a.c와 src/a.c가 같은 키). POSIX 루트만이면 그대로 */
+const sepKey = (text, roots) => ((roots || []).some((r) => typeof r === 'string' && WIN_ABS.test(r)) ? text.replace(/\\/g, '/') : text);
+
 // 위치 필드: 콜론 뒤 숫자 하나 또는 둘(`:12`, `:12:5`)이 필드 경계(다음 `:`·공백·`]`·`)`·`,`·줄 끝)에서 끝나는 첫 자리.
 // 파일명 속 콜론·숫자(`port:1.c`처럼 숫자 뒤에 경계가 아닌 글자)와 위치 필드 뒤의 메시지는 건드리지 않는다
 const LOCATION = /:\d+(?::\d+)?(?=$|[:\s\]),])/;
 
-/** 비교 키: (사본 루트 경로를 저장소 상대로 바꾼 뒤) 위치 필드의 줄·열 번호(`:12`, `:12:5`)와 끝 공백을 지운다 */
-export const normalize = (line, roots = []) => relativize(line, roots).replace(LOCATION, '').replace(/\s+$/, '');
+/** 비교 키: (사본 루트 경로를 저장소 상대로 바꾼 뒤) 위치 필드의 줄·열 번호(`:12`, `:12:5`)와 끝 공백을 지운다. Windows 루트면 구분자를 /로 맞춘다 */
+export const normalize = (line, roots = []) => sepKey(relativize(line, roots), roots).replace(LOCATION, '').replace(/\s+$/, '');
 
 /** 정규화한 줄 → 개수 */
 export function countLines(lines, roots = []) {
@@ -73,7 +110,7 @@ export function compareLint(startLines, resultLines, { startRoots = [], resultRo
   const budget = countLines(startLines, startRoots);
   const exact = new Map();
   for (const l of startLines) {
-    const k = relativize(l, startRoots).replace(/\s+$/, '');
+    const k = sepKey(relativize(l, startRoots), startRoots).replace(/\s+$/, '');
     exact.set(k, (exact.get(k) || 0) + 1);
   }
   const old = new Array(resultLines.length).fill(false);
@@ -86,7 +123,7 @@ export function compareLint(startLines, resultLines, { startRoots = [], resultRo
   };
   // 1) 원문(루트 경로만 바꾼 글)까지 같은 줄 2) 정규화 글만 같은 줄 순으로 시작 상태 개수를 나눠 준다
   resultLines.forEach((l, i) => {
-    const k = relativize(l, resultRoots).replace(/\s+$/, '');
+    const k = sepKey(relativize(l, resultRoots), resultRoots).replace(/\s+$/, '');
     const e = exact.get(k) || 0;
     if (e > 0 && take(i)) exact.set(k, e - 1);
   });

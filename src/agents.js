@@ -1,5 +1,6 @@
 // claude·codex 어댑터: 역할별 인수 조립과 출력 해석. 실행 파일은 LOGPOSE_CLAUDE_BIN·LOGPOSE_CODEX_BIN으로 바꾼다.
 import fs from 'node:fs';
+import { resolveAgentBin } from './platform.js';
 import { runProcess } from './proc.js';
 
 // 작업 트리·이력을 바꾸는 git 명령 거부 (막지 못한 원본 쓰기는 엔진의 원본 지문 비교가 잡는다)
@@ -15,10 +16,15 @@ const TOOLS = {
 // 계획(plan)은 중재와 같은 읽기 도구 묶음(Bash 없음): 쓰기 도구가 없으므로 격리 사본을 바꿀 수단이 없다
 const toolsFor = (role) => (role === 'impl' || role === 'fix' ? TOOLS.work : role === 'med' || role === 'plan' ? TOOLS.med : TOOLS.review);
 
-export function claudeArgs({ role, model, effort, schema }) {
+/**
+ * claude 인수. Windows(platform win32)는 --disallowedTools에 PowerShell을 더한다: 허용 목록·git 금지 규칙은 Bash(Git Bash) 기준이라
+ * PowerShell 도구로 비켜 가지 않게 (--tools 목록에도 PowerShell은 없다). 그 밖의 플랫폼은 지금 그대로
+ */
+export function claudeArgs({ role, model, effort, schema, platform = process.platform }) {
   const tools = toolsFor(role);
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk', '--tools', tools.join(','), '--allowedTools', ...tools];
-  if (tools.includes('Bash')) args.push('--disallowedTools', ...GIT_DENY);
+  const deny = [...(tools.includes('Bash') ? GIT_DENY : []), ...(platform === 'win32' ? ['PowerShell'] : [])];
+  if (deny.length) args.push('--disallowedTools', ...deny);
   args.push('--json-schema', JSON.stringify(schema), '--model', model);
   if (effort) args.push('--effort', effort);
   return args;
@@ -94,19 +100,31 @@ export function parseCodex(text, outText) {
  * 호출 하나. files: { log, schema, out } (codex는 schema·out 파일을 쓴다)
  * → { exit, timedOut, aborted, reaped, failed(프로세스 실패 문장|null), output(해석한 객체|undefined), raw(해석 전 원문), usd, tokens, sessionId }
  */
-export async function runAgent({ kind, role, model, effort, cwd, prompt, schema, files, timeoutMs, signal, onSpawn }) {
-  let bin;
-  let args;
+/**
+ * 띄울 명령 → { bin, args, env } | { error }. POSIX: LOGPOSE_*_BIN 또는 이름 그대로와 역할 인수 (지금 그대로).
+ * Windows: resolveAgentBin이 찾은 .exe 또는 node + npm 실행기의 대상 스크립트(셸 없이, 모두 절대 경로), claude는 찾은 Git Bash를 CLAUDE_CODE_GIT_BASH_PATH로.
+ * base: 상대 LOGPOSE_*_BIN·상대 PATH 폴더를 풀 서버 기준 폴더 (cwd는 격리 사본: spawn의 cwd일 뿐 실행 파일 찾기에 쓰지 않는다)
+ */
+export function agentCommand({ kind, role, model, effort, cwd, schema, files, platform = process.platform, env = process.env, gitBash = null, base = process.cwd() }) {
+  const found = resolveAgentBin(kind, { platform, env, cwd: base });
+  if (found.error) return { error: found.error };
   if (kind === 'claude') {
-    bin = process.env.LOGPOSE_CLAUDE_BIN || 'claude';
-    args = claudeArgs({ role, model, effort, schema });
-  } else {
-    bin = process.env.LOGPOSE_CODEX_BIN || 'codex';
+    const extra = platform === 'win32' && gitBash ? { CLAUDE_CODE_GIT_BASH_PATH: gitBash } : undefined;
+    return { bin: found.bin, args: [...found.pre, ...claudeArgs({ role, model, effort, schema, platform })], env: extra };
+  }
+  return { bin: found.bin, args: [...found.pre, ...codexArgs({ role, model, effort, cwd, schemaFile: files.schema, outFile: files.out })] };
+}
+
+export async function runAgent({ kind, role, model, effort, cwd, prompt, schema, files, timeoutMs, signal, onSpawn, onTrack, platform = process.platform, gitBash = null, env = process.env, base = process.cwd(), ops }) {
+  const cmd = agentCommand({ kind, role, model, effort, cwd, schema, files, platform, gitBash, env, base });
+  const r0 = { exit: null, timedOut: false, aborted: false, reaped: true, failed: null, output: undefined, raw: '', usd: null, tokens: null, sessionId: null };
+  if (cmd.error) return { ...r0, failed: cmd.error };
+  const { bin, args } = cmd;
+  if (kind !== 'claude') {
     fs.writeFileSync(files.schema, JSON.stringify(schema, null, 2));
     fs.rmSync(files.out, { force: true });
-    args = codexArgs({ role, model, effort, cwd, schemaFile: files.schema, outFile: files.out });
   }
-  const p = await runProcess({ bin, args, cwd, input: prompt, logFile: files.log, timeoutMs, signal, onSpawn });
+  const p = await runProcess({ bin, args, cwd, input: prompt, logFile: files.log, timeoutMs, signal, onSpawn, ...(platform === 'win32' ? { platform, env: cmd.env, onTrack, ...(ops ? { ops } : {}) } : {}) });
   const r = { exit: p.code, timedOut: !!p.timedOut, aborted: !!p.aborted, reaped: p.reaped, failed: null, output: undefined, raw: '', usd: null, tokens: null, sessionId: null };
   if (p.spawnError) return { ...r, failed: `${kind} 실행 실패: ${p.spawnError}` };
   if (kind === 'claude') {

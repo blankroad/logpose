@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { changeList, filePatch, targetTree } from './diff.js';
 import * as E from './engine.js';
 import { activityClock, tailLog } from './events.js';
+import { callStart, killStale } from './proc.js';
 import * as S from './store.js';
 import * as V from './view.js';
 
@@ -85,10 +86,19 @@ function changesOf(st) {
 
 const noTask = (id) => new HttpError(404, { error: `작업 없음: ${id}` });
 
-/** 요청 처리기. handler.runs: 이 프로세스가 백그라운드로 돌리는 작업(id → Promise) */
+/**
+ * 요청 처리기. handler.runs: 이 프로세스가 백그라운드로 돌리는 작업(id → Promise).
+ * handler.shutdown(): Windows 서버 종료 — 곧바로(첫 대기 전에) 새 요청·새 작업·새 호출을 막고 돌던 Runner에 알린 뒤, 시간 한도 안에 Runner가 끝나기를 기다리고
+ * 그래도 남은 진행 중 호출의 트리를 정리한다(stopRunningCalls)
+ */
 export function createHandler({ dataDir } = {}) {
   const dir = S.dataDir(dataDir);
   const runs = new Map();
+  const life = E.lifecycle(); // 서버 종료 중이면 새 작업·호출을 시작하지 않는다
+  const closing = () => new HttpError(503, { error: '서버 종료 중 — 새 작업·실행을 받지 않음' });
+  const guard = () => {
+    if (life.stopping) throw closing();
+  };
   const clock = activityClock(); // 진행 중 호출마다 로그를 이어 읽어 만든 최근 활동 요약과 새 활동을 처음 본 시각 (다시 읽어도 바뀌지 않게)
   let lastRecover = 0;
 
@@ -98,7 +108,8 @@ export function createHandler({ dataDir } = {}) {
     return st;
   };
   const background = (id) => {
-    const p = E.runTask(id, { dataDir: dir })
+    guard();
+    const p = E.runTask(id, { dataDir: dir, life })
       .catch((e) => console.error(`logpose: ${id} 실행 오류: ${e.stack || e}`))
       .finally(() => runs.delete(id));
     runs.set(id, p);
@@ -106,6 +117,7 @@ export function createHandler({ dataDir } = {}) {
 
   async function api(req, url, parts) {
     const { method } = req;
+    guard();
     // /api/tasks
     if (parts.length === 1) {
       if (method === 'GET') {
@@ -130,6 +142,7 @@ export function createHandler({ dataDir } = {}) {
       }
       if (method === 'POST') {
         const raw = await readJson(req);
+        guard(); // 본문을 받는 사이 종료가 시작됐으면 만들지 않는다
         let id;
         try {
           ({ id } = E.createTask(raw, { dataDir: dir }));
@@ -218,6 +231,7 @@ export function createHandler({ dataDir } = {}) {
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, { error: '본문은 { limits?, goal?, answers? } 객체여야 함' });
       try {
         await E.recover({ dataDir: dir });
+        guard();
         if (runs.has(id)) throw new E.UserError(`${id}는 이미 실행 중`);
         const st = E.approveTask(id, { limits: body.limits, goal: body.goal, answers: body.answers }, { dataDir: dir });
         background(id);
@@ -244,6 +258,7 @@ export function createHandler({ dataDir } = {}) {
           const body = await readJson(req, {});
           if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, { error: '본문은 { limits? } 객체여야 함' });
           await E.recover({ dataDir: dir });
+          guard();
           let st = load(id);
           if (st.status !== 'BLOCKED') throw new E.UserError(`${id}는 ${st.status} 상태라 다시 시도할 수 없음 (BLOCKED만)`);
           if (runs.has(id)) throw new E.UserError(`${id}는 이미 실행 중`);
@@ -301,7 +316,46 @@ export function createHandler({ dataDir } = {}) {
     }
   };
   handler.runs = runs;
+  handler.life = life;
+  handler.shutdown = async ({ timeoutMs = 20_000, platform = process.platform, ops } = {}) => {
+    E.beginShutdown(life); // 동기: 이 줄 뒤로 새 작업·새 호출은 시작되지 않는다
+    let timer;
+    await Promise.race([Promise.allSettled([...runs.values()]), new Promise((r) => (timer = setTimeout(r, timeoutMs)))]);
+    clearTimeout(timer);
+    // 시간 안에 끝나지 않은 Runner의 진행 중 호출: 같은 생성 시각일 때만 트리를 끝낸다(상태는 그대로 — 다음 시작의 재시작 정리가 확인한다)
+    return stopRunningCalls({ dataDir: dir, platform, ops, life });
+  };
   return handler;
+}
+
+/**
+ * Windows 서버 종료 때(Runner가 시간 안에 끝나지 않은 경우): 이 프로세스가 돌리던(runner.pid) RUNNING 작업의 진행 중 호출마다, 기록한 리더(조회한
+ * 생성 시각이 정확히 같을 때만)와 기록한 자손(c.tracked, 각자의 신원), 그 자손 트리를 끝내고 사라진 것을 확인한다(killStale). 생성 시각을 모르는 리더는 끝내지 않는다(gone false).
+ * 호출의 상태는 바꾸지 않는다(다음 시작의 재시작 정리가 다시 확인해 끊김 또는 reap 막힘으로 둔다). 정리 중 새로 확인한 자손 신원만 기록에 더해 저장한다 —
+ * 아직 돌던 Runner(life.live)가 있으면 그 상태 기록에 더해 그 Runner가 저장한다(덮어쓰지 않게).
+ * POSIX는 아무것도 하지 않는다(지금처럼 재시작 정리에 맡김). → [{ id, n, pgid, gone }]
+ */
+export async function stopRunningCalls({ dataDir, platform = process.platform, ops, life } = {}) {
+  if (platform !== 'win32') return [];
+  const dir = S.dataDir(dataDir);
+  const out = [];
+  for (const id of S.list(dir)) {
+    const R = life?.live?.get(id);
+    let st;
+    try {
+      st = R ? R.st : S.load(dir, id);
+    } catch {
+      continue;
+    }
+    if (!st || st.status !== 'RUNNING' || st.runner?.pid !== process.pid) continue;
+    const save = () => (R ? R.save() : S.save(dir, st));
+    for (const c of st.calls) {
+      if (c.status !== 'running' || !Number.isInteger(c.pgid)) continue;
+      const gone = await killStale(c.pgid, callStart(c, platform), { platform, ops, tracked: c.tracked || [], onTrack: (ids) => E.addTracked(c, ids) && save() });
+      out.push({ id, n: c.n, pgid: c.pgid, gone });
+    }
+  }
+  return out;
 }
 
 /** 재시작 처리(E.recover) 뒤 127.0.0.1에 연다. → { server, port, url, runs, close() } */
@@ -325,6 +379,19 @@ export async function startServer({ dataDir, port = 4777, host = '127.0.0.1' } =
     port: actual,
     url: `http://${host}:${actual}`,
     runs: handler.runs,
+    /**
+     * Windows 서버 종료: 첫 대기 전에 수신을 닫기 시작하고(server.close) 새 요청·작업·호출을 막은 뒤(handler.shutdown), Runner 정리를 기다리고 연결을 닫는다.
+     * → 남은 호출 정리 결과 [{ id, n, pgid, gone }]
+     */
+    stop: (opts) => {
+      const closed = new Promise((resolve) => server.close(() => resolve()));
+      const done = handler.shutdown(opts);
+      return done.then(async (left) => {
+        server.closeAllConnections?.();
+        await closed;
+        return left;
+      });
+    },
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve());

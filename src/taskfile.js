@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { toplevel } from './git.js';
+import { samePath } from './platform.js';
 
 export const ROLES = ['impl', 'rev1', 'rev2', 'med'];
 /** 선택 역할: 있으면(그리고 plan이 false가 아니면) 구현 전에 계획 단계를 돈다 */
@@ -46,7 +47,7 @@ export function validateTask(raw, { cwd = process.cwd() } = {}) {
     if (real) {
       const top = toplevel(real);
       if (!top) err('repo', `git 저장소가 아님 (${real})`);
-      else if (fs.realpathSync(top) !== real) err('repo', `git 저장소의 최상위가 아님 (최상위: ${top})`);
+      else if (!samePath(fs.realpathSync(top), real)) err('repo', `git 저장소의 최상위가 아님 (최상위: ${top})`);
       else repo = real;
     }
   }

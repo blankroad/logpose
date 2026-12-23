@@ -9,7 +9,7 @@ logpose는 작업 파일(목적·완료 조건·역할별 에이전트·검사 �
 ```bash
 node bin/logpose.js serve                 # 현황판 서버 http://127.0.0.1:4777 (127.0.0.1에만 열림)
 node bin/logpose.js serve --port 0        # 빈 포트. 첫 줄에 "logpose: http://127.0.0.1:<포트>"
-node bin/logpose.js install               # logpose 명령과 Claude·Codex 스킬 링크 (macOS·Linux)
+node bin/logpose.js install               # logpose 명령과 Claude·Codex 스킬 링크 (macOS·Linux·Windows)
 npm test                                  # 시험 (가짜 에이전트 + 임시 git 저장소, 실제 모델을 부르지 않음)
 ```
 
@@ -17,11 +17,46 @@ npm test                                  # 시험 (가짜 에이전트 + 임시
 - 서버는 npm 의존성 없이 돈다([데스크톱 앱](#데스크톱-앱)의 창만 선택 의존성 하나를 쓴다). Node 20 이상(확인은 Node 25.6.1). git 필요. 작업 파일의 역할에 쓴 CLI(`claude`, `codex`)가 설치·로그인돼 있어야 한다.
 - 데이터 폴더: `LOGPOSE_DATA`(기본 **실행한 폴더의** `./data`).
 - 실행 파일 바꾸기: `LOGPOSE_CLAUDE_BIN`, `LOGPOSE_CODEX_BIN`(시험은 이것으로 가짜 바이너리를 쓴다).
-- `install`은 `~/.local/bin/logpose`를 만들고(PATH에 없으면 안내만) `~/.claude/skills/logpose`와 `~/.codex/skills/logpose`를 이 저장소의 `skills/logpose`로 잇는다. 이미 다른 파일·링크·폴더가 있으면 건드리지 않고 "건너뜀"과 종료 코드 1. 저장소를 옮겼으면 그것들을 지우고 다시 실행한다.
+- `install`은 `~/.local/bin/logpose`를 만들고(PATH에 없으면 안내만) `~/.claude/skills/logpose`와 `~/.codex/skills/logpose`를 이 저장소의 `skills/logpose`로 잇는다. 이미 다른 파일·링크·폴더가 있으면 건드리지 않고 "건너뜀"과 종료 코드 1. 저장소를 옮겼으면 그것들을 지우고 다시 실행한다. Windows는 아래 [Windows 로컬 서버](#windows-로컬-서버).
+
+## 실행 위치: 두 로컬 구성
+
+저장소가 있는 기기에서 그 기기의 logpose 서버를 돌린다. 원본 저장소·격리 사본·에이전트·검사 명령이 모두 같은 기기에 있다.
+
+| 저장소 | 서버 | 검사·린트 명령 셸 |
+|---|---|---|
+| Linux(Ubuntu)·macOS 로컬 저장소 | 그 기기의 `logpose serve` | `/bin/sh -c` |
+| Windows 로컬 저장소 | 그 Windows의 `logpose serve` | `cmd.exe /d /s /c "<명령>"` |
+
+두 서버의 작업은 각자의 현황판에 따로 보인다. Windows에서 Ubuntu 서버의 현황판만 보는 [원격 모드](#원격-모드)는 그대로다.
+
+### Windows 로컬 서버
+
+> **확인 상태**: Windows 서버 코드는 실제 Windows 기기에서 아직 확인하지 않았다. 프로세스 끝내기(`taskkill`)·`cmd.exe` 검사·콘솔 창·codex의 Windows sandbox는 문서화된 동작에 맞췄고, 시험은 macOS에서 플랫폼을 바꿔 돌렸다.
+
+준비물:
+
+- **Node 20 이상**(`node`가 PATH에).
+- **Git for Windows**: `git`이 PATH에 있어야 하고, claude 역할에는 Git Bash(`bash.exe`)가 필요하다. claude의 도구 허용 목록과 git 금지 규칙이 Bash 도구 기준이라, 앱은 claude를 PowerShell 도구 없이 띄운다. Git Bash를 찾지 못하면(PATH의 `git.exe` 옆, `%ProgramFiles%\Git\bin\bash.exe`) claude 역할이 있는 작업은 에이전트를 부르기 전에 이유와 해결법을 보이고 BLOCKED가 된다. 다른 곳에 있으면 `CLAUDE_CODE_GIT_BASH_PATH`에 `bash.exe` 경로를 준다.
+- **claude·codex CLI 설치와 로그인**: `.exe` 설치든 npm 설치(`claude.cmd`·`codex.cmd`)든 PATH에서 찾는다. npm 실행기는 앱이 풀어 `node <cli.js>`로 직접 띄운다(JSON 스키마 같은 인수가 `cmd.exe`를 거치지 않게). 찾지 못하면 찾은 곳과 해결법이 든 BLOCKED. 다른 위치는 `LOGPOSE_CLAUDE_BIN`·`LOGPOSE_CODEX_BIN`에 `.exe`나 스크립트(`.js`) 경로를 준다.
+- **codex의 Windows sandbox 설정**: codex는 Windows에서 자체 sandbox 설정이 필요하다(codex 문서의 Windows 안내대로 한 번 설정하고, 저장소에서 `codex exec`가 파일을 쓸 수 있는지 먼저 확인한다). sandbox 자체 문제는 앱이 우회하지 않는다.
+- Git for Windows 기본값 `core.autocrlf=true` 저장소도 된다: 격리 사본은 원본의 `core.autocrlf`·`core.eol`을 이어받아 같은 줄바꿈으로 펼치고, 손대지 않은 파일은 변경으로 잡히지 않는다.
+
+서버 띄우기(PowerShell):
+
+```powershell
+cd C:\work\logpose
+node bin\logpose.js install        # %USERPROFILE%\.local\bin\logpose.cmd와 스킬 링크(junction)
+node bin\logpose.js serve          # http://127.0.0.1:4777, 끝낼 때는 Ctrl+C
+```
+
+- `install`은 `%USERPROFILE%\.local\bin\logpose.cmd`를 만들고(PATH에 없으면 사용자 PATH에 더하는 PowerShell 한 줄을 안내만), 스킬 링크는 관리자 권한이 필요 없는 junction으로 만든다. 이미 다른 것이 있으면 macOS·Linux처럼 건너뛴다.
+- 검사·린트 명령은 `cmd.exe`에서 돈다: `npm test`, `msbuild /p:Configuration=Release`, `powershell -File .\t.ps1`처럼 cmd 터미널에 친 것과 같이 적는다(sh 문법이 아님). 명령을 찾을 수 없음(exit 9009)은 "검사 실행 불가"로 BLOCKED, 그 밖의 실패 코드는 검사 실패다. 구현·검증 지시문에도 이 셸을 알린다.
+- 중단·시간 초과·서버 종료(Ctrl+C·창 닫기) 때 띄운 프로세스와 그 자손을 `taskkill /PID <pid> /T /F`로 끝내고, 프로세스 목록(PowerShell `Get-CimInstance Win32_Process`)으로 끝난 것을 확인한 뒤에만 정리된 것으로 본다. 확인하지 못하면 결과(종료 코드 0·유효한 반환·시간 초과 포함)를 쓰지 않고 BLOCKED(`reap`), 다시 시도는 남은 프로세스를 먼저 다시 확인한다. 재시작·종료 정리는 띄운 직후 조회한 생성 시각이 정확히 같은 프로세스만 끝내 번호가 재사용된 다른 프로세스를 건드리지 않는다. 서버 종료가 시작되면 새 요청·작업·호출을 받지 않고, 진행 중이던 호출은 결과를 쓰지 않고 BLOCKED(재시작으로 끊김)로 남긴다(다시 시도로 이어 간다). 에이전트·검사 명령은 콘솔 창 없이 돈다.
 
 ## 데스크톱 앱
 
-저장소·logpose 서버·에이전트는 항상 켜진 Ubuntu에 두고, Windows에서는 앱 창으로 현황판만 본다.
+Ubuntu에 둔 저장소·logpose 서버·에이전트를 Windows에서 앱 창으로 볼 때(원격 모드)의 구성이다. Windows 저장소는 [Windows 로컬 서버](#windows-로컬-서버)로 그 기기에서 돌린다.
 
 1. **Ubuntu**: logpose 폴더에서 `node bin/logpose.js install`을 한 번 하고, 거기서 `logpose serve`를 켜 둔다(Herdr 패인 등). 앱은 서버를 대신 켜지 않는다.
 2. **에이전트**: `herdr --remote me@ubuntu`로 붙어 Ubuntu 안에서 `lp`를 쓴다. 앱과 같은 서버를 본다.
@@ -90,8 +125,8 @@ npm run app:pack                          # dist/에 logpose-win32-x64 같은 �
 | `conditions` | 필수, 하나 이상. `id`(중복 없음)·`text`·`verify`. `check` = 검사 명령 통과만으로 판정, `review` = 검사 통과 + 검증 두 명의 충족 판정. 선택 `name`: 30자 이내 짧은 이름 — 진행 중 화면 오른쪽 조건 목록에 문장 대신 보인다(없으면 문장의 첫 `:`·`(`·마침표 앞 부분이 30자 이내면 그것, 아니면 문장을 두 줄까지). 전체 문장은 호버와 누르면 펼침 |
 | `owned` | 필수. 문자열 배열(빈 배열 가능). 에이전트에게 "이 밖은 고치지 않는다"로 전한다 |
 | `nonScope` | 선택. 문자열 배열. 에이전트에게 비범위로 전한다 |
-| `check` | 필수. 검사 명령. 격리 사본에서 `/bin/sh -c`로 실행 |
-| `lint` | 선택. 비어 있지 않은 문자열(린트 명령, `/bin/sh -c`로 실행). 있으면 끝에 [린트 관문](#린트-관문)을 거친다. 필드를 빼면 린트 단계·표시가 없다(`null`·빈 문자열 같은 값을 적으면 400 필드 오류) |
+| `check` | 필수. 검사 명령. 격리 사본에서 `/bin/sh -c`로 실행 (Windows 서버는 `cmd.exe /d /s /c`) |
+| `lint` | 선택. 비어 있지 않은 문자열(린트 명령, `/bin/sh -c`로 실행, Windows 서버는 `cmd.exe`). 있으면 끝에 [린트 관문](#린트-관문)을 거친다. 필드를 빼면 린트 단계·표시가 없다(`null`·빈 문자열 같은 값을 적으면 400 필드 오류) |
 | `roles` | 필수. `impl`·`rev1`·`rev2`·`med` 각각 `{kind: claude \| codex, model, effort?}`. 수정 회차는 `impl` 설정으로 부른다. 선택 `plan`(같은 모양): 있으면 구현 전에 [계획 단계](#계획-단계)를 돈다. 앱은 받은 값으로만 띄운다(기본 모델 없음) |
 | `plan` | 선택. 불리언. `false`면 `roles.plan`이 있어도 계획 단계 없이 바로 구현한다 |
 | `limits` | 선택. `maxRounds`(양의 정수, 기본 3), `maxUsd`(기본 5), `callTimeoutMin`(호출·검사 하나의 시간 한도 분, 기본 20). 계획 단계를 도는 작업은 적은 항목이 고정값이고, 적지 않은 항목은 계획 뒤 제안값을 사용자가 고쳐 승인한다 |
@@ -138,7 +173,7 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 - **호출**: 단계마다 호출 하나. 번호·회차·역할·종류·모델·시도·시각·종료 코드·토큰·비용·세션 id·상태(`ok`·`invalid`·`failed`·`timeout`·`aborted`·`interrupted`·`blocked`)·구조화 반환을 남긴다.
 - **구조화 반환**: 구현·수정 `{brief, summary, changedFiles, tests[{condition, file, name}], outOfScope, blocked, blockedReason}`, 검증 `{verdict, conditions[{id, status: met|unmet|unknown, brief, evidence}], findings[{id, condition, severity: blocking|nonblocking|outOfScope, criterion, file, line, brief, text, reason, repro, goalImpact, goalWhy}], rechecks[{fix, status: fixed|unfixed|unknown, evidence}]}`(`goalImpact: breaks|minor|none`·`goalWhy`는 확정 목표가 있는 작업의 스키마에만 있다 — 목표 없는 작업은 두 필드 없는 지금 스키마. `rechecks`: 2회차부터 지시문에 보인 지난 회차 수정 id마다 정확히 한 항목, 빠진 id·없는 id·중복은 형식 오류. 1회차와 지난 회차 수정 항목이 없으면 빈 배열), 중재 `{brief, decisions[{finding, decision: fix|hold|record, criterion, brief, reason}], fixes[{id, findings, condition, brief, instruction}], summary}`. `brief`는 현황판이 원문 대신 보이는 한 줄 요약(60자 안팎, 길이는 검사하지 않음)이다. 스키마(`src/prompts.js`)는 claude `--json-schema`와 codex `--output-schema`에 그대로 넘긴다.
 - **형식 검사**: 스키마(필수·타입·추가 필드)와 참조(작업 파일에 있는 조건 id, review 조건마다 판정, 그 회차의 지적 id, fix 판정 지적은 모두 수정 항목에)를 본다. 틀리면 오류 목록을 붙여 같은 호출을 한 번 더 부르고, 또 틀리면 BLOCKED(`format`). 검증 지적 id는 앱이 `R<검증자>-<회차>-<순번>`으로 다시 매긴다.
-- **검사**: 종료 코드 0이면 통과. 실패해도 검증·중재로 넘긴다(검증은 실패 원인을 차단 지적 (c)로 낸다). 명령을 띄울 수 없거나 exit 126·127이면 BLOCKED(`check`), 시간 초과면 BLOCKED(`timeout`).
+- **검사**: 종료 코드 0이면 통과. 실패해도 검증·중재로 넘긴다(검증은 실패 원인을 차단 지적 (c)로 낸다). 명령을 띄울 수 없거나 exit 126·127(Windows 서버는 9009, 또는 `cmd.exe`가 명령 줄의 명령을 "명령이 아님"으로 진단하고 0이 아닌 코드로 끝남)이면 BLOCKED(`check`), 시간 초과면 BLOCKED(`timeout`).
 - **적대적 검증**: 두 검증은 서로 다른 가정에서 출발해 그것을 입증하려 한다. **검증 1**은 "완료 조건이 실제로는 충족되지 않았다"고 가정하고 경계값·오류 경로·실패를 성공으로 표시하는 곳·시험이 조건을 실제로 확인하는지를 깨려 한다. **검증 2**는 "변경이 기존 동작을 깼다"고 가정하고 바뀐 코드를 부르는 곳·건드리지 않은 경로·데이터 손실·다른 플랫폼과 설정을 깨려 한다. 차단 기준과 요구 밖 제안의 처리(비차단·범위 밖)는 둘 다 같다. 차단(`blocking`) 지적의 `repro`(재현)가 비어 있으면 앱이 형식 오류로 돌려보낸다.
 - **비용 한도**: 에이전트 호출을 띄우기 전에 알려진 비용(claude `total_cost_usd`) 합이 `maxUsd`를 넘으면 BLOCKED(`budget`). codex 호출은 비용을 알 수 없어 합에 들어가지 않는다. 같은 작업에서 한도를 올려 이어 갈 수 있다(아래 다시 시도).
 - **에이전트 권한**: claude `-p --output-format stream-json --verbose --permission-mode dontAsk --tools … --allowedTools … --json-schema … --model … [--effort …]`. 도구는 구현·수정 `Read, Edit, Write, Bash, Glob, Grep`, 검증 `Read, Bash, Glob, Grep`, 중재·계획 `Read, Glob, Grep`. Bash가 있으면 `git commit·push·reset·checkout·switch·restore·stash·rebase·merge·clean·add·rm`을 `--disallowedTools`로 거부한다. codex `exec -m … [-c model_reasoning_effort=…] -s workspace-write(구현·수정) | read-only(검증·중재·계획) -C <격리 사본> --skip-git-repo-check --color never --json --output-schema … -o … -`. 지시문은 표준 입력으로 보낸다.
@@ -149,7 +184,7 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 
 작업 파일에 `lint`가 있으면, 어떤 회차의 중재가 고칠 것을 남기지 않았을 때(원래 READY가 되는 때) 앱이 READY 전에 린트를 돌린다. 이번 변경이 만든 **새 위반**이 없을 때만 READY다.
 
-- **실행**: 같은 명령을 시작 상태(`refs/logpose/start`)의 별도 사본(`<데이터 폴더>/work/<id>.lint-start`, 격리 사본을 건드리지 않고 끝나면 지움. 작업 트리와 index는 시작 상태, HEAD는 격리 사본처럼 작업을 만들 때의 원본 HEAD 커밋이라 HEAD 대비 차이를 보는 명령도 두 사본에서 같게 돈다. 원본에 커밋이 없었으면 HEAD도 커밋이 없다)과 격리 사본(결과)에서 각각 `/bin/sh -c`로 돌린다. 시작 상태 결과는 작업당 한 번 구해 다시 쓴다. 두 실행 모두 검사 명령처럼 호출(역할 `lintStart`·`lint`, 명령·출력 로그)로 남고 `callTimeoutMin`·중단을 따른다. 명령을 띄울 수 없거나 exit 126·127이거나 신호로 끝나면(출력이 잘렸을 수 있어서) BLOCKED(`lint`)이고, 다시 시도하면 그 단계부터 한다(이미 구한 시작 상태 결과는 다시 쓴다). 시간 초과·중단은 다른 호출처럼 `timeout`·ABORTED다.
+- **실행**: 같은 명령을 시작 상태(`refs/logpose/start`)의 별도 사본(`<데이터 폴더>/work/<id>.lint-start`, 격리 사본을 건드리지 않고 끝나면 지움. 작업 트리와 index는 시작 상태, HEAD는 격리 사본처럼 작업을 만들 때의 원본 HEAD 커밋이라 HEAD 대비 차이를 보는 명령도 두 사본에서 같게 돈다. 원본에 커밋이 없었으면 HEAD도 커밋이 없다)과 격리 사본(결과)에서 각각 `/bin/sh -c`로 돌린다. 시작 상태 결과는 작업당 한 번 구해 다시 쓴다. 두 실행 모두 검사 명령처럼 호출(역할 `lintStart`·`lint`, 명령·출력 로그)로 남고 `callTimeoutMin`·중단을 따른다. 명령을 띄울 수 없거나 exit 126·127(Windows 서버는 9009)이거나 신호로 끝나면(출력이 잘렸을 수 있어서) BLOCKED(`lint`)이고, 다시 시도하면 그 단계부터 한다(이미 구한 시작 상태 결과는 다시 쓴다). 시간 초과·중단은 다른 호출처럼 `timeout`·ABORTED다.
 - **캐시·보고서 파일**: 린트 호출(시작 상태·결과 양쪽)이 실행 중에 새로 만든, 무시 규칙(`.gitignore`·`.git/info/exclude`·전역 제외)에 걸리지 않는 미추적 파일·폴더(`cppcheck --cppcheck-build-dir`의 빌드 폴더, `--dump`의 `<파일>.dump`, `eslint --cache`의 `.eslintcache`, 보고서 파일 등)는 호출이 끝나면(정상 종료·실행 오류·시간 초과·중단 모두) 앱이 지운다. 앱은 띄우기 전에 그 호출의 정리 기준(그때 작업 트리에 있던 모든 파일·링크·폴더 경로. 무시 규칙·추적 여부와 무관, `.git` 제외)을 호출 기록에 저장해 두고, 호출 뒤 git이 무시 규칙 밖 미추적으로 보고하는 파일·링크 중 기준에 없던 것만 하나씩 지운다(린트가 무시 규칙을 바꿔 기존 무시 파일이 무시 규칙 밖이 되어도, 종류가 바뀌어도 기존 경로는 지우지 않는다). 새로 생긴 무시 규칙 밖 폴더는 깊은 것부터 비어 있을 때만 지운다: 안에 무시 규칙에 걸린 파일·폴더가 남아 있으면(예: `*.a1`을 무시하는 저장소의 `.cppcheck-build/a.a1`) 그 폴더와 상위 폴더는 남긴다. 호출 전부터 있던 파일·폴더, 무시 규칙에 걸린 곳, 작업 트리 밖은 건드리지 않고 심볼릭 링크는 따라가지 않는다(링크 자체만 지운다). 그래서 그런 파일 때문에 막히지 않고, 다시 시도도 막히지 않으며, 가져오기 대상 트리에 들어가지 않는다. 실제로 지운 경로만 호출 기록(`cleaned`)에 남는다. 엔진이 린트 호출 중에 끊기면(재시작으로 끊김) 다음 복구 때 그 호출의 프로세스 그룹이 사라진 것을 확인한 뒤 저장한 기준으로 같은 정리를 한다(기준 기록이 없거나 전체 경로 목록이 없는 예전 형식이면 추정으로 지우지 않고 그 사유를 호출 기록에 남긴다). 지우지 못하면 호출 기록과 막힌 사유에 남는다. 캐시를 호출 사이에 남기려면 무시 규칙에 걸리는 폴더에 둔다(앱이 지우지 않는다). 다만 남은 캐시는 다음 호출에서 기존 파일이므로 그 호출이 다시 쓰면 아래처럼 BLOCKED다: 호출마다 새로 쓰는 캐시는 무시 규칙 밖 폴더(위 예의 `.cppcheck-build`)에 두어 앱이 매번 지우게 한다.
 - **기존 파일은 그대로여야 한다**: 두 호출 모두 기존 파일 변경을 검사한다. 시작 상태 쪽은 호출 직전 시작 상태 사본의 트리와 (위 정리를 마친) 호출 뒤 트리를 비교해, 린트가 호출 전부터 있던 파일을 바꾸거나 지웠으면 BLOCKED(`lint`, 역할 `lintStart`)이고 사유는 "린트 명령(시작 상태)이 호출 전부터 있던 파일을 바꾸거나 지움: M src/a.c …"다. 이때 시작 상태 결과(기준선)는 저장하지 않고 결과 쪽 린트도 돌리지 않는다. 결과 쪽은 린트를 돌리기 직전과(위 정리를 마친) 끝난 직후에 격리 사본이 그 회차의 가져오기 대상 트리(회차 결과)와 같은지 확인한다. 린트가 호출 전부터 있던 파일(추적 파일 포함)을 바꾸거나 지우면 BLOCKED(`lint`)이고 사유는 "린트 명령이 호출 전부터 있던 파일을 바꾸거나 지움: M src/a.c …"다. 린트를 돌리기 전에 이미 다르면(검증·중재 에이전트가 남긴 파일 등) 린트는 돌리지 않고 BLOCKED(`lint`)이며 사유는 린트 탓이 아니라 "린트 전에 격리 사본이 회차 결과와 다름"과 바뀐 경로다(`린트 전에 격리 사본이 1회차 결과와 다름: A notes.txt …`). 두 호출 모두 기존 파일에는 무시 규칙에 걸린 파일(검사·앞 호출이 남긴 보고서 등)도 들어간다: 앱은 호출 직전 작업 트리의 모든 항목의 메타데이터(종류·크기·수정 시각(ns)·권한·링크 대상)를 기억했다가 호출 뒤와 비교한다. 파일 내용은 읽지 않고 트리를 비동기로 나눠 걸으므로 수백 MB~수 GB의 무시된 빌드 산출물·SDK 폴더가 있어도 그동안 서버가 화면·`lp status`에 응답한다. 같은 크기로 덮어써도 수정 시각이 바뀌므로 잡는다(같은 크기로 같은 수정 시각 안에 내용만 바뀐 파일은 못 잡는다). 무시 규칙만 바뀌어 내용이 그대로인 기존 파일이 트리에 들어가거나 빠진 것은 그 파일의 변경으로 치지 않고, 바뀐 무시 규칙 파일(`M .gitignore`)이 사유에 나온다. 어느 경우에도 가져오기 대상은 바꾸지 않는다. 확인할 수 없어도 BLOCKED(`lint`)다. 자동 수정 옵션(`--fix` 등)은 쓰지 않는다.
 - **새 위반 판정**: 출력(stdout·stderr)의 비어 있지 않은 줄 하나가 위반 하나다. 비교 전에 줄에서 위치 필드의 줄·열 번호(`:12`, `:12:5`처럼 콜론 뒤 숫자로, 바로 뒤가 `:`·공백·`]`·`)`·`,`·줄 끝인 첫 자리)와 끝 공백을 지운다. 파일명 속 콜론·숫자(`src/port:1.c:12: …`의 `port:1.c`)와 위치 필드 뒤의 메시지는 그대로 둔다. 두 실행은 서로 다른 폴더에서 돌므로, 그 실행의 사본 루트를 가리키는 절대 경로(실행 경로와 심볼릭 링크를 푼 실제 경로 모두)도 비교 전에 저장소 상대 경로로 바꾼다(`<사본>/src/a.c` → `src/a.c`). 루트 바로 뒤가 `/`·줄 끝·경로에 쓰지 않는 글자일 때만 바꾸므로 `<사본>-old/a.c`처럼 이름만 비슷한 바깥 경로는 그대로다. 시작 상태 결과에는 그 사본 루트를 함께 보관해 다시 시도·다음 회차에도 같은 비교 키를 만든다. 정규화한 줄마다 결과 쪽 개수가 시작 상태 개수보다 많은 만큼이 새 위반이다. 종료 코드는 판정에 쓰지 않는다(위반이 있으면 0이 아닌 도구가 많다). 시작 상태에도 있던 위반(기존 위반)은 기록만 한다(개수, 호출의 결과 파일). 줄 원문은 줄 구분자로만 나누고 앞뒤 공백·탭을 그대로 두어 수정 지시·현황판·`lp status`에 그대로 보인다(공백뿐인 줄은 뺀다).
@@ -240,12 +275,12 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 
 ## 한계
 
-- 서버는 Node 20 이상, macOS·Linux에서만 돈다. Windows에서는 앱 창으로 원격 서버를 본다.
+- 서버는 Node 20 이상, macOS·Linux·Windows에서 돈다. Windows 서버는 실제 Windows 기기에서 아직 확인하지 않았다([Windows 로컬 서버](#windows-로컬-서버)). WSL 전용 경로, 260자 넘는 경로, 네트워크 드라이브(UNC)는 다루지 않는다.
 - codex는 비용을 알려 주지 않는다. 비용 표시는 claude 호출만 더하고 codex 호출은 "미상 n건"으로 따로 보이며, `maxUsd` 한도에도 들어가지 않는다.
 - 공격 대비 장치는 없다. 에이전트가 원본에 쓰는 것을 막지 않고(가져오기 직전에 시작 상태와 대조할 뿐), `owned`·`nonScope`는 지시문으로만 전한다. 에이전트는 사용자의 CLI 설정(claude의 훅·전역 CLAUDE.md·스킬, codex 설정)을 그대로 읽는다.
 - 앱은 지시문에서 "앱을 다루는 logpose 스킬을 쓰지 않는다"고 알린다(실제 codex가 지시문의 "logpose"를 보고 전역 스킬을 읽은 일이 있었음).
 - 작업 파일·한도는 만든 뒤 바꿀 수 없다. 한도를 바꾸려면 중단하고 새 작업을 만든다.
-- 서버를 끄면 서버가 돌리던 작업은 끊기고, 다음 시작 때 BLOCKED(`restart`)가 된다.
+- 서버를 끄면 서버가 돌리던 작업은 끊기고, 다음 시작 때 BLOCKED(`restart`)가 된다. Windows는 끌 때 돌리던 호출의 프로세스 트리도 끝낸다.
 
 ## v1과의 관계
 
