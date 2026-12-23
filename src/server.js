@@ -8,6 +8,7 @@ import * as E from './engine.js';
 import { activityClock, tailLog } from './events.js';
 import { callStart, killStale } from './proc.js';
 import * as S from './store.js';
+import { stopSummaries } from './summary.js';
 import * as V from './view.js';
 
 export const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -385,6 +386,7 @@ export async function startServer({ dataDir, port = 4777, host = '127.0.0.1' } =
      */
     stop: (opts) => {
       const closed = new Promise((resolve) => server.close(() => resolve()));
+      stopSummaries(); // 진행 요약은 보기 위한 것: 서버를 끄면 기다리지 않고 끝낸다
       const done = handler.shutdown(opts);
       return done.then(async (left) => {
         server.closeAllConnections?.();
@@ -394,6 +396,7 @@ export async function startServer({ dataDir, port = 4777, host = '127.0.0.1' } =
     },
     close: () =>
       new Promise((resolve) => {
+        stopSummaries(); // 진행 요약 프로세스는 서버와 함께 끝낸다 (본 호출은 지금처럼 재시작 정리에 맡김)
         server.close(() => resolve());
         server.closeAllConnections?.();
       }),

@@ -68,6 +68,13 @@ export const SCHEMAS = {
     rounds: { type: 'integer' },
     split: { type: ['string', 'null'] },
   }),
+  // 진행 요약(선택 역할 sum, 도구 없음): 지금 하는 일·사정·지금까지 한 일·조건별 한 줄. 화면 표시용이고 판정·흐름에 쓰지 않는다
+  sum: obj({
+    now: str,
+    why: str,
+    done: { type: 'array', items: obj({ at: str, title: str, text: str }) },
+    conditions: { type: 'array', items: obj({ id: str, text: str }) },
+  }),
 };
 
 /**
@@ -464,4 +471,145 @@ export function buildPrompt(role, ctx) {
     parts.push('', '## 직전 반환의 형식 오류', '직전 반환이 형식에 맞지 않았다. 아래를 고쳐 스키마에 맞게 다시 반환한다:', ...ctx.formatErrors.map((x) => `- ${x}`));
   }
   return parts.join('\n');
+}
+
+// ───────────── 진행 요약 (선택 역할 sum) ─────────────
+
+/** 요약 항목별 길이 상한(글자): 진행 중 화면의 칸에 맞춘다. 앱이 잘라 지킨다 */
+export const SUM_MAX = { now: 40, why: 120, title: 20, text: 60, cond: 50, done: 6 };
+/** 요약 입력(지시문) 크기 상한(바이트) */
+export const SUM_INPUT_MAX = 12 * 1024;
+
+const clip = (s, max) => {
+  const cs = [...String(s ?? '').replace(/\s+/g, ' ').trim()];
+  return cs.length > max ? `${cs.slice(0, max - 1).join('')}…` : cs.join('');
+};
+const bytes = (s) => Buffer.byteLength(s, 'utf8');
+const pad2 = (n) => String(n).padStart(2, '0');
+/** ISO 시각 → 이 기기 기준 HH:MM (모르면 '--:--') */
+export function hhmm(iso) {
+  const t = iso ? new Date(iso) : null;
+  if (!t || Number.isNaN(t.getTime())) return '--:--';
+  return `${pad2(t.getHours())}:${pad2(t.getMinutes())}`;
+}
+
+const SUM_KIND = { search: '검색', read: '읽기', edit: '수정', run: '실행', memo: '메모', tool: '도구', err: '오류' };
+/** 활동 항목 한 줄: 'HH:MM 실행 npm test — 설명 ✗ 실패 끝줄 / → 결과 끝줄' */
+const digestLine = (x) =>
+  `${hhmm(x.t)} ${SUM_KIND[x.kind] || x.kind} ${x.target}${x.desc ? ` — ${x.desc}` : ''}${x.fail ? ` ✗ ${x.fail}` : ''}${x.out ? ` → ${x.out}` : ''}`;
+
+const SUM_ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', rev1: '검증1', rev2: '검증2', med: '중재' };
+
+/** 문자열을 UTF-8 n바이트 이하로 자른다(글자 경계, 잘랐으면 끝에 …) */
+function clipBytes(s, n) {
+  if (bytes(s) <= n) return s;
+  if (n < 3) return '';
+  let out = '';
+  let used = 3; // '…'
+  for (const ch of s) {
+    const b = bytes(ch);
+    if (used + b > n) break;
+    out += ch;
+    used += b;
+  }
+  return `${out}…`;
+}
+
+/** 조건 목록 덩어리를 budget바이트 안에 맞춘다: 조건 문장을 점점 짧게(200→120→60→30자→이름만), 그래도 넘치면 바이트로 자른다 */
+function fitConditions(conditions, budget) {
+  const at = (len) => conditions.map((c) => `- ${c.id}${c.name ? ` ${c.name}` : ''}${len ? `: ${clip(c.text, len)}` : ''}`).join('\n');
+  for (const len of [200, 120, 60, 30, 0]) {
+    const t = at(len);
+    if (bytes(t) <= budget) return t;
+  }
+  return clipBytes(at(0), budget);
+}
+
+/** 직전 요약 덩어리를 budget바이트 안에 맞춘다: 조건 줄 → 오래된 한 일 → 사정 순으로 빼고, 그래도 넘치면 바이트로 자른다 */
+function fitPrev(prev, budget) {
+  if (!prev) return clipBytes('(없음 — 첫 요약)', budget);
+  const v = { now: prev.now, why: prev.why, done: [...(prev.done || [])], conditions: prev.conditions || [] };
+  const t = () => JSON.stringify(v);
+  if (bytes(t()) <= budget) return t();
+  v.conditions = [];
+  while (v.done.length && bytes(t()) > budget) v.done.shift();
+  if (bytes(t()) > budget) delete v.why;
+  return bytes(t()) <= budget ? t() : clipBytes(t(), budget);
+}
+
+/**
+ * 진행 요약 지시문. ctx: { task, round, attempt(이 호출의 n번째 요약), role(요약 대상 역할), call(대상 호출 번호), items(digestTracker 항목, 직전 요약 뒤 새 활동),
+ * prev(직전 요약 | null), max(바이트 상한) }.
+ * 최종 지시문 전체(고정 지시·구분자·조건 목록·직전 요약·활동 기록)가 UTF-8 max바이트 이하다. 남은 공간의 절반까지는 최신 활동 몫으로 먼저 잡고,
+ * 조건 설명과 직전 요약을 나머지에 맞춰 줄인다. 새 활동은 들어갈 만큼 최신 것부터 넣고 오래된 것은 버린다(버린 수를 적는다)
+ */
+export function buildSumPrompt({ task, round, attempt = 1, role, call, items = [], prev = null, max = SUM_INPUT_MAX }) {
+  const work = role === 'impl' || role === 'fix';
+  const who = `${round ? `${round}회차 ` : ''}${SUM_ROLE_KO[role] || role} 에이전트(호출 #${call})`;
+  const intro = [
+    `[logpose role=sum round=${round} attempt=${attempt}]`,
+    '## 할 일 (진행 요약)',
+    `너는 요약만 한다. ${who}가 지금 하는 일을 사용자에게 알리려고, 아래 활동 기록을 읽고 짧게 정리한다. 도구를 쓰지 않고 파일·명령을 보지 않는다. 기록만 읽는다.`,
+    '- 한국어로 쓴다. 코드·파일 경로·명령은 꼭 필요할 때만 짧게 쓴다.',
+    '- 기록에 없는 것은 쓰지 않는다. 짐작하거나 앞으로 할 일을 지어내지 않는다.',
+    '- 완료 조건의 충족·미충족을 판정하지 않는다. "충족", "완료됨", "통과했으니 끝" 같은 판정은 쓰지 않는다. 판정은 앱과 검증이 한다. 기록에 있는 일만 쓴다.',
+    `- now: 지금 하는 일 한 문장 (${SUM_MAX.now}자 이내).`,
+    `- why: 그 일을 하는 사정 한두 문장 (${SUM_MAX.why}자 이내, 기록에 근거).`,
+    `- done: 지금까지 한 일, 시간순(오래된 것부터) 최대 ${SUM_MAX.done}개. at(시작 시각 HH:MM), title(${SUM_MAX.title}자 이내), text(한 문장, ${SUM_MAX.text}자 이내). 직전 요약이 있으면 그 done을 이어 받아 고치고 보탠다.`,
+    work
+      ? `- conditions: 완료 조건마다 기록에 나온 진행 한 줄 { id, text } (${SUM_MAX.cond}자 이내). 기록에 그 조건 이야기가 없으면 그 조건은 넣지 않는다.`
+      : '- conditions: 빈 배열 []로 낸다 (구현·수정 호출만 조건별 한 줄을 쓴다).',
+    '',
+    '## 완료 조건',
+  ].join('\n');
+  const mid = '\n\n## 직전 요약\n';
+  const title = '\n\n## 새 활동 기록 (직전 요약 뒤, 시각 종류 대상 — 설명 ✗ 실패 → 결과)\n';
+  const note = (n) => `(앞의 오래된 활동 ${n}건은 길이 상한으로 뺌)\n`;
+  const lines = items.map(digestLine);
+  const NONE = '(새 활동 없음)';
+  // 고정 부분과 버린 수 안내의 몫을 뺀 나머지 = 조건 + 직전 요약 + 활동
+  const avail = Math.max(0, max - bytes(intro) - 1 - bytes(mid) - bytes(title) - bytes(note(items.length)) - bytes(NONE));
+  const actNeed = lines.reduce((s, l) => s + bytes(l) + 1, 0);
+  // 최신 활동 몫을 먼저 잡는다(남은 공간의 절반까지). 조건 설명과 직전 요약은 그 나머지에 맞춰 줄인다
+  const ctxRoom = avail - Math.min(actNeed, Math.floor(avail / 2));
+  const prevFull = fitPrev(prev, Infinity);
+  // 직전 요약은 맥락 몫의 40%까지(조건 목록이 덜 쓰면 그만큼 더)
+  const condText = fitConditions(task.conditions, Math.max(0, ctxRoom - Math.min(bytes(prevFull), Math.floor(ctxRoom * 0.4))));
+  const prevText = fitPrev(prev, Math.max(0, ctxRoom - bytes(condText)));
+  const head = `${intro}\n${condText}${mid}${prevText}${title}`;
+  // 활동: 남은 공간에 최신 것부터
+  let room = max - bytes(head) - bytes(note(items.length));
+  const kept = [];
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const b = bytes(lines[i]) + 1;
+    if (b > room) break;
+    room -= b;
+    kept.unshift(lines[i]);
+  }
+  const dropped = lines.length - kept.length;
+  return `${head}${dropped ? note(dropped) : ''}${kept.length ? kept.join('\n') : NONE}`;
+}
+
+/**
+ * 요약 반환 검사·정규화. ctx: { task, work(구현·수정 호출인가) }.
+ * 스키마가 틀리거나 now가 비면 { ok:false, errors }. 맞으면 길이 상한으로 자르고 done은 최근 SUM_MAX.done개, 모르는 조건 id·빈 줄·중복은 버린다.
+ * 구현·수정이 아니면 conditions는 비운다. → { ok:true, value: { now, why, done, conditions } }
+ */
+export function validateSum(out, { task, work = false } = {}) {
+  const errors = [];
+  checkSchema(SCHEMAS.sum, out, '', errors);
+  if (!errors.length && !String(out.now).trim()) errors.push('now: 지금 하는 일이 비어 있음');
+  if (errors.length) return { ok: false, errors };
+  const ids = new Set(task.conditions.map((c) => c.id));
+  const seen = new Set();
+  const conditions = work
+    ? out.conditions
+        .filter((c) => ids.has(c.id) && String(c.text).trim() && !seen.has(c.id) && seen.add(c.id))
+        .map((c) => ({ id: c.id, text: clip(c.text, SUM_MAX.cond) }))
+    : [];
+  const done = out.done
+    .filter((x) => String(x.title).trim() || String(x.text).trim())
+    .slice(-SUM_MAX.done)
+    .map((x) => ({ at: clip(x.at, 8), title: clip(x.title, SUM_MAX.title), text: clip(x.text, SUM_MAX.text) }));
+  return { ok: true, value: { now: clip(out.now, SUM_MAX.now), why: clip(out.why, SUM_MAX.why), done, conditions } };
 }

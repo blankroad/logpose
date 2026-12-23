@@ -146,6 +146,12 @@ function recheck(st, next, fixIds) {
 
 const ms = (c) => (c.startedAt && c.endedAt ? Date.parse(c.endedAt) - Date.parse(c.startedAt) : null);
 const sumUsd = (calls) => calls.reduce((s, c) => s + (typeof c.usd === 'number' ? c.usd : 0), 0);
+/** 진행 요약(sum 역할)에 쓴 비용 합: 호출 기록마다 sumUsd */
+const summaryUsd = (calls) => calls.reduce((s, c) => s + (typeof c.sumUsd === 'number' ? c.sumUsd : 0), 0);
+/** 본 호출(계획·구현·수정·검증·중재·검사)에 쓴 알려진 비용 합: 본 작업의 비용 한도 검사는 이것만 본다(요약 비용이 흐름을 막지 않게) */
+export const callUsd = (st) => sumUsd(st.calls);
+/** 작업이 쓴 알려진 비용 합(화면·lp status의 합계): 본 호출 비용 + 진행 요약 비용 */
+export const spentUsd = (st) => sumUsd(st.calls) + summaryUsd(st.calls);
 const statusMap = (rows) => Object.fromEntries(rows.map((x) => [x.id, x.status]));
 
 /**
@@ -240,7 +246,7 @@ export function remaining(st) {
   };
 }
 
-/** 목록용 한 줄: { id, title, status, round, met, total, usd, usdUnknown, blocked } (met은 지금 회차 기준) */
+/** 목록용 한 줄: { id, title, status, round, met, total, usd(진행 요약 비용 포함), sumUsd(그중 진행 요약), usdUnknown, blocked } (met은 지금 회차 기준) */
 export function overview(st) {
   const cur = st.rounds.at(-1);
   const rows = cur ? cur.snapshot || conditionRound(st, cur.n) : [];
@@ -251,7 +257,8 @@ export function overview(st) {
     round: cur?.n ?? 0,
     met: rows.filter((r) => r.status === 'met').length,
     total: st.task.conditions.length,
-    usd: sumUsd(st.calls),
+    usd: spentUsd(st),
+    sumUsd: summaryUsd(st.calls),
     usdUnknown: st.calls.filter((c) => c.kind === 'codex' && c.usd == null).length,
     blocked: st.blocked ?? null,
   };

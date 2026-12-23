@@ -14,14 +14,24 @@ const TOOLS = {
   med: ['Read', 'Glob', 'Grep'],
 };
 // 계획(plan)은 중재와 같은 읽기 도구 묶음(Bash 없음): 쓰기 도구가 없으므로 격리 사본을 바꿀 수단이 없다
-const toolsFor = (role) => (role === 'impl' || role === 'fix' ? TOOLS.work : role === 'med' || role === 'plan' ? TOOLS.med : TOOLS.review);
+// 진행 요약(sum)은 도구가 없다: 받은 활동 기록만 읽고 요약한다
+/** 도구 없는 역할(sum)의 MCP 격리: 사용자·프로젝트 MCP 설정을 무시하고 빈 서버 목록만 쓴다 */
+export const SUM_MCP = ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'];
+const toolsFor = (role) => (role === 'sum' ? [] : role === 'impl' || role === 'fix' ? TOOLS.work : role === 'med' || role === 'plan' ? TOOLS.med : TOOLS.review);
 
 /**
  * claude 인수. Windows(platform win32)는 --disallowedTools에 PowerShell을 더한다: 허용 목록·git 금지 규칙은 Bash(Git Bash) 기준이라
- * PowerShell 도구로 비켜 가지 않게 (--tools 목록에도 PowerShell은 없다). 그 밖의 플랫폼은 지금 그대로
+ * PowerShell 도구로 비켜 가지 않게 (--tools 목록에도 PowerShell은 없다). 그 밖의 플랫폼은 지금 그대로.
+ * 도구가 없는 역할(sum)은 `--tools ""`만 주고 허용·거부 목록을 붙이지 않는다(쓸 수 있는 도구가 없다)
  */
 export function claudeArgs({ role, model, effort, schema, platform = process.platform }) {
   const tools = toolsFor(role);
+  if (!tools.length) {
+    // 사용자 MCP 설정도 읽지 않는다: --strict-mcp-config와 빈 MCP 서버 설정으로 MCP 도구가 하나도 없게
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk', '--tools', '', ...SUM_MCP, '--json-schema', JSON.stringify(schema), '--model', model];
+    if (effort) args.push('--effort', effort);
+    return args;
+  }
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk', '--tools', tools.join(','), '--allowedTools', ...tools];
   const deny = [...(tools.includes('Bash') ? GIT_DENY : []), ...(platform === 'win32' ? ['PowerShell'] : [])];
   if (deny.length) args.push('--disallowedTools', ...deny);

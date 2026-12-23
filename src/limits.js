@@ -47,7 +47,7 @@ export function usableCall(c) {
  * 비용: claude 역할마다 지난 작업의 같은 역할·같은 모델 호출 평균 비용 × 회차당 호출 수(지난 기록의 회차당 평균, 최소 1) × 회차 × 1.5의 합 + spent.
  *   기록이 없는 claude 역할은 몫을 빼고 근거에 '근거 없음'으로 적는다. claude 역할이 하나도 근거가 없으면 기본 구현 예산 + spent. codex 비용은 알 수 없어 빠진다.
  *   비용이 없는(null) 호출은 평균에서 빼고 근거에 적는다(모두 비용이 없으면 '기록 없음'과 구별해 그 건수를 적는다).
- * 호출 시간: 이 작업의 역할 모델들과 같은 모델의 지난 호출 중 가장 긴 시간 × 2를 분으로 올림, 최소 20분. 기록이 없으면 기본값.
+ * 호출 시간: 이 작업의 역할(진행 요약 sum 제외) 모델들과 같은 모델의 지난 호출 중 가장 긴 시간 × 2를 분으로 올림, 최소 20분. 기록이 없으면 기본값.
  *   끊긴(interrupted) 호출은 종료 시각이 복구 시각이라 뺀다.
  */
 export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0 }) {
@@ -72,7 +72,8 @@ export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0 }
   const rounds = fixed.has('maxRounds') ? task.limits.maxRounds : r;
 
   // 비용
-  const roles = Object.entries(task.roles).filter(([k]) => k !== 'plan');
+  // 계획·진행 요약(sum)은 회차마다 도는 역할이 아니다 — 비용 제안에 넣지 않는다
+  const roles = Object.entries(task.roles).filter(([k]) => k !== 'plan' && k !== 'sum');
   const parts = [];
   const none = [];
   const codex = [];
@@ -110,7 +111,12 @@ export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0 }
   }
 
   // 호출 시간
-  const models = new Set(Object.values(task.roles).map((c) => c.model));
+  // 진행 요약(sum) 역할만 뺀다: 요약 전용 모델의 지난 호출 시간이 본 호출 시간 한도를 끌어올리지 않게(같은 모델을 본 역할도 쓰면 그 역할로 들어간다)
+  const models = new Set(
+    Object.entries(task.roles)
+      .filter(([k]) => k !== 'sum')
+      .map(([, c]) => c.model),
+  );
   let longest = null;
   let count = 0;
   let cut = 0;

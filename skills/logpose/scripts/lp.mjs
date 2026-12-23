@@ -214,12 +214,22 @@ function show(d) {
   out.push(`${d.id} · ${d.statusText} · ${d.title}`);
   out.push(`목적: ${d.task.purpose}`);
   if (d.goal) out.push(`목표: ${one(d.goal.text)}`);
-  out.push(`저장소: ${d.origin} · ${d.phase === 'plan' ? '계획' : `${d.round}/${d.maxRounds}회차`} · 비용 ${money(d.usd, d.usdUnknown)} / 한도 $${d.task.limits.maxUsd} · 경과 ${dur(d.elapsedMs)}`);
+  // 비용: 합계는 진행 요약 비용 포함, 요약에 쓴 금액은 따로 (요약 비용이 없으면 지금과 같다)
+  const sumCost = d.sumUsd > 0 ? ` (요약 $${d.sumUsd.toFixed(2)})` : '';
+  out.push(`저장소: ${d.origin} · ${d.phase === 'plan' ? '계획' : `${d.round}/${d.maxRounds}회차`} · 비용 ${money(d.usd, d.usdUnknown)}${sumCost} / 한도 $${d.task.limits.maxUsd} · 경과 ${dur(d.elapsedMs)}`);
   out.push(`화면: ${screen(d.id)}`);
   if (d.blocked) out.push(`막힌 사유: [${d.blocked.label}] ${d.blocked.reason}${d.blocked.files?.length ? ` (${d.blocked.files.join(', ')})` : ''}`);
   if (d.cleaned) out.push(`정리함: ${d.cleaned.at} — ${cleanedText(d.cleaned)}`);
   if (d.imported) out.push(`가져옴: ${d.imported.mode === 'branch' ? `브랜치 ${d.imported.branch}` : `작업 트리에 적용 (${(d.imported.files || []).join(', ') || '변경 없음'})`}`);
   out.push(`지금: ${h.waiting || '-'}`);
+  // 진행 중 호출의 진행 요약(sum 역할): 지금 하는 일과 사정 (작업 기록을 정리한 것이며 판정이 아니다)
+  if (d.status === 'RUNNING') {
+    for (const c of (h.live || []).flatMap((l) => l.calls || [])) {
+      if (!c.summary?.now) continue;
+      out.push(`  ${ROLE[c.role] || c.role}(#${c.n}) 지금 하는 일: ${one(c.summary.now)}`);
+      if (c.summary.why) out.push(`  ${ROLE[c.role] || c.role}(#${c.n}) 사정: ${one(c.summary.why)}`);
+    }
+  }
   if (h.next) out.push(`다음: ${h.next}`);
   // 린트 관문(작업에 lint가 있을 때만): 마지막 린트 결과 한 줄
   if (d.status === 'PLANNED') out.push(...showPlan(d));

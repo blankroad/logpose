@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { runAgent } from './agents.js';
-import { conditionRound, goalOf } from './derive.js';
+import { callUsd, conditionRound, goalOf } from './derive.js';
 import { approveLimits, suggestLimits } from './limits.js';
 import { compareLint, violationLines } from './lint.js';
 import * as G from './git.js';
@@ -10,6 +10,7 @@ import { cantRun, findGitBash, shellCommand, toSlash } from './platform.js';
 import { callStart, groupGone, killStale, leaderStart, processAlive, runProcess } from './proc.js';
 import { buildPrompt, schemaFor, validateResult } from './prompts.js';
 import * as S from './store.js';
+import { Summarizer } from './summary.js';
 import { validateTask } from './taskfile.js';
 
 export class TaskFileError extends Error {
@@ -68,10 +69,10 @@ export function excludeOf(origin, dir, pathImpl = path) {
 
 /**
  * Windows에서 claude 역할이 있는 작업은 Git Bash가 있어야 한다 → null(필요 없음·찾음은 { path }) | { error }.
- * claude가 없거나 Windows가 아니면 null
+ * claude가 없거나 Windows가 아니면 null. 진행 요약(sum)은 본 작업의 사전 검사에 넣지 않는다(요약에만 필요하면 그 요약만 건너뛴다 — startSummary)
  */
 export function gitBashFor(task, { platform = process.platform, env = process.env, exists } = {}) {
-  if (platform !== 'win32' || !Object.values(task.roles || {}).some((r) => r?.kind === 'claude')) return null;
+  if (platform !== 'win32' || !Object.entries(task.roles || {}).some(([k, r]) => k !== 'sum' && r?.kind === 'claude')) return null;
   return findGitBash({ env, ...(exists ? { exists } : {}) });
 }
 
@@ -149,9 +150,10 @@ const slot = (role) => (WORK(role) ? 'work' : role);
 class Runner {
   /**
    * platform·env: 플랫폼 분기와 환경(시험이 win32로 바꾼다). ops: Windows 프로세스 조작(시험용 가짜), life: 서버 수명(lifecycle — 종료 중이면 새 호출을 시작하지 않는다),
-   * base: 상대 실행 파일 경로를 풀 서버 기준 폴더
+   * base: 상대 실행 파일 경로를 풀 서버 기준 폴더, sumTiming: 진행 요약 간격 { gapMs, firstMs, pollMs, timeoutMs } (시험 전용 — 서버는 넘기지 않아 기본 60초 이상),
+   * sumRun: 진행 요약 실행 함수(시험 전용 가짜 — 기본 runAgent)
    */
-  constructor(dir, st, signal, { platform = process.platform, env = process.env, ops = null, life = null, base = process.cwd() } = {}) {
+  constructor(dir, st, signal, { platform = process.platform, env = process.env, ops = null, life = null, base = process.cwd(), sumTiming = null, sumRun = null } = {}) {
     this.dir = dir;
     this.st = st;
     this.signal = signal;
@@ -161,6 +163,9 @@ class Runner {
     this.ops = ops;
     this.life = life;
     this.base = base;
+    this.sumTiming = sumTiming;
+    this.sumRun = sumRun;
+    this.finished = false; // runTask가 최종 상태를 저장한 뒤 true: 그 뒤 온 요약 비용은 저장된 최신 상태에 병합한다
     this.gitBash = null;
   }
 
@@ -213,6 +218,23 @@ class Runner {
 
   save() {
     S.save(this.dir, this.st);
+  }
+
+  /**
+   * 진행 요약 비용을 원래 호출의 요약 소계(sumUsd)에 한 번 더한다. 실행 중이면 지금 상태의 그 호출만 갱신해 저장하고,
+   * 실행이 끝났으면 저장된 최신 상태를 읽어 그 호출에 비용만 병합한다(이 실행의 지난 상태로 덮어쓰지 않는다)
+   */
+  addSumCost(c, usd) {
+    if (!this.finished) {
+      c.sumUsd = (c.sumUsd ?? 0) + usd;
+      this.save();
+      return;
+    }
+    const cur = S.load(this.dir, this.st.id);
+    const x = cur?.calls?.find((k) => k.n === c.n);
+    if (!x) return;
+    x.sumUsd = (x.sumUsd ?? 0) + usd;
+    S.save(this.dir, cur);
   }
 
   call(n) {
@@ -377,7 +399,8 @@ class Runner {
     let formatErrors = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       this.checkAbort();
-      const spent = st.calls.reduce((s, x) => s + (x.usd ?? 0), 0);
+      // 본 호출 비용만 본다: 진행 요약 비용은 화면 합계에만 들어가고 다음 호출을 막지 않는다
+      const spent = callUsd(st);
       if (spent > st.task.limits.maxUsd) {
         throw blockErr('budget', `알려진 비용 합 $${Number(spent.toFixed(7))}가 한도 $${st.task.limits.maxUsd}를 넘음 (${role} 호출 전)`, { round: round.n, role });
       }
@@ -386,20 +409,27 @@ class Runner {
       const preTree = role === 'plan' ? this.planBaseline() : null;
       const c = this.newCall(round.n, role, cfg.kind, cfg.model, attempt);
       fs.writeFileSync(this.file(c.n, 'prompt.txt'), prompt);
-      const r = await runAgent({
-        kind: cfg.kind,
-        role,
-        model: cfg.model,
-        effort: cfg.effort,
-        cwd: st.workspace,
-        prompt,
-        schema: schemaFor(role, vctx),
-        files: { log: this.file(c.n, 'log'), schema: this.file(c.n, 'schema.json'), out: this.file(c.n, 'out.txt') },
-        timeoutMs: this.timeoutMs,
-        signal: this.signal,
-        onSpawn: (pgid, start) => this.spawned(c, pgid, start),
-        ...(this.win ? { ...this.procOpts(), onTrack: (ids) => this.trackedIds(c, ids), gitBash: this.gitBash, env: this.env, base: this.base } : {}),
-      });
+      // 진행 요약(roles.sum이 있을 때만): 본 호출이 도는 동안만. 끝나면 기다리지 않고 멈춘다
+      const sum = this.startSummary(c, round, role);
+      let r;
+      try {
+        r = await runAgent({
+          kind: cfg.kind,
+          role,
+          model: cfg.model,
+          effort: cfg.effort,
+          cwd: st.workspace,
+          prompt,
+          schema: schemaFor(role, vctx),
+          files: { log: this.file(c.n, 'log'), schema: this.file(c.n, 'schema.json'), out: this.file(c.n, 'out.txt') },
+          timeoutMs: this.timeoutMs,
+          signal: this.signal,
+          onSpawn: (pgid, start) => this.spawned(c, pgid, start),
+          ...(this.win ? { ...this.procOpts(), onTrack: (ids) => this.trackedIds(c, ids), gitBash: this.gitBash, env: this.env, base: this.base } : {}),
+        });
+      } finally {
+        sum?.stop();
+      }
       Object.assign(c, { endedAt: now(), exit: r.exit, tokens: r.tokens, usd: r.usd, sessionId: r.sessionId });
       if (r.timedOut && r.reaped === false) c.error = `프로세스 그룹 ${c.pgid}가 사라진 것을 확인하지 못함`;
       fs.writeFileSync(this.file(c.n, 'json'), r.output !== undefined ? JSON.stringify(r.output, null, 2) : r.raw);
@@ -426,6 +456,46 @@ class Runner {
       this.accept(round, role, c, v.value);
       this.save();
       return;
+    }
+  }
+
+  /**
+   * 진행 요약기를 붙인다 (roles.sum이 없으면 null — 요약 호출이 한 번도 없다). 준비 중 오류도 본 호출에 영향을 주지 않게 null.
+   * 요약 호출 기록 파일은 대상 호출 번호 옆 <n>.sum<k>.*. Windows는 플랫폼 인수를 같이 넘긴다(자손 기록 onTrack은 넘기지 않는다: 요약은 사본을 쓰지 않는다)
+   */
+  startSummary(c, round, role) {
+    const cfg = this.st.task.roles.sum;
+    if (!cfg) return null;
+    try {
+      // Windows의 claude 요약은 Git Bash가 필요하다: 없으면 이 호출의 요약만 건너뛴다(본 호출은 그대로)
+      let gitBash = this.gitBash;
+      if (this.win && cfg.kind === 'claude' && !gitBash) {
+        const g = findGitBash({ env: this.env });
+        if (g?.error) {
+          c.sumError = `요약 건너뜀: ${g.error}`;
+          this.save();
+          return null;
+        }
+        gitBash = g?.path ?? null;
+      }
+      return new Summarizer({
+        st: this.st,
+        c,
+        role,
+        round: round.n,
+        cfg,
+        logFile: this.file(c.n, 'log'),
+        root: this.st.workspace,
+        files: (k) => ({ log: this.file(c.n, `sum${k}.log`), schema: this.file(c.n, `sum${k}.schema.json`), out: this.file(c.n, `sum${k}.out.txt`), prompt: this.file(c.n, `sum${k}.prompt.txt`) }),
+        save: () => this.save(),
+        addCost: (usd) => this.addSumCost(c, usd),
+        signal: this.signal,
+        agentOpts: this.win ? { ...this.procOpts(), gitBash, env: this.env, base: this.base } : {},
+        timing: this.sumTiming || {},
+        ...(this.sumRun ? { run: this.sumRun } : {}),
+      }).start();
+    } catch {
+      return null;
     }
   }
 
@@ -911,7 +981,7 @@ export function beginShutdown(life) {
  * 작업을 끝(READY·LIMIT·BLOCKED·ABORTED)까지 돌린다. 중단 요청 파일을 200ms마다 본다. → 최종 상태.
  * platform·env·ops: 시험용 플랫폼 분기, life: 서버 수명(lifecycle), base: 상대 실행 파일 경로의 기준 폴더(기본 서버 작업 폴더)
  */
-export async function runTask(id, { dataDir, platform, env, ops, life, base } = {}) {
+export async function runTask(id, { dataDir, platform, env, ops, life, base, sumTiming, sumRun } = {}) {
   const dir = S.dataDir(dataDir);
   const st = mustLoad(dir, id);
   const ctl = new AbortController();
@@ -920,7 +990,7 @@ export async function runTask(id, { dataDir, platform, env, ops, life, base } = 
   Object.assign(st, { status: 'RUNNING', blocked: null, runner: { pid: process.pid, startedAt: now() } });
   S.save(dir, st);
   const poll = setInterval(() => fs.existsSync(abortFile) && ctl.abort(), 200);
-  const R = new Runner(dir, st, ctl.signal, { platform, env, ops, life, base });
+  const R = new Runner(dir, st, ctl.signal, { platform, env, ops, life, base, sumTiming, sumRun });
   life?.runners.add(ctl);
   life?.live?.set(id, R); // 서버 종료 정리가 이 Runner의 상태 기록에 새로 확인한 신원을 더해 저장한다(덮어쓰지 않게)
   try {
@@ -940,6 +1010,7 @@ export async function runTask(id, { dataDir, platform, env, ops, life, base } = 
   fs.rmSync(abortFile, { force: true });
   st.runner = null;
   S.save(dir, st);
+  R.finished = true; // 이 뒤 늦게 온 요약 비용은 저장된 최신 상태에 병합한다
   return st;
 }
 
@@ -1051,7 +1122,7 @@ export function approveTask(id, { limits, goal, answers } = {}, { dataDir } = {}
   // 계획에 목표가 없는 이전 기록은 본문 goal이 없으면 목표 없이 승인(지금과 같다)
   const finalGoal = typeof goal === 'string' ? goal.trim() : typeof pr.goal === 'string' && pr.goal.trim() ? pr.goal : null;
   // 이미 쓴 비용(계획 호출): 확정 비용 한도가 첫 구현 호출의 비용 검사를 통과해야 한다
-  const spent = st.calls.reduce((s, x) => s + (x.usd ?? 0), 0);
+  const spent = callUsd(st);
   const r = approveLimits(st.task, st.plan?.suggestion, limits, { spent });
   if (!r.ok) throw new ApproveError(r.error);
   st.task.limits = r.limits;
@@ -1095,7 +1166,7 @@ export function raiseLimits(id, limits, { dataDir } = {}) {
     to[k] = v;
   }
   if (to.maxUsd !== undefined) {
-    const spent = st.calls.reduce((s, x) => s + (x.usd ?? 0), 0);
+    const spent = callUsd(st);
     if (spent > to.maxUsd) throw new ApproveError(`limits.maxUsd: $${to.maxUsd}는 이미 쓴 비용 $${Number(spent.toFixed(7))}보다 작아 첫 호출 전에 다시 막힘 — 그 이상이어야 함`);
   }
   if (!Object.keys(to).length) return st;

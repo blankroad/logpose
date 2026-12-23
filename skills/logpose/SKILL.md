@@ -42,7 +42,7 @@ logpose는 흐름과 판정을 앱 코드에 둔 하네스다. 앱이 역할별 
 
 - **권장**: 저장소·서버·에이전트는 항상 켜진 Ubuntu에 있다. 너는 `herdr --remote <host>`로 붙은 Ubuntu의 패인에서 돌므로 `lp`·`git`·경로(`/home/...`)가 모두 Ubuntu 것이다. 사용자는 Windows에서 logpose 앱(원격 모드)으로 화면만 본다.
 - **로컬**: 모두 이 기기에서 같은 방법으로 돌리고, 화면은 `logpose app --local`이나 브라우저로 본다. 두 로컬 구성이 있다: **Linux(·macOS) 저장소는 그 기기의 서버**, **Windows 저장소는 그 Windows의 서버**. 한 서버는 자기 기기의 저장소만 다룬다(Windows 저장소를 Linux 서버로, 또는 그 반대로 돌리지 않는다).
-- **Windows 로컬**: 실제 Windows 기기에서 아직 확인하지 않았다는 것을 사용자에게 알린다. 준비물은 Node 20 이상, Git for Windows(`git`이 PATH에, claude 역할에는 Git Bash — 못 찾으면 claude 역할이 있는 작업은 에이전트를 부르기 전에 BLOCKED, 다른 곳에 있으면 `CLAUDE_CODE_GIT_BASH_PATH`에 `bash.exe` 경로), claude·codex 설치(`.exe` 또는 npm)와 로그인, codex를 쓰면 codex의 Windows sandbox 설정이다. 검사·린트 명령은 `cmd.exe /d /s /c`에서 도니 작업 파일의 `check`·`lint`를 cmd 문법으로 쓴다(`npm test`, `msbuild /p:Configuration=Release` 등 — sh 문법 아님). `repo`는 `C:\work\repo` 같은 Windows 절대 경로다.
+- **Windows 로컬**: 실제 Windows 기기에서 아직 확인하지 않았다는 것을 사용자에게 알린다. 준비물은 Node 20 이상, Git for Windows(`git`이 PATH에, claude 역할에는 Git Bash — 못 찾으면 claude 역할이 있는 작업은 에이전트를 부르기 전에 BLOCKED(진행 요약 `roles.sum`만 claude면 그 요약만 건너뜀), 다른 곳에 있으면 `CLAUDE_CODE_GIT_BASH_PATH`에 `bash.exe` 경로), claude·codex 설치(`.exe` 또는 npm)와 로그인, codex를 쓰면 codex의 Windows sandbox 설정이다. 검사·린트 명령은 `cmd.exe /d /s /c`에서 도니 작업 파일의 `check`·`lint`를 cmd 문법으로 쓴다(`npm test`, `msbuild /p:Configuration=Release` 등 — sh 문법 아님). `repo`는 `C:\work\repo` 같은 Windows 절대 경로다.
 
 준비 확인(저장소가 있는 기기에서): `node --version`(20 이상), `git --version`, 작업에 쓸 CLI의 `claude --version`·`codex --version`과 로그인. 서버는 macOS·Linux·Windows에서 돈다(Windows는 위 확인 상태).
 
@@ -69,6 +69,7 @@ logpose는 흐름과 판정을 앱 코드에 둔 하네스다. 앱이 역할별 
 3. **사용자 확인 (필수).** 다음을 한 표로 보이고 확인받는다. task-team의 "작업마다 에이전트 확인" 규칙도 이 확인으로 채운다.
    - 역할별 에이전트: `impl`(구현·수정), `rev1`(검증 1), `rev2`(검증 2), `med`(중재) 각각 `kind`(claude | codex)·`model`·`effort`. 앱에는 기본 모델이 없다. 사용자가 말하지 않은 모델을 채우지 않는다.
    - 계획 역할 `plan`(선택): 있으면 구현 전에 읽기 전용 계획 호출 하나를 돌리고 PLANNED에서 사용자 승인을 기다린다. 쓸지와 모델을 확인받는다(빼면 지금처럼 바로 구현). 계획을 쓰면 `limits`에 적은 항목만 고정되고, 나머지는 계획 뒤 앱의 제안값을 사용자가 고쳐 승인한다.
+   - 진행 요약 역할 `roles.sum`(선택, 같은 모양 `{kind, model, effort?}`, 예: claude `claude-haiku-5-5`): 있으면 계획·구현·수정·검증·중재 호출이 도는 동안 그 호출의 활동 기록(메모, 도구와 대상, Bash 설명, 실패·시험 결과 끝줄)을 가벼운 모델이 도구 없이 한국어로 요약한다 — 지금 하는 일, 사정, 지금까지 한 일, 구현·수정이면 조건별 한 줄. 새 활동이 있을 때만 1분 이상 간격(첫 요약은 호출 시작 30초 뒤)이고, 검사·린트는 요약하지 않는다. 요약에 쓴 비용은 화면·`lp status <id>`의 작업 비용 합에 들어가고 `(요약 $x)`로 따로 보인다. 본 작업의 `maxUsd` 한도 검사는 본 호출 비용만 보므로 요약 비용이 작업을 막지 않는다. 요약은 보기 위한 것이라 판정·흐름에 영향이 없다: 요약의 실패·시간 초과·늦은 응답은 작업의 단계·판정·막힘을 바꾸지 않고, 본 호출이 끝나면 요약을 기다리지 않는다. 쓸지와 모델을 확인받는다(빼면 요약 호출이 없고 화면은 지금과 같다).
    - 목표(선택 `goal`): 계획 단계가 없으면 이것이 확정 목표다. 계획을 쓰면 계획이 이것을 바탕으로 목표·방향을 다듬고 PLANNED에서 다시 확인받는다.
    - 완료 조건 표(id·verify·문장), 비범위, 소유 대상, 검사 명령, 린트 명령(선택, 아래).
    - 한도: `maxRounds`(기본 3), `maxUsd`(기본 5, claude 비용만 셈 — codex 비용은 알 수 없어 한도에 들어가지 않는다), `callTimeoutMin`(기본 20).
@@ -112,7 +113,7 @@ logpose는 흐름과 판정을 앱 코드에 둔 하네스다. 앱이 역할별 
 
 ## 3. 기다리기와 요약
 
-`lp wait <id>`를 건다. Claude Code에서는 백그라운드 명령으로 걸고 완료 알림을 받는다. 변화 없는 상태를 모델로 반복 확인하지 않는다. 진행 중에는 사용자가 묻지 않으면 보고하지 않는다(물으면 `lp status <id>`).
+`lp wait <id>`를 건다. Claude Code에서는 백그라운드 명령으로 걸고 완료 알림을 받는다. 변화 없는 상태를 모델로 반복 확인하지 않는다. 진행 중에는 사용자가 묻지 않으면 보고하지 않는다(물으면 `lp status <id>`). `roles.sum`이 있는 작업은 진행 중 `lp status <id>`의 `지금:` 아래에 호출마다 `지금 하는 일:`·`사정:` 줄이 붙는다 — 작업 기록을 가벼운 모델이 정리한 요약이며 판정이 아니니, 전할 때도 그렇게 말한다.
 
 끝나면 출력(= `lp status <id>`)을 읽고 사용자에게 요약한다.
 - 상태와 회차(예: "통합 준비됨, 2/3회차, 비용 $0.40 + codex 미상 4건").
@@ -170,6 +171,7 @@ task-team 코딩 작업의 0단계(에이전트 확인)에서 사용자가 구�
 | 구현 담당 | `roles.impl` (수정 회차도 같은 설정) |
 | 검증 1·2 | `roles.rev1`·`roles.rev2` (병렬, 서로의 판정을 보지 않음) |
 | 오케스트레이터의 중재 | `roles.med` |
+| 진행 상황 요약(선택, 표시용 — 판정에 영향 없음) | `roles.sum` |
 | 오케스트레이터의 회차·종료 판정 | 앱 (`maxRounds`, READY·LIMIT) |
 | 메인 | 이 스킬의 중계와, 가져오기 뒤 task-team 통합 절차(원본 검사·커밋·보고) |
 

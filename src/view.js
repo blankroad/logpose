@@ -153,7 +153,8 @@ export function listItem(saved, now = Date.now()) {
     unmet: c.unmet,
     total: c.total,
     elapsedMs: elapsedMs(st, now),
-    usd: o.usd,
+    usd: o.usd, // 진행 요약 비용 포함
+    sumUsd: o.sumUsd, // 그중 진행 요약(sum 역할)에 쓴 비용
     usdUnknown: o.usdUnknown,
     callCount: st.calls.length,
     actions: actionsFor(st),
@@ -186,8 +187,16 @@ export function headline(st, opts = {}) {
 const DOING = { plan: '계획 중', impl: '구현 중', fix: '수정 중', check: '검사 명령 실행 중', lint: '린트 실행 중', lintStart: '시작 상태 린트 실행 중', rev: '판정 중', med: '중재 중' };
 
 /**
+ * 화면·lp status에 보일 진행 요약: 그 호출의 최신 요약 시도가 실패(시간 초과·형식 오류·건너뜀 포함)했으면 null — 지난 요약을 지금 문구로 내보내지 않는다.
+ * 다음 유효한 요약이 오면 sumError가 지워져 다시 보인다
+ */
+const shownSummary = (c) => (c.sumError ? null : (c.summary ?? null));
+
+/**
  * 상태 상자 첫 줄들: 실행 중인 역할과 그 호출의 경과(호출마다 그 호출의 시작 기준). 같은 회차의 검증1·2는 한 줄로 묶고, 한 명이 끝나면 남은 역할만.
- * → [{ text, doing, roles, elapsedMs(호출이 하나일 때만), calls:[{ n, role, elapsedMs, activity:{ steps, lastAt, idleMs, started, shell } }] }]
+ * → [{ text, doing, roles, elapsedMs(호출이 하나일 때만), calls:[{ n, role, elapsedMs, activity:{ steps, lastAt, idleMs, started, shell }, summary, afterSummary }] }]
+ * summary: 진행 요약(sum 역할) { at, upto, now, why, done:[{at, title, text}], conditions } | null — 그 호출 기록의 것만(검증 둘이 함께 돌면 칸마다 자기 것)
+ * afterSummary: 요약 입력의 경계(summary.upto) 뒤에서 끝난 보이는 활동이 있나 (서버가 이어 읽은 마지막 활동 위치 live[n].lastPos와 견준다)
  * 에이전트 호출은 최근 활동, 검사·린트 셸 호출(shell)은 출력 마지막 1~2줄(사본 경로는 상대 경로로).
  * idleMs: 마지막 활동 뒤 지난 시간(활동 줄의 이벤트 시각, 없으면 처음 본 시각 기준)
  */
@@ -216,7 +225,10 @@ function liveLines(st, { now = Date.now(), live = {} } = {}) {
       // 서버가 호출별로 이어 읽어 만든 요약(l.activity)이 있으면 그것, 없으면 받은 줄로 계산
       const a = l.activity || activity(l.lines || [], { root: callRoot(st, c), seenAt: l.seenAt ?? null, shell });
       const at = Date.parse(a.lastAt);
-      return { n: c.n, role: c.role, elapsedMs: elapsed, activity: { ...a, shell, idleMs: Number.isFinite(at) ? Math.max(0, now - at) : null } };
+      const summary = shownSummary(c);
+      // 요약 입력의 경계(로그 바이트 위치) 뒤에서 끝난 보이는 활동이 있으면 요약 이후 새 활동 (분 단위 시각이 아니라 위치로 견준다)
+      const afterSummary = !!summary && Number.isFinite(summary.upto) && Number.isFinite(l.lastPos) && l.lastPos > summary.upto;
+      return { n: c.n, role: c.role, elapsedMs: elapsed, activity: { ...a, shell, idleMs: Number.isFinite(at) ? Math.max(0, now - at) : null }, summary, afterSummary };
     });
     // 줄의 경과: 호출이 하나면 그 호출의 경과, 여럿이면 null(호출마다 calls[].elapsedMs)
     const elapsedMs = calls.length === 1 ? calls[0].elapsedMs : null;
@@ -715,6 +727,18 @@ export function planView(st) {
   };
 }
 
+/**
+ * 조건별 진행 요약 한 줄: 유효한 요약(shownSummary)이 있는 가장 최근 구현·수정 호출(진행 중·끝남 모두)의 것만 → { call, at, items:{ 조건 id: 한 줄 } } | null.
+ * 그 요약의 조건 배열이 비었거나 어떤 조건의 줄이 빠졌으면 그 줄은 비운다(앞선 호출의 줄을 끌어오지 않는다).
+ * 검사·검증·중재 중에도 마지막 구현·수정의 요약이 남는다. 작업 기록을 정리한 것이며 판정이 아니다(판정 칸은 바꾸지 않는다)
+ */
+export function condNotes(st) {
+  const c = st.calls.filter((x) => WORK(x.role) && shownSummary(x)).at(-1);
+  if (!c) return null;
+  const items = Object.fromEntries((c.summary.conditions || []).filter((x) => x?.text).map((x) => [x.id, x.text]));
+  return { call: c.n, at: c.summary.at ?? null, items };
+}
+
 /** 상세: 목록 한 줄 + 작업 파일·호출·조건·지적·회차·남은 것·지금 남은 것·변경 파일. home: 이 기기의 홈(화면이 셸 로그 경로를 ~로) */
 export function taskDetail(saved, { changes: given = null, now = Date.now(), live = {}, home = os.homedir() } = {}) {
   const st = withoutOldBlock(saved);
@@ -750,6 +774,8 @@ export function taskDetail(saved, { changes: given = null, now = Date.now(), liv
     headline: headline(st, { now, live }),
     tally: tally(st, conditions),
     checkHead: checkHead(st),
+    // 조건별 진행 요약 한 줄 (sum 역할이 없거나 아직 없으면 null)
+    condNotes: condNotes(st),
     changes: { files, add: changes?.add ?? 0, del: changes?.del ?? 0, ...(unavailable ? { unavailable } : {}) },
   };
 }

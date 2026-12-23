@@ -3,7 +3,9 @@
 // 지시문 첫 줄 [logpose role=… round=… attempt=…]으로 역할을 알고, FAKE_SCENARIO(JSON)에서
 // `역할:회차:attempt` → `역할:회차` → `역할` 순으로 응답을 찾는다.
 // 응답: { result, raw, write:{상대경로:내용}, writeAbs:{절대경로:내용}, child:pid기록경로, sleepMs, delayStartMs, usd, exit, isError, noBrief,
-//        tryWrite:{상대경로:내용}(실패해도 계속), tryShell:셸 명령(하위 프로세스, 실패해도 계속), ls(호출 기록에 cwd의 항목 목록) }
+//        tryWrite:{상대경로:내용}(실패해도 계속), tryShell:셸 명령(하위 프로세스, 실패해도 계속), ls(호출 기록에 cwd의 항목 목록),
+//        ticks:[{ afterMs, text?, bash?:{ command, description?, out?, error? } }](시간을 두고 내는 활동) }
+// 진행 요약(role=sum)은 '작업 중' 메시지를 내지 않고, 호출 기록에 시작 시각(t)·pid를, 끝날 때 { role:'sum', end, pid } 줄을 남긴다.
 // result에 한 줄 요약(brief)이 빠져 있으면 원문으로 채워 낸다(시나리오마다 되풀이해 쓰지 않게). noBrief면 받은 그대로 낸다.
 // 검증 반환에 rechecks가 빠져 있으면 지시문의 지난 회차 수정 항목마다 unknown 한 항목으로 채운다.
 // 검증 지적의 goalImpact·goalWhy는 채우지 않는다(시나리오가 쓴 그대로: 목표 없는 작업은 빼고, 목표 있는 작업은 쓴다).
@@ -24,9 +26,12 @@ const sc = JSON.parse(fs.readFileSync(process.env.FAKE_SCENARIO, 'utf8'));
 const entry = sc[`${role}:${round}:${attempt}`] ?? sc[`${role}:${round}`] ?? sc[role];
 if (entry?.delayStartMs) await sleep(entry.delayStartMs); // 시작(호출 기록)이 늦는 가짜
 
+// 진행 요약(sum)은 시작 시각·프로세스 번호도 남기고, 끝날 때 { role:'sum', end } 줄을 하나 더 남긴다 (간격·겹침·정리 시험용)
+const sumRole = role === 'sum';
 if (process.env.FAKE_ARGS) {
   const ls = entry?.ls ? { ls: fs.readdirSync('.').sort() } : {};
-  fs.appendFileSync(process.env.FAKE_ARGS, `${JSON.stringify({ kind: codex ? 'codex' : 'claude', argv, role, round: Number(round), attempt: Number(attempt), cwd: process.cwd(), prompt, ...ls })}\n`);
+  const extra = sumRole ? { t: Date.now(), pid: process.pid } : {};
+  fs.appendFileSync(process.env.FAKE_ARGS, `${JSON.stringify({ kind: codex ? 'codex' : 'claude', argv, role, round: Number(round), attempt: Number(attempt), cwd: process.cwd(), prompt, ...ls, ...extra })}\n`);
 }
 if (!entry) {
   process.stderr.write(`시나리오에 ${role}:${round}:${attempt} 응답이 없음\n`);
@@ -53,15 +58,30 @@ if (entry.child) {
   const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   fs.writeFileSync(entry.child, JSON.stringify({ leader: process.pid, child: c.pid }));
 }
-if (codex) out({ type: 'item.completed', item: { type: 'agent_message', text: '작업 중' } });
-else out({ type: 'assistant', message: { content: [{ type: 'text', text: '작업 중' }] } });
+if (!sumRole) {
+  if (codex) out({ type: 'item.completed', item: { type: 'agent_message', text: '작업 중' } });
+  else out({ type: 'assistant', message: { content: [{ type: 'text', text: '작업 중' }] } });
+}
+// 활동을 시간을 두고 낸다: ticks [{ afterMs(앞 활동 뒤 기다림), text?(메시지), bash?{ command, description?, out?, error? } }]
+let tickN = 0;
+for (const k of entry.ticks || []) {
+  if (k.afterMs) await sleep(k.afterMs);
+  const at = new Date().toISOString();
+  if (k.text) out({ type: 'assistant', timestamp: at, message: { content: [{ type: 'text', text: k.text }] } });
+  if (k.bash) {
+    const id = `tk${++tickN}`;
+    out({ type: 'assistant', timestamp: at, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: k.bash.command, ...(k.bash.description ? { description: k.bash.description } : {}) } }] } });
+    out({ type: 'user', timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: !!k.bash.error, content: k.bash.out ?? '' }] } });
+  }
+}
 if (entry.sleepMs) await sleep(entry.sleepMs);
+if (sumRole && process.env.FAKE_ARGS) fs.appendFileSync(process.env.FAKE_ARGS, `${JSON.stringify({ role: 'sum', end: Date.now(), pid: process.pid })}\n`);
 
 /** 역할별 반환의 빠진 brief를 원문으로 채운다. 배열이 아닌 필드(형식 오류 시험)는 그대로 둔다 */
 function withBrief(r) {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return r;
   const each = (xs, from) => (Array.isArray(xs) ? xs.map((x) => (x && typeof x === 'object' ? { brief: String(x[from] ?? ''), ...x } : x)) : xs);
-  if (role === 'plan') return r; // 계획 반환에는 brief가 없다
+  if (role === 'plan' || role === 'sum') return r; // 계획·진행 요약 반환에는 brief가 없다
   if (role === 'impl' || role === 'fix') return { brief: String(r.summary ?? ''), ...r };
   if (role === 'med') return { brief: String(r.summary ?? ''), ...r, decisions: each(r.decisions, 'reason'), fixes: each(r.fixes, 'instruction') };
   return { rechecks: prevFixes().map((x) => ({ fix: x.id, status: 'unknown', evidence: '' })), ...r, conditions: each(r.conditions, 'evidence'), findings: each(r.findings, 'text') };
@@ -71,7 +91,10 @@ function prevFixes() {
   const mm = /## 지난 회차 수정 재확인 \(.*\n.*\n(\[[\s\S]*?\n\])/.exec(prompt);
   return mm ? JSON.parse(mm[1]) : [];
 }
-const result = entry.noBrief ? entry.result : withBrief(entry.result);
+// 진행 요약의 반환 글의 {call}은 지시문의 대상 호출 번호로 바꾼다 (검증 둘이 함께 돌 때 칸마다 자기 요약인지 보는 시험용)
+const callNo = /호출 #(\d+)/.exec(prompt)?.[1] ?? '?';
+const sumOut = (r) => (sumRole && r !== undefined ? JSON.parse(JSON.stringify(r).replaceAll('{call}', callNo)) : r);
+const result = sumOut(entry.noBrief ? entry.result : withBrief(entry.result));
 const text = entry.raw !== undefined ? entry.raw : JSON.stringify(result);
 if (codex) {
   const o = argv[argv.indexOf('-o') + 1];

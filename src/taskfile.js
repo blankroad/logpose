@@ -5,8 +5,11 @@ import { toplevel } from './git.js';
 import { samePath } from './platform.js';
 
 export const ROLES = ['impl', 'rev1', 'rev2', 'med'];
-/** 선택 역할: 있으면(그리고 plan이 false가 아니면) 구현 전에 계획 단계를 돈다 */
-export const OPTIONAL_ROLES = ['plan'];
+/**
+ * 선택 역할. plan: 있으면(그리고 plan이 false가 아니면) 구현 전에 계획 단계를 돈다.
+ * sum: 있으면 에이전트 호출이 도는 동안 활동 기록을 그 모델로 한국어 요약한다(진행 중 화면 표시용, 판정·흐름에 영향 없음). 없으면 요약 호출이 없다
+ */
+export const OPTIONAL_ROLES = ['plan', 'sum'];
 export const DEFAULT_LIMITS = { maxRounds: 3, maxUsd: 5, callTimeoutMin: 20 };
 /** 조건의 짧은 이름(선택 필드 name) 최대 글자 수: 진행 중 화면 오른쪽 조건 목록의 한 줄 */
 export const NAME_MAX = 30;

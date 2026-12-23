@@ -37,7 +37,7 @@ npm test                                  # 시험 (가짜 에이전트 + 임시
 준비물:
 
 - **Node 20 이상**(`node`가 PATH에).
-- **Git for Windows**: `git`이 PATH에 있어야 하고, claude 역할에는 Git Bash(`bash.exe`)가 필요하다. claude의 도구 허용 목록과 git 금지 규칙이 Bash 도구 기준이라, 앱은 claude를 PowerShell 도구 없이 띄운다. Git Bash를 찾지 못하면(PATH의 `git.exe` 옆, `%ProgramFiles%\Git\bin\bash.exe`) claude 역할이 있는 작업은 에이전트를 부르기 전에 이유와 해결법을 보이고 BLOCKED가 된다. 다른 곳에 있으면 `CLAUDE_CODE_GIT_BASH_PATH`에 `bash.exe` 경로를 준다.
+- **Git for Windows**: `git`이 PATH에 있어야 하고, claude 역할에는 Git Bash(`bash.exe`)가 필요하다. claude의 도구 허용 목록과 git 금지 규칙이 Bash 도구 기준이라, 앱은 claude를 PowerShell 도구 없이 띄운다. Git Bash를 찾지 못하면(PATH의 `git.exe` 옆, `%ProgramFiles%\Git\bin\bash.exe`) claude 역할이 있는 작업은 에이전트를 부르기 전에 이유와 해결법을 보이고 BLOCKED가 된다(진행 요약 `roles.sum`만 claude면 막지 않고 그 요약만 건너뛴다). 다른 곳에 있으면 `CLAUDE_CODE_GIT_BASH_PATH`에 `bash.exe` 경로를 준다.
 - **claude·codex CLI 설치와 로그인**: `.exe` 설치든 npm 설치(`claude.cmd`·`codex.cmd`)든 PATH에서 찾는다. npm 실행기는 앱이 풀어 `node <cli.js>`로 직접 띄운다(JSON 스키마 같은 인수가 `cmd.exe`를 거치지 않게). 찾지 못하면 찾은 곳과 해결법이 든 BLOCKED. 다른 위치는 `LOGPOSE_CLAUDE_BIN`·`LOGPOSE_CODEX_BIN`에 `.exe`나 스크립트(`.js`) 경로를 준다.
 - **codex의 Windows sandbox 설정**: codex는 Windows에서 자체 sandbox 설정이 필요하다(codex 문서의 Windows 안내대로 한 번 설정하고, 저장소에서 `codex exec`가 파일을 쓸 수 있는지 먼저 확인한다). sandbox 자체 문제는 앱이 우회하지 않는다.
 - Git for Windows 기본값 `core.autocrlf=true` 저장소도 된다: 격리 사본은 원본의 `core.autocrlf`·`core.eol`을 이어받아 같은 줄바꿈으로 펼치고, 손대지 않은 파일은 변경으로 잡히지 않는다.
@@ -127,11 +127,21 @@ npm run app:pack                          # dist/에 logpose-win32-x64 같은 �
 | `nonScope` | 선택. 문자열 배열. 에이전트에게 비범위로 전한다 |
 | `check` | 필수. 검사 명령. 격리 사본에서 `/bin/sh -c`로 실행 (Windows 서버는 `cmd.exe /d /s /c`) |
 | `lint` | 선택. 비어 있지 않은 문자열(린트 명령, `/bin/sh -c`로 실행, Windows 서버는 `cmd.exe`). 있으면 끝에 [린트 관문](#린트-관문)을 거친다. 필드를 빼면 린트 단계·표시가 없다(`null`·빈 문자열 같은 값을 적으면 400 필드 오류) |
-| `roles` | 필수. `impl`·`rev1`·`rev2`·`med` 각각 `{kind: claude \| codex, model, effort?}`. 수정 회차는 `impl` 설정으로 부른다. 선택 `plan`(같은 모양): 있으면 구현 전에 [계획 단계](#계획-단계)를 돈다. 앱은 받은 값으로만 띄운다(기본 모델 없음) |
+| `roles` | 필수. `impl`·`rev1`·`rev2`·`med` 각각 `{kind: claude \| codex, model, effort?}`. 수정 회차는 `impl` 설정으로 부른다. 선택 `plan`(같은 모양): 있으면 구현 전에 [계획 단계](#계획-단계)를 돈다. 선택 `roles.sum`(같은 모양, 예: claude `claude-haiku-5-5`): 있으면 [진행 요약](#진행-요약)을 만든다. 앱은 받은 값으로만 띄운다(기본 모델 없음) |
 | `plan` | 선택. 불리언. `false`면 `roles.plan`이 있어도 계획 단계 없이 바로 구현한다 |
 | `limits` | 선택. `maxRounds`(양의 정수, 기본 3), `maxUsd`(기본 5), `callTimeoutMin`(호출·검사 하나의 시간 한도 분, 기본 20). 계획 단계를 도는 작업은 적은 항목이 고정값이고, 적지 않은 항목은 계획 뒤 제안값을 사용자가 고쳐 승인한다 |
 
 `owned`·`nonScope`는 지시문으로만 전한다. 앱이 그 밖의 파일 변경을 막거나 되돌리지는 않는다(검증·중재가 지적할 수 있다).
+
+### 진행 요약
+
+`roles.sum`(선택)이 있으면 계획·구현·수정·검증·중재 호출이 도는 동안 서버가 그 호출의 활동 기록을 가벼운 모델로 한국어 요약한다. 진행 중 화면을 연 사용자가 명령어나 영어 메모를 해석하지 않아도 지금 하는 일과 그 사정, 지금까지 한 일, 완료 조건마다 어디까지 왔는지를 알게 하려는 것이다.
+
+- **언제**: 새 활동이 있을 때만 만든다. 첫 요약은 호출 시작 30초 뒤부터, 그 뒤로는 직전 요약을 시작한 때부터 60초 이상 간격이고, 한 호출에 요약은 동시에 하나만 돈다. 검사·린트 같은 셸 단계는 요약하지 않는다.
+- **입력**: 그 호출의 활동 기록(메모, 도구와 대상, Bash 설명 `input.description`, 실패·시험 결과의 끝 1~2줄), 완료 조건 목록, 직전 요약. 크기 상한(12KB)을 넘으면 오래된 활동부터 뺀다. 요약 에이전트는 도구가 없다(claude `--tools ""`, codex는 도구를 끄는 옵션이 없어 `read-only`와 빈 작업 폴더, 지시문까지).
+- **반환**: `{now(지금 하는 일 한 문장), why(사정 한두 문장), done[{at, title, text}](지금까지 한 일, 최대 6개), conditions[{id, text}](구현·수정 호출만 조건별 한 줄, 기록에 없으면 비움)}`. 지시문은 한국어로, 기록에 없는 것과 충족 판정은 쓰지 말라고 한다. 길이는 앱이 자른다(now 40자, why 120자, title 20자, text 60자, 조건 50자). 결과는 그 호출 기록의 `summary`에 남는다.
+- **비용**: 요약에 쓴 금액은 호출 기록의 `sumUsd`로 쌓여 화면·`lp status <id>`의 작업 비용 합에 들어가고, 화면 머리·작업 정보와 `lp status <id>`에 `(요약 $x)`로 따로 보인다. 본 작업의 `maxUsd` 비용 한도 검사(다음 호출 전·승인·한도 올리기)는 본 호출 비용만 보므로 요약 비용이 흐름을 막지 않는다. 요약 비용을 더한 합이 한도를 넘었으면 새 요약을 시작하지 않는다. 요약은 호출 목록·회차 단계에 들어가지 않고, 계획 뒤 한도 제안 계산에도 들어가지 않는다.
+- **판정·흐름에 영향 없음**: 요약은 보기 위한 것이다. 요약의 실패·시간 초과(90초)·형식 오류·늦은 응답은 작업의 단계·판정·막힘에 영향이 없고 다른 에이전트의 입력으로 쓰이지 않는다. 본 호출이 끝나면 요약을 기다리지 않고 돌던 요약 프로세스를 끝낸다(중단·서버 종료 때도). 늦게 온 결과는 버린다. `roles.sum`이 없거나 요약이 아직 없거나 그 호출의 마지막 요약 시도가 실패했으면 화면과 `lp status`는 지난 요약 대신 지금의 활동 줄·마지막 메모를 그대로 보이고, 다음 유효한 요약이 오면 다시 요약을 보인다. 요약 입력은 지시문 전체가 12,288바이트 이하다(최신 활동 몫을 먼저 잡고 조건 설명·직전 요약을 줄인다).
 
 ### 계획 단계
 
@@ -215,7 +225,7 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 
 - **왼쪽**: 저장소(작업 파일의 `repo`)마다 묶음 하나와 그 밑의 작업(상태·회차·작업 id·조건 충족 수). 최근 작업이 있는 저장소가 위, 묶음 안은 최근 작업이 위. 묶음 제목은 저장소 이름(겹치면 상위 폴더까지), 마우스를 올리면 저장소 경로. 정리한 작업은 묶음 맨 아래 "정리한 작업 n개" 한 줄로 접힌다(누르면 펼침).
 - **요약과 원문**: 판정 근거·지적·중재 이유·수정 지시는 에이전트가 쓴 한 줄 요약(`brief`)으로 보인다. 글 끝에 ▸가 있으면 원문이 따로 있다: 마우스를 올리면 툴팁으로, 누르거나 키보드(Tab → Enter·Space)로 펼치면 그 아래에 전체가 보인다. `brief`가 없는 예전 작업은 원문 첫 줄을 60자에서 잘라 보인다. 펼친 칸은 다시 읽어도 열려 있다.
-- **맨 위**: 제목과 메타 한 줄(작업 id·상태·회차 n/최대·경과·비용), 확정 목표가 있으면 `목표` 한 줄(넘치면 말줄임, 전체와 방향·하지 않을 것은 호버·누르면 펼침), **지금** 칸 — 조건 충족 수, 지금 실행 중인 역할과 경과, 그 아래 최근 활동과 "마지막 활동 n초 전"(에이전트는 도구 호출·명령 같은 최근 단계, 검사·린트 명령은 출력 마지막 1~2줄. 격리 사본·시작 상태 사본 경로는 상대 경로로, 그 밖의 사용자 홈 경로는 `~`로 — 검사·린트 호출의 로그 보기도 같다, 원문 로그는 그대로. 파이프·리다이렉트 없는 단순 셸 명령 중 `cat`·`head`·`tail`·`sed -n`·`nl`·`less`·`wc` + 파일은 읽기, `rg`·`grep`·`find`·`ls`·`git grep`은 검색으로 센다. 설명 글에 섞인 코드 펜스는 `〔코드 n줄〕`로 줄여 보인다), 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch / 끝난 작업의 정리 — 확인 창에 지울 격리 사본 경로·크기와 브랜치 이름). 정리한 작업은 제목 아래에 "정리함 · 시각"과 지운 것·남긴 것(이유) 한 줄. `lint`가 있는 작업은 **린트** 한 줄(마지막 린트 결과 "새 위반 n · 기존 위반 m · k회차" 또는 "아직 안 돎")이 더 보이고, 새 위반이 있으면 펼쳐서 줄 원문을 본다.
+- **맨 위**: 제목과 메타 한 줄(작업 id·상태·회차 n/최대·경과·비용), 확정 목표가 있으면 `목표` 한 줄(넘치면 말줄임, 전체와 방향·하지 않을 것은 호버·누르면 펼침), **지금** 칸 — 조건 충족 수, 지금 실행 중인 역할과 경과, 그 아래 최근 활동과 "마지막 활동 n초 전"(에이전트는 도구 호출·명령 같은 최근 단계, 검사·린트 명령은 출력 마지막 1~2줄. 격리 사본·시작 상태 사본 경로는 상대 경로로, 그 밖의 사용자 홈 경로는 `~`로 — 검사·린트 호출의 로그 보기도 같다, 원문 로그는 그대로. 파이프·리다이렉트 없는 단순 셸 명령 중 `cat`·`head`·`tail`·`sed -n`·`nl`·`less`·`wc` + 파일은 읽기, `rg`·`grep`·`find`·`ls`·`git grep`은 검색으로 센다. 설명 글에 섞인 코드 펜스는 `〔코드 n줄〕`로 줄여 보인다), 지금 기다리는 것(예: "검증2가 C1·C2 판정 반환 대기"), 다음 단계, 상태별 버튼(중단 / 다시 시도 / 가져오기 patch·branch / 끝난 작업의 정리 — 확인 창에 지울 격리 사본 경로·크기와 브랜치 이름). 정리한 작업은 제목 아래에 "정리함 · 시각"과 지운 것·남긴 것(이유) 한 줄. `roles.sum`이 있는 작업은 [진행 요약](#진행-요약)이 생기면 지금 칸이 지금 하는 일(큰 글자)·사정·지금까지 한 일(최근이 위)과 "요약 HH:MM"을 보이고, 활동 줄과 마지막 메모는 "원래 기록 보기"로 접힌다(펼친 상태는 다시 읽어도 남는다). 요약 뒤의 새 활동은 "마지막 활동" 시각으로 알 수 있고, 검증 둘이 함께 돌면 칸마다 자기 요약이다. 오른쪽 완료 조건 목록에는 조건 이름 아래에 마지막 구현·수정 호출의 요약 한 줄이 흐린 글씨로 붙고, 그것이 작업 기록을 정리한 요약이며 판정이 아니라는 안내가 한 번 붙는다(판정 칸은 앱의 판정 그대로). 비용에는 요약에 쓴 금액이 `(요약 $x)`로 따로 붙는다. `lint`가 있는 작업은 **린트** 한 줄(마지막 린트 결과 "새 위반 n · 기존 위반 m · k회차" 또는 "아직 안 돎")이 더 보이고, 새 위반이 있으면 펼쳐서 줄 원문을 본다.
 - **완료 조건**: 조건마다 한 줄 — 지금 상태, 증거 n/m, 지금 회차의 검사·검증1·검증2. 줄을 펼치면 조건 원문, 그 조건의 과정(시각순: 구현의 시험, 검사, 검증 판정·지적, 중재, 수정 지시)과 연결된 파일(누르면 diff).
 - **통합 준비됨까지 남은 것**: 기다리는 판정과 아직 풀리지 않은 수정 항목, 린트 새 위반(줄 원문). "조건 밖으로 남는 것 n건"(보류·기록·비차단·범위 밖)은 접힌 칸.
 - **지적**: 지금 손이 가는 것(중재 전·수정 대기·재확인 중·해결 안 됨)만. 전체 표(조건·위치·출처·중재 판정·지금, 목표가 있는 작업은 목표 영향: 목표를 깨뜨림·작음·목표 밖)는 "지적 전체 n건" 접힌 칸. 요약을 누르면 원문이 펼쳐지고, 번호를 누르면 상세 패널이 열린다.
@@ -237,9 +247,9 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 
 | 요청 | 응답 |
 | --- | --- |
-| `GET /api/tasks` | `{tasks: [{id, title, repo, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, usdUnknown, callCount, cleaned, createdAt, updatedAt, actions}]}` (`actions`: 그 상태에서 할 수 있는 동작 `[{op, mode?, label}]`, `headline.actions`와 같음. `cleaned`: 정리 기록 또는 `null`) |
+| `GET /api/tasks` | `{tasks: [{id, title, repo, status, statusText, blocked, round, maxRounds, met, checking, unmet, total, elapsedMs, usd, sumUsd, usdUnknown, callCount, cleaned, createdAt, updatedAt, actions}]}` (`usd`: 알려진 비용 합(진행 요약 포함), `sumUsd`: 그중 진행 요약에 쓴 금액. `actions`: 그 상태에서 할 수 있는 동작 `[{op, mode?, label}]`, `headline.actions`와 같음. `cleaned`: 정리 기록 또는 `null`) |
 | `POST /api/tasks` (작업 파일) | 201 `{id, status: "RUNNING"}`. 작업 파일 오류는 400 `{error, errors: [{field, message}]}` |
-| `GET /api/tasks/:id` | 목록 한 줄(`phase`: 계획 단계가 있는 작업이 1회차 전이면 `"plan"`) + `plan`(계획 단계가 없으면 `null`, 있으면 `{call, result, suggestion, approvedAt, limits, fixed, goal, direction, notGoals, answers}`), `limitChanges`(다시 시도 때 올린 한도 기록 `[{at, from, to}]`), `goal`(확정 목표 `{text, direction, notGoals}` \| `null`), `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작), `changes`, `imported`, `lint`(`lint`가 없는 작업은 `null`, 있으면 `{command, ran, round, call, new, existing, text, lines}`: 마지막 린트 결과와 새 위반 줄 원문) |
+| `GET /api/tasks/:id` | 목록 한 줄(`phase`: 계획 단계가 있는 작업이 1회차 전이면 `"plan"`) + `plan`(계획 단계가 없으면 `null`, 있으면 `{call, result, suggestion, approvedAt, limits, fixed, goal, direction, notGoals, answers}`), `limitChanges`(다시 시도 때 올린 한도 기록 `[{at, from, to}]`), `goal`(확정 목표 `{text, direction, notGoals}` \| `null`), `task`, `origin`, `workspace`, `base`, `calls`, `conditions`(회차별 상태·판정·증거·과정·연결 파일), `findings`, `rounds`, `remaining`, `headline`(지금 남은 것·다음·동작. 진행 중 호출마다 `live[].calls[].summary`: 진행 요약 `{at, now, why, done, conditions}` \| `null`), `condNotes`(마지막 구현·수정 호출의 조건별 요약 한 줄 `{call, at, items: {조건 id: 글}}` \| `null`), `changes`, `imported`, `lint`(`lint`가 없는 작업은 `null`, 있으면 `{command, ran, round, call, new, existing, text, lines}`: 마지막 린트 결과와 새 위반 줄 원문) |
 | `GET /api/tasks/:id/calls/:n` | `{call, prompt, result, raw, lines}` (`lines`: 로그 끝 64KiB) |
 | `GET /api/tasks/:id/diff[?file=]` | `{files: [{path, status, add, del, conditions}], add, del, tree, file, patch, truncated}` (시작 상태 대비, 마지막으로 저장된 회차까지). 정리한 작업은 410 `{error: "정리한 작업이라 diff를 볼 수 없습니다(격리 사본을 지움)", cleaned}` |
 | `POST /api/tasks/:id/approve` `{limits?: {maxRounds?, maxUsd?, callTimeoutMin?}, answers?, goal?}` | PLANNED → 202 `{id, status: "RUNNING", limits, goal}`(answers를 보냈으면 `answers`도. 확정 한도, 적지 않은 항목은 제안값. 확정 목표: 본문 goal, 생략하면 계획의 goal. answers: 계획 questions와 같은 순서·길이의 문자열 배열, 빈 문자열은 답 없음, 생략하면 모두 답 없음). 고정 항목을 바꾸려 하거나 잘못된 값, 빈 글·`null`·문자열이 아닌 goal, 길이가 다르거나 문자열이 아닌 값이 섞인 answers는 400(PLANNED 그대로), PLANNED가 아니면 409 |

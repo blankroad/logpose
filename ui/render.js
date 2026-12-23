@@ -15,6 +15,8 @@ export function dur(ms) {
   return `${Math.floor(ms / 3_600_000)}h${Math.floor((ms % 3_600_000) / 60_000)}m`;
 }
 export const money = (usd, unknown) => `$${(usd || 0).toFixed(2)}${unknown ? ` (+미상 ${unknown}건)` : ''}`;
+/** 작업 비용: 합계(진행 요약 포함)에 진행 요약에 쓴 금액을 따로 붙인다 — '$1.20 (요약 $0.01)'. 요약 비용이 없으면 money와 같다 */
+export const taskMoney = (d) => `${money(d.usd, d.usdUnknown)}${d.sumUsd > 0 ? ` (요약 $${d.sumUsd.toFixed(2)})` : ''}`;
 const pad = (n) => String(n).padStart(2, '0');
 export function clock(iso) {
   const t = iso ? new Date(iso) : null;
@@ -76,7 +78,7 @@ const tickC = (ms) => `<span class="el" data-f="c"${Number.isFinite(ms) ? ` data
 const ago = (ms) => (ms == null || !Number.isFinite(ms) ? '' : ms < 60_000 ? `${Math.floor(ms / 1000)}초 전` : `${Math.floor(ms / 60_000)}분 전`);
 
 // ───────────── 라벨 ─────────────
-export const ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
+export const ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)', sum: '진행 요약' };
 const CALL_KO = { running: '진행 중', ok: '완료', invalid: '형식 오류', failed: '실패', timeout: '시간 초과', aborted: '중단', interrupted: '끊김', blocked: '진행 불가' };
 const COND = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], checking: ['확인 중', 'run'], 'n/a': ['시작 전', 'none'] };
 const STATUS_TONE = { PLANNED: 'run', RUNNING: 'run', READY: 'ok', DONE: 'ok', LIMIT: 'bad', BLOCKED: 'bad', ABORTED: 'none' };
@@ -185,7 +187,7 @@ function goalLine(d, open) {
 export function header(d, { open } = {}) {
   // 진행 중에는 상태·회차를 단계 띠가 보인다
   const where = d.status === 'RUNNING' ? [] : [tag(d.statusText, STATUS_TONE[d.status] || 'none'), d.phase === 'plan' ? '계획' : `${d.round}/${d.maxRounds}회차`];
-  const meta = [esc(d.id), ...where, `경과 ${esc(dur(d.elapsedMs))}`, esc(money(d.usd, d.usdUnknown))].join(' · ');
+  const meta = [esc(d.id), ...where, `경과 ${esc(dur(d.elapsedMs))}`, esc(taskMoney(d))].join(' · ');
   const cleaned = d.cleaned ? `<div class="cleaned small"><span class="s none">정리함 · ${esc(stamp(d.cleaned.at))}</span> <span class="sub">${esc(cleanedText(d.cleaned))}</span></div>` : '';
   return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div>${goalLine(d, open)}${cleaned}</div>`;
 }
@@ -222,7 +224,7 @@ export function tallyLine(d) {
  * 진행 중이면 지금 칸(nowCalls): 실행 중인 호출마다 칸 하나.
  */
 export function nowBox(d, { open, edits } = {}) {
-  if (d.status === 'RUNNING') return nowCalls(d);
+  if (d.status === 'RUNNING') return nowCalls(d, { open });
   const h = d.headline;
   const buttons = h.actions
     .map((a) => `<button type="button" class="${a.op === 'abort' || a.op === 'cleanup' ? 'quiet' : a.op === 'import' ? 'primary' : ''}" data-act="action" data-op="${esc(a.op)}"${a.mode ? ` data-mode="${esc(a.mode)}"` : ''}>${esc(a.label)}</button>`)
@@ -437,8 +439,27 @@ function feedLines(feed) {
 }
 const COUNT_KO = [['read', '읽기'], ['search', '검색'], ['edit', '수정'], ['run', '실행']];
 
+/** 진행 요약의 지금까지 한 일: 최근이 위 (시각 HH:MM 내림차순, 같으면 받은 순서의 뒤가 위) */
+const recentFirst = (done) =>
+  (done || [])
+    .map((x, i) => [x, i])
+    .sort(([a, i], [b, j]) => (String(b.at) < String(a.at) ? -1 : String(b.at) > String(a.at) ? 1 : j - i))
+    .map(([x]) => x);
+
+/**
+ * 진행 요약 칸: 지금 하는 일(큰 글자) · 사정 · 지금까지 한 일(최근이 위). 원래 기록(메모·활동 줄)은 '원래 기록 보기'로 접는다(data-key raw:<호출 번호> — 펼친 상태는 다시 그려도 남는다)
+ */
+function summaryBlock(c, raw, open) {
+  const s = c.summary;
+  const done = recentFirst(s.done)
+    .map((x) => `<li><span class="t">${esc(x.at)}</span><b>${esc(x.title)}</b> <span>${esc(x.text)}</span></li>`)
+    .join('');
+  const key = `raw:${c.n}`;
+  return `<div class="sumbox"><div class="snow">${esc(s.now)}</div>${s.why ? `<div class="swhy">${esc(s.why)}</div>` : ''}${done ? `<ol class="sdone" aria-label="지금까지 한 일">${done}</ol>` : ''}</div><details class="raw" data-key="${esc(key)}"${openAttr(open, key)}><summary class="small sub">원래 기록 보기</summary>${raw || '<div class="wait">활동 없음</div>'}</details>`;
+}
+
 /** 지금 칸 하나: 실행 중인 호출 하나 */
-function callBox(d, c, abort) {
+function callBox(d, c, abort, open) {
   const row = d.calls.find((x) => x.n === c.n) || {};
   const a = c.activity || {};
   const shell = a.shell ?? row.kind === 'shell';
@@ -455,12 +476,20 @@ function callBox(d, c, abort) {
     return `<section class="callbox" aria-label="지금 ${esc(ROLE_KO[c.role] || c.role)}">${head}${what}<div class="feed">${out}</div><div class="foot">${idle ? `<span>${esc(idle)} 마지막 활동</span>` : ''}<span class="push"></span>${full}</div></section>`;
   }
   const what = c.role === 'fix' ? fixTarget(d, row.round) : c.role === 'med' ? medTarget(d, row.round) : '';
-  if (!a.started) return `<section class="callbox" aria-label="지금 ${esc(ROLE_KO[c.role] || c.role)}">${head}${what}<div class="wait">첫 활동 기다리는 중</div><div class="foot"><span class="push"></span>${full}</div></section>`;
+  if (!a.started && !c.summary?.now) return `<section class="callbox" aria-label="지금 ${esc(ROLE_KO[c.role] || c.role)}">${head}${what}<div class="wait">첫 활동 기다리는 중</div><div class="foot"><span class="push"></span>${full}</div></section>`;
   // 마지막 메모: 원문 그대로 한 줄(줄바꿈만 공백으로, 연속 공백·경로 보존). 넘치는 너비는 화면에서 말줄임, 전체는 호버
   const memo = String(a.memo?.text ?? '');
   const say = memo.trim() ? `<div class="say" title="${esc(memo)}">${a.memo.t ? `<span class="t">${esc(clock(a.memo.t))}</span>` : ''}“${esc(memo.replace(/\r?\n/g, ' '))}”</div>` : '';
   const feed = a.feed?.length ? `<div class="feed">${feedLines(a.feed)}</div>` : '';
   const counts = a.counts ? COUNT_KO.map(([k, l]) => `${l} ${a.counts[k] ?? 0}`).join(' · ') : '';
+  // 진행 요약이 있으면 요약을 보이고 원래 기록은 접는다. 요약 시각과 마지막 활동 시각을 함께 보여 요약 뒤의 새 활동을 알 수 있게
+  if (c.summary?.now) {
+    const at = c.summary.at ? `<span>요약 ${esc(clock(c.summary.at).slice(0, 5))}</span>` : '';
+    // 요약 입력이 정해진 뒤 새 활동이 있으면 마지막 활동 시각과 함께 알린다
+    const last = a.lastAt ? clock(a.lastAt) : '';
+    const fresh = c.afterSummary ? `<span class="snew">요약 이후 새 활동${last ? ` · ${esc(last)}` : ''}</span>` : '';
+    return `<section class="callbox" aria-label="지금 ${esc(ROLE_KO[c.role] || c.role)}">${head}${what}${summaryBlock(c, `${say}${feed}`, open)}<div class="foot">${at}${fresh}${idle ? `<span>${esc(idle)} 마지막 활동</span>` : ''}${counts ? `<span>${esc(counts)}</span>` : ''}<span class="push"></span>${full}</div></section>`;
+  }
   return `<section class="callbox" aria-label="지금 ${esc(ROLE_KO[c.role] || c.role)}">${head}${what}${say}${feed}<div class="foot">${idle ? `<span>${esc(idle)} 마지막 활동</span>` : ''}${counts ? `<span>${esc(counts)}</span>` : ''}<span class="push"></span>${full}</div></section>`;
 }
 
@@ -477,14 +506,14 @@ export function modelName(m) {
 }
 
 /** 지금 칸(진행 중): 실행 중인 호출마다 칸 하나. 검증1·2가 함께 돌면 칸 둘(넓으면 좌우, 좁으면 위아래) */
-export function nowCalls(d) {
+export function nowCalls(d, { open } = {}) {
   const calls = liveCalls(d);
   const abort = d.headline.actions.find((a) => a.op === 'abort');
   if (!calls.length) {
     const stop = abort ? `<button type="button" class="quiet" data-act="action" data-op="abort">${esc(abort.label)}</button>` : '';
     return `<section class="callbox" aria-label="지금"><div class="ch"><span class="who">다음 호출 준비 중</span><span class="push"></span>${stop}</div></section>`;
   }
-  return `<div class="calls${calls.length > 1 ? ' two' : ''}" aria-label="지금">${calls.map((c) => callBox(d, c, abort)).join('')}</div>`;
+  return `<div class="calls${calls.length > 1 ? ' two' : ''}" aria-label="지금">${calls.map((c) => callBox(d, c, abort, open)).join('')}</div>`;
 }
 
 /** 지적 한 줄(진행 중): '지적 3건 · 고치는 중 1 · 해결 2'. 펼치면 지적 목록 */
@@ -567,15 +596,18 @@ function runAside(d, { open } = {}) {
     basis != null
       ? `<div><span class="bignum">${met}</span><span class="sub"> / ${total} 충족 (${basis}회차 기준)</span></div><div class="note">${n}회차 검증이 끝나면 다시 판정합니다</div>`
       : `<div><span class="bignum">0</span><span class="sub"> / ${total} · 첫 판정 전</span></div><div class="note">${n}회차 검증이 끝나면 판정합니다</div>`;
-  // 줄마다 번호 · 짧은 이름(전체 문장은 호버·펼침) · 상태(오른쪽)
-  const list = rows.map((r) => `<li><span class="id">${esc(r.id)}</span>${condCell(r, open)}<span class="v ${r.tone}">${esc(r.label)}</span></li>`).join('');
+  // 줄마다 번호 · 짧은 이름(전체 문장은 호버·펼침) · 상태(오른쪽). 진행 요약의 조건 한 줄이 있으면 이름 아래 흐린 글씨로 (판정 칸은 그대로 앱의 판정)
+  const notes = d.condNotes?.items || {};
+  const note = (id) => (notes[id] ? `<div class="cnote small" title="${esc(notes[id])}">${esc(notes[id])}</div>` : '');
+  const list = rows.map((r) => `<li><span class="id">${esc(r.id)}</span>${condCell(r, open)}<span class="v ${r.tone}">${esc(r.label)}</span>${note(r.id)}</li>`).join('');
+  const hint = Object.keys(notes).length ? '<div class="cnote-hint small sub">조건 아래 흐린 줄은 작업 기록을 정리한 요약이며 판정이 아닙니다</div>' : '';
   // 진행 중에는 보류 지적이 있어도 지금 할 일은 없다: 보류 판단은 작업이 끝난 화면(결정 안내)에서 한다
   const decide = '<div class="decide"><b>지금은 하실 일 없음</b><div class="note">작업이 끝나면 결과를 가져올지 정하시면 됩니다.</div></div>';
   const ch = d.changes;
   const files = ch.files.length
     ? `<section><h2>바뀐 파일 ${ch.files.length}개 <span class="small sub"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span></span></h2><div class="files m">${fileRows({ files: ch.files.map((f) => ({ ...f, conditions: [] })) })}</div><div class="small"><a href="#" data-act="diff-all">전체 diff 보기</a></div></section>`
     : '<section><h2>바뀐 파일 없음</h2></section>';
-  return `<section class="csum" aria-label="완료 조건"><h2>완료 조건</h2>${head}<ul class="clist">${list}</ul></section>
+  return `<section class="csum" aria-label="완료 조건"><h2>완료 조건</h2>${head}<ul class="clist">${list}</ul>${hint}</section>
 ${decide}
 ${files}
 ${infoFold(d, { open })}`;
@@ -921,9 +953,9 @@ ${row('검사 명령', t.check, { cls: 'm' })}
 ${t.lint ? row('린트 명령', t.lint, { cls: 'm' }) : ''}
 </dl></section>
 <section><h2>역할 · 한도</h2><dl>
-${['plan', 'impl', 'rev1', 'rev2', 'med'].filter((r) => t.roles[r]).map((r) => row(ROLE_KO[r], role(r))).join('\n')}
+${['plan', 'impl', 'rev1', 'rev2', 'med', 'sum'].filter((r) => t.roles[r]).map((r) => row(ROLE_KO[r], role(r))).join('\n')}
 ${row('회차', `${d.round} / 최대 ${t.limits.maxRounds}`)}
-${row('비용', `${money(d.usd, d.usdUnknown)} / $${t.limits.maxUsd}`)}
+${row('비용', `${taskMoney(d)} / $${t.limits.maxUsd}`)}
 ${row('호출 제한', `${t.limits.callTimeoutMin}분`)}
 </dl></section>
 <section><h2>위치</h2><dl>

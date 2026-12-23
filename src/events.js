@@ -33,8 +33,26 @@ function claudeAct(b) {
   const i = b.input && typeof b.input === 'object' ? b.input : {};
   const str = (v) => (typeof v === 'string' ? v : undefined);
   const query = str(i.query); // WebSearch 검색어
-  return { tool: String(b.name ?? ''), id: b.id ?? null, path: str(i.file_path) ?? str(i.notebook_path) ?? str(i.path), command: str(i.command), pattern: str(i.pattern), ...(query != null ? { query } : {}) };
+  const description = str(i.description); // Bash의 사람이 읽는 설명 (진행 요약의 재료)
+  return {
+    tool: String(b.name ?? ''),
+    id: b.id ?? null,
+    path: str(i.file_path) ?? str(i.notebook_path) ?? str(i.path),
+    command: str(i.command),
+    pattern: str(i.pattern),
+    ...(query != null ? { query } : {}),
+    ...(description != null && description.trim() ? { description } : {}),
+  };
 }
+
+/** 성공한 결과의 끝 1~2줄 (진행 요약의 재료: 시험 결과 줄 따위). 없으면 '' */
+const lastLines = (s, n = 2) =>
+  String(s || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(-n)
+    .join(' / ');
 
 const textOf = (content) =>
   typeof content === 'string'
@@ -86,7 +104,13 @@ function claudeLines(ev, line, R) {
       if (!Array.isArray(content)) return [];
       return content
         .filter((b) => b?.type === 'tool_result')
-        .map((b) => ({ ...line('tool-result', brief(`← ${b.is_error ? '오류' : '결과'} ${textOf(b.content)}`, 160)), act: { id: b.tool_use_id ?? null, error: !!b.is_error, ...(b.is_error ? { tail: brief(R(lastLine(textOf(b.content))), 160) } : {}) } }));
+        .map((b) => {
+          const out = b.is_error ? '' : lastLines(textOf(b.content));
+          return {
+            ...line('tool-result', brief(`← ${b.is_error ? '오류' : '결과'} ${textOf(b.content)}`, 160)),
+            act: { id: b.tool_use_id ?? null, error: !!b.is_error, ...(b.is_error ? { tail: brief(R(lastLine(textOf(b.content))), 160) } : {}), ...(out ? { out: brief(R(out), 200) } : {}) },
+          };
+        });
     }
     case 'result': {
       const u = ev.usage || {};
@@ -110,7 +134,8 @@ function codexItem(ev, line, R) {
       if (done) {
         const tail = lastLine(it.aggregated_output);
         const error = it.status === 'failed' || (it.exit_code != null && it.exit_code !== 0);
-        const act = { tool: 'command', id: it.id ?? null, command: String(it.command ?? ''), exit: it.exit_code ?? null, error, ...(error ? { tail: brief(R(tail), 160) } : {}) };
+        const out = error ? '' : lastLines(it.aggregated_output);
+        const act = { tool: 'command', id: it.id ?? null, command: String(it.command ?? ''), exit: it.exit_code ?? null, error, ...(error ? { tail: brief(R(tail), 160) } : {}), ...(out ? { out: brief(R(out), 200) } : {}) };
         return [{ ...line('tool-result', brief(`← exit ${it.exit_code ?? '?'}${tail ? ` · ${tail}` : ''}`, 160)), act }];
       }
       return [];
@@ -469,6 +494,7 @@ export function activityTracker({ root = '', home = os.homedir(), max = 3, shell
   let steps = [];
   let byId = new Map();
   let lastAt = null;
+  let lastEnd = null; // 마지막 보이는 활동 줄의 로그 안 끝 위치(바이트) — push에 ends를 줄 때만
   let started = false;
   let seq = 0;
   let prov = null; // 셸: 캐리지 리턴으로 갱신 중인, 아직 끝나지 않은 줄 { raw, text }
@@ -595,10 +621,15 @@ export function activityTracker({ root = '', home = os.homedir(), max = 3, shell
   }
 
   return {
-    /** 줄들을 반영한다. 보이는 활동이 하나라도 있었으면 true */
-    push(lines, seenAt = null) {
+    /** 줄들을 반영한다. 보이는 활동이 하나라도 있었으면 true. ends(줄마다 로그 안 끝 위치)를 주면 마지막 보이는 활동의 끝 위치를 기억한다(lastEnd) */
+    push(lines, seenAt = null, ends = null) {
       let shown = false;
-      for (const l of lines || []) shown = one(l, seenAt) || shown;
+      (lines || []).forEach((l, i) => {
+        if (one(l, seenAt)) {
+          shown = true;
+          if (ends?.[i] != null) lastEnd = ends[i];
+        }
+      });
       prune();
       fd.prune();
       return shown;
@@ -621,6 +652,9 @@ export function activityTracker({ root = '', home = os.homedir(), max = 3, shell
     view() {
       const shown = [...picks().map((i) => steps[i]), ...(prov ? [prov] : [])].slice(-max);
       return { steps: shown.map((x) => ({ text: stepText(x), tone: toneOf(x) })), lastAt, started, ...fd.view(feedMax) };
+    },
+    get lastEnd() {
+      return lastEnd;
     },
   };
 }
@@ -905,7 +939,7 @@ export function skimEvent(head, tail, ts = {}) {
     const at = head.search(/"type"\s*:\s*"tool_use"/);
     if (at >= 0) {
       const input = {};
-      for (const k of ['file_path', 'notebook_path', 'path', 'command', 'pattern']) {
+      for (const k of ['file_path', 'notebook_path', 'path', 'command', 'pattern', 'description']) {
         const v = jsonStr(head, k, { from: at });
         if (v !== undefined) input[k] = v;
       }
@@ -965,8 +999,11 @@ function lineSplitter({ cr = false } = {}) {
     return out;
   };
   return {
-    /** 조각 하나를 넣고 그 안에서 끝난 줄들의 줄 배열을 낸다 (줄 끝을 못 만난 나머지는 쌓아 둔다) */
-    feed(buf, opts) {
+    /**
+     * 조각 하나를 넣고 그 안에서 끝난 줄들의 줄 배열을 낸다 (줄 끝을 못 만난 나머지는 쌓아 둔다).
+     * ends(배열)를 주면 낸 줄마다 그 원본 줄의 끝(줄 끝 문자 다음) 위치를 조각 안 위치로 넣는다
+     */
+    feed(buf, opts, ends) {
       const out = [];
       let from = 0;
       let nl = buf.indexOf(0x0a);
@@ -974,7 +1011,9 @@ function lineSplitter({ cr = false } = {}) {
       while (nl >= 0 || r >= 0) {
         const at = nl < 0 ? r : r < 0 ? nl : Math.min(nl, r);
         add(buf.subarray(from, at));
-        out.push(...finish(opts));
+        const got = finish(opts);
+        out.push(...got);
+        if (ends) for (let i = 0; i < got.length; i++) ends.push(at + 1);
         from = at + 1;
         if (at === nl) nl = buf.indexOf(0x0a, from);
         else r = buf.indexOf(0x0d, from);
@@ -988,6 +1027,8 @@ function lineSplitter({ cr = false } = {}) {
       const s = (head ?? Buffer.concat(parts)).toString('utf8').replace(/\uFFFD+$/, '');
       return s.trim() ? s : null;
     },
+    /** 아직 줄 끝을 못 만나 쌓아 둔 바이트 수 */
+    held: () => len,
   };
 }
 
@@ -997,49 +1038,178 @@ function lineSplitter({ cr = false } = {}) {
  * — 고정 바이트 경계에서 완료 이벤트를 잘라 버리지 않고, 파일 전체를 메모리에 한꺼번에 올리지도 않는다.
  * 쓰이는 중인 반쪽 줄은 끝날 때까지 기다린다. 보이는 활동을 처음 본 시각만 기억해 같은 로그를 다시 읽어도 '마지막 활동' 시각이 바뀌지 않는다.
  * 진행 메시지·오류 요약의 격리 사본 경로는 요약으로 자르기 전에 저장소 상대 경로로 바꾼다.
- * read(key, file, now, { root, home(기본 이 기기의 홈 — 화면에서 ~로), shell }) → { activity:{ steps, lastAt, started }, seenAt(마지막으로 새 보이는 활동을 처음 본 시각) }
+ * read(key, file, now, { root, home(기본 이 기기의 홈 — 화면에서 ~로), shell }) → { activity:{ steps, lastAt, started }, seenAt(마지막으로 새 보이는 활동을 처음 본 시각),
+ *   lastPos(마지막 보이는 활동 줄의 로그 안 끝 위치 — 진행 요약의 입력 경계와 견주어 요약 뒤 새 활동을 안다) }
  * shell: 셸 명령(검사·린트)의 출력 — 줄을 이벤트로 해석하지 않고, 출력 마지막 2줄과 그 줄을 처음 본 시각을 활동으로 쓴다.
  *   개행과 캐리지 리턴 모두 줄 경계이고, 끝나지 않은 줄(개행 전 출력·진행률)도 바뀔 때마다 최신 줄로 보인다.
  * 아주 긴 이벤트 줄은 잘려 나갈 가운데도 훑어 최상위 시각 필드를 살린다(topTimeScanner).
  */
 export function activityClock() {
-  const seen = new Map(); // key → { pos(읽은 바이트), seenAt, tracker, split }
+  const seen = new Map(); // key → { seenAt, tracker, follow(logFollower) }
   return {
     read(key, file, now = Date.now(), { root = '', home = os.homedir(), shell = false } = {}) {
-      let size = 0;
-      try {
-        size = fs.statSync(file).size;
-      } catch {
-        const s = seen.get(key);
-        return { activity: s ? s.tracker.view() : EMPTY, seenAt: s?.seenAt ?? null };
+      const old = seen.get(key);
+      const s = old || { seenAt: null, tracker: null, follow: null };
+      const fresh = () => {
+        s.seenAt = null;
+        s.tracker = activityTracker({ root, home, shell, max: shell ? SHELL_MAX : 3 });
+      };
+      if (!old) {
+        fresh();
+        // 줄어든 로그는 처음부터 (기억한 활동도 처음부터)
+        s.follow = logFollower({ cr: shell, onReset: fresh });
       }
-      let s = seen.get(key);
-      // 처음 보는 호출(또는 줄어든 로그): 처음부터
-      if (!s || size < s.pos) s = { pos: 0, seenAt: null, tracker: activityTracker({ root, home, shell, max: shell ? SHELL_MAX : 3 }), split: lineSplitter({ cr: shell }) };
+      const at = new Date(now).toISOString();
+      const r = s.follow.read(file, { root, raw: shell }, (lines, ends) => {
+        if (lines.length && s.tracker.push(lines, at, ends)) s.seenAt = at;
+      });
+      if (r === 'none') return { activity: old ? old.tracker.view() : EMPTY, seenAt: old?.seenAt ?? null, lastPos: old?.tracker.lastEnd ?? null };
       seen.set(key, s);
-      if (size > s.pos) {
-        const at = new Date(now).toISOString();
-        const fd = fs.openSync(file, 'r');
-        try {
-          const buf = Buffer.alloc(Math.min(CHUNK, size - s.pos));
-          while (s.pos < size) {
-            const n = fs.readSync(fd, buf, 0, Math.min(buf.length, size - s.pos), s.pos);
-            if (n <= 0) break;
-            s.pos += n;
-            const lines = s.split.feed(buf.subarray(0, n), { root, raw: shell });
-            if (lines.length && s.tracker.push(lines, at)) s.seenAt = at;
-          }
-          // 셸 출력: 아직 줄 끝이 오지 않은 출력(진행률 갱신 포함)도 끝나기 전에 최신 줄로 — 새 바이트가 왔을 때만 본다
-          if (shell && s.tracker.partial(s.split.pending(), at)) s.seenAt = at;
-        } finally {
-          fs.closeSync(fd);
-        }
-      }
-      return { activity: s.tracker.view(), seenAt: s.seenAt };
+      // 셸 출력: 아직 줄 끝이 오지 않은 출력(진행률 갱신 포함)도 끝나기 전에 최신 줄로 — 새 바이트가 왔을 때만 본다
+      if (r === 'grew' && shell && s.tracker.partial(s.follow.pending(), at)) s.seenAt = at;
+      return { activity: s.tracker.view(), seenAt: s.seenAt, lastPos: s.tracker.lastEnd };
     },
     /** 더 볼 필요 없는 호출(끝난 호출)의 기억을 지운다 */
     forget(key) {
       seen.delete(key);
+    },
+  };
+}
+
+/**
+ * 로그 하나를 이어 읽는다: 읽은 자리를 기억하고, 새로 완성된 줄만 1MiB 조각마다 each(줄 배열)로 넘긴다(아주 긴 줄은 lineSplitter가 머리·꼬리만).
+ * 로그가 줄었으면 처음부터(onReset을 먼저 부른다). cr: 셸 출력(캐리지 리턴도 줄 경계). activityClock과 진행 요약(Summarizer)이 같이 쓴다.
+ * read(file, opts(eventLines 인수와 raw), each(줄 배열, 줄마다 로그 안 끝 위치 배열)) → 'none'(파일 없음) | 'same'(새 바이트 없음) | 'grew'
+ */
+export function logFollower({ cr = false, onReset } = {}) {
+  let pos = 0;
+  let split = lineSplitter({ cr });
+  return {
+    read(file, opts, each) {
+      let size;
+      try {
+        size = fs.statSync(file).size;
+      } catch {
+        return 'none';
+      }
+      if (size < pos) {
+        pos = 0;
+        split = lineSplitter({ cr });
+        onReset?.();
+      }
+      if (size === pos) return 'same';
+      const fd = fs.openSync(file, 'r');
+      try {
+        const buf = Buffer.alloc(Math.min(CHUNK, size - pos));
+        while (pos < size) {
+          const n = fs.readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos);
+          if (n <= 0) break;
+          const at = pos;
+          pos += n;
+          const ends = [];
+          const lines = split.feed(buf.subarray(0, n), opts, ends);
+          each(
+            lines,
+            ends.map((e) => at + e),
+          );
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+      return 'grew';
+    },
+    /** 아직 끝나지 않고 쌓이는 중인 줄 (cr일 때만) */
+    pending: () => split.pending(),
+    /** 지금까지 끝까지 읽어 넘긴 줄의 끝 위치(바이트): 이 위치 앞의 줄은 모두 each로 넘겼다 */
+    mark: () => pos - split.held(),
+  };
+}
+
+// ───────────── 진행 요약의 재료 (요약 에이전트 입력) ─────────────
+const DIGEST_KEEP = 400; // 들고 있는 항목 수 상한 (요약 입력은 크기 상한 안에서 최근 것부터 고른다)
+
+/**
+ * 진행 요약(sum 역할)에 넘길 활동 항목을 줄이 올 때마다 쌓는다: { seq, t, kind, target, desc?, fail?, out? }.
+ * kind: search·read·edit·run·memo·tool·err (지금 칸의 활동 줄과 같은 분류). desc: Bash 설명(input.description),
+ * fail: 실패한 결과의 끝줄, out: 성공한 명령 결과의 끝 1~2줄. 생각 줄·구조화된 최종 반환은 넣지 않는다.
+ * 결과가 오면 그 항목의 seq를 새로 매겨 '새 활동'으로 다시 센다.
+ * push(lines, seenAt) → 새 활동이 있었나, since(seq) → 그 뒤의 항목(오래된 것부터), seq: 마지막 번호
+ */
+export function digestTracker({ root = '', home = os.homedir() } = {}) {
+  const rel = (s) => homePath(relPath(s ?? '', root), home);
+  let items = [];
+  const byId = new Map();
+  let seq = 0;
+  const add = (x, id) => {
+    x.seq = ++seq;
+    items.push(x);
+    if (id != null) byId.set(id, x);
+    if (items.length > DIGEST_KEEP) {
+      items = items.slice(-DIGEST_KEEP);
+      const kept = new Set(items);
+      for (const [k, v] of byId) if (!kept.has(v)) byId.delete(k);
+    }
+    return true;
+  };
+  const touch = (x) => {
+    x.seq = ++seq;
+    const i = items.indexOf(x);
+    if (i >= 0) items.splice(i, 1);
+    items.push(x);
+    return true;
+  };
+  const runOf = (command, t) => {
+    const io = shellAct(command);
+    if (io) return { t, kind: io.kind, target: cutTo(rel(io.target), 200) };
+    return { t, kind: 'run', target: cutTo(rel(commandHead(bareCommand(command))), 200) };
+  };
+  function one(l, at) {
+    const a = l.act || {};
+    const t = l.t ?? at ?? null;
+    if (l.kind === 'tool') {
+      if (RETURN_TOOLS.has(a.tool)) return false;
+      if (a.id != null && byId.has(a.id)) return false;
+      let x;
+      if (RUN_TOOLS.has(a.tool) && a.command != null) x = runOf(a.command, t);
+      else if (EDIT_TOOLS.has(a.tool) && (a.path || a.paths?.length)) x = { t, kind: 'edit', target: cutTo(rel(a.path ?? a.paths.join(', ')), 200) };
+      else if (FEED_KIND[a.tool] === 'read' && a.path) x = { t, kind: 'read', target: cutTo(rel(a.path), 200) };
+      else if (FEED_KIND[a.tool] === 'search' && (a.pattern || a.query)) x = { t, kind: 'search', target: cutTo(rel(a.pattern ?? a.query) + (a.path ? ` ${rel(a.path)}` : ''), 200) };
+      else x = { t, kind: 'tool', target: cutTo(rel(String(l.text ?? '').replace(/^[›✎]\s*/, '')), 200) };
+      if (a.description) x.desc = cutTo(a.description, 200);
+      return add(x, a.id);
+    }
+    if (l.kind === 'tool-result') {
+      let x = a.id != null ? byId.get(a.id) : null;
+      if (!x && a.tool === 'command') {
+        x = runOf(a.command, t);
+        add(x, a.id);
+      }
+      if (!x) return false;
+      if (a.error) x.fail = cutTo(rel(a.tail || (a.exit != null ? `종료 코드 ${a.exit}` : '실패')), 200);
+      else if (a.out) x.out = cutTo(rel(a.out), 200);
+      else return false;
+      return touch(x);
+    }
+    if (l.kind === 'message') {
+      if (l.ret) return false;
+      const said = l.say ?? sayText(l.text);
+      if (said == null || !said.trim()) return false;
+      return add({ t, kind: 'memo', target: cutTo(rel(said), 400) });
+    }
+    if (l.kind === 'error') return add({ t, kind: 'err', target: cutTo(rel(l.text), 200) });
+    return false;
+  }
+  return {
+    push(lines, seenAt = null) {
+      let got = false;
+      for (const l of lines || []) got = one(l, seenAt) || got;
+      return got;
+    },
+    since(n = 0) {
+      return items.filter((x) => x.seq > n).map((x) => ({ ...x }));
+    },
+    get seq() {
+      return seq;
     },
   };
 }
