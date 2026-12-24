@@ -248,6 +248,9 @@ function liveLines(st, { now = Date.now(), live = {} } = {}) {
   });
 }
 
+/** 검사 관문에 걸린 한 토막: 중재는 고칠 것을 남기지 않았지만 검사가 실패 */
+const CHECK_LEFT = (c) => `검사 실패 (exit ${c.exit})`;
+
 /** 끝난 상태의 종료 사유 {brief, full} (진행 중이면 null). 예: '3회차 한도 도달 · 차단 지적 4건 → 남은 수정 3건' */
 function endText(st) {
   const cur = st.rounds.at(-1);
@@ -263,7 +266,7 @@ function endText(st) {
       const blocking = mediated ? ['rev1', 'rev2'].flatMap((k) => resultOf(st, mediated[k])?.findings || []).filter((f) => f.severity === 'blocking').length : 0;
       const R = D.remaining(st).toReady;
       const fixes = new Set(R.openFixes.map((l) => l.fix?.id ?? l.id)).size;
-      return same(`${r}회차 한도 도달 · 차단 지적 ${blocking}건 → 남은 수정 ${fixes}건${lintNote(R.lint?.length)}`);
+      return same(`${r}회차 한도 도달 · 차단 지적 ${blocking}건 → 남은 수정 ${fixes}건${R.check ? ` · ${CHECK_LEFT(R.check)}` : ''}${lintNote(R.lint?.length)}`);
     }
     case 'BLOCKED': {
       const b = st.blocked || {};
@@ -350,6 +353,8 @@ function headlineText(saved) {
         if (role === 'fix') {
           const fx = (prevMed?.fixes || []).map((f) => `${f.id}${f.condition ? `(${f.condition})` : ''}`);
           const ln = cur && cur.n > 1 ? D.lintResult(st, roundOf(st, cur.n - 1))?.new.length || 0 : 0;
+          const ck = cur && cur.n > 1 ? D.checkGate(st, roundOf(st, cur.n - 1)) : null;
+          if (ck) fx.push(CHECK_LEFT(ck));
           if (ln) fx.push(`린트 새 위반 ${ln}건`);
           return `수정(${call.round}회차)이 반환 대기${fx.length ? ` — ${fx.join(', ')}` : ''}`;
         }
@@ -363,13 +368,15 @@ function headlineText(saved) {
         return `${ROLE_KO[role] || role} 반환 대기`;
       });
       const tail = r < max ? `있으면 ${r + 1}회차${r + 1 === max ? '(마지막)' : ''}` : '있으면 한도 도달';
-      const end = st.task.lint ? `차단이 없으면 린트 → 새 위반도 없으면 통합 준비됨, ${tail}` : `차단이 없으면 통합 준비됨, ${tail}`;
+      // 이번 회차 검사가 이미 실패했으면 차단 지적이 없어도 통합 준비됨이 되지 않는다
+      const failed = cur && resultOf(st, cur.check)?.pass === false;
+      const end = failed ? (r < max ? `검사가 실패해 ${r + 1}회차${r + 1 === max ? '(마지막)' : ''} 수정` : '검사가 실패해 한도 도달') : st.task.lint ? `차단이 없으면 린트 → 새 위반도 없으면 통합 준비됨, ${tail}` : `차단이 없으면 통합 준비됨, ${tail}`;
       if (!waits.length) waits.push('다음 호출 준비 중');
       const base = { tone: 'run', summary, waiting: waits.join(' · '), waits: waits.map(same) };
       if (st.task.plan && !st.plan?.approvedAt) return { ...base, next: '계획 → 사용자가 계획·한도 승인 → 1회차 구현' };
       if (cur && cur.med != null) {
         const med = resultOf(st, cur.med);
-        const left = med ? med.decisions.filter((d) => d.decision === 'fix').length + med.fixes.length : 0;
+        const left = (med && D.medLeft(med)) || D.checkGate(st, cur);
         if (st.task.lint && !left) return { ...base, next: `린트 → 새 위반이 없으면 통합 준비됨, ${tail}` };
         return { ...base, next: `${r + 1}회차 수정` };
       }
@@ -399,7 +406,7 @@ function headlineText(saved) {
       const R = D.remaining(st).toReady;
       const left = R.openFixes.length;
       const lint = R.lint?.length ? ` · 린트 새 위반 ${R.lint.length}건` : '';
-      return { tone: 'bad', summary, waiting: `회차 한도(${max}회차)에 도달 — 차단 지적 ${left}건${lint}이 남음`, next: '남은 지적을 확인하고 가져오거나(patch·branch) 그대로 둔다' };
+      return { tone: 'bad', summary, waiting: `회차 한도(${max}회차)에 도달 — 차단 지적 ${left}건${R.check ? ` · ${CHECK_LEFT(R.check)}` : ''}${lint}이 남음`, next: R.check && !left ? '실패한 검사를 확인하고 가져오거나(patch·branch) 그대로 둔다' : '남은 지적을 확인하고 가져오거나(patch·branch) 그대로 둔다' };
     }
     case 'BLOCKED': {
       const b = st.blocked || {};
@@ -636,6 +643,19 @@ export function findingRows(st) {
   });
 }
 
+/**
+ * 팀 단계에서 넘어온 지적(mv.carried)의 지금 상태: 전체 검증 1회차 중재가 다시 판정했으면 그 판정과 그 뒤, 아니면 재확인 결과.
+ * → 팀 지적 행에 덮어쓸 필드 (넘어온 지적이 아니면 {})
+ */
+function settled(mv, f) {
+  const c = (mv.carried || []).find((x) => x.id === f.id);
+  if (!c) return {};
+  const row = findingRows(mv).find((x) => x.team && x.id === f.id);
+  if (row) return Object.fromEntries(['decision', 'decisionLabel', 'fix', 'followUp', 'medCall', 'fixCall', 'now', 'nowLabel'].map((k) => [k, row[k]]));
+  const now = { fixed: 'resolved', unfixed: 'unresolved' }[c.recheck] ?? (mv.rounds.length ? 'checking' : 'open');
+  return { now, nowLabel: NOW_KO[now] || now };
+}
+
 /** 호출 한 줄 요약 */
 export function callBrief(c) {
   if (!c) return '';
@@ -845,7 +865,7 @@ export function taskDetail(saved, { changes: given = null, now = Date.now(), liv
   const conditions = st.teams?.length ? conditionRows(mv, changes).map((r) => ({ ...r, team: owner.get(r.id) ?? null })) : conditionRows(st, changes);
   // 지적: 팀 단계의 지적(id에 팀 이름, team)과 전체 검증의 지적(team null)
   const findings = st.teams?.length
-    ? [...st.teams.flatMap((t) => findingRows(D.teamView(st, t)).map((f) => ({ ...f, team: t.name, sourceLabel: `팀 ${t.name} ${f.sourceLabel}`, refRound: `팀 ${t.name} ${f.refRound}` }))), ...findingRows(mv).map((f) => ({ ...f, team: null }))]
+    ? [...st.teams.flatMap((t) => findingRows(D.teamView(st, t)).map((f) => ({ ...f, ...settled(mv, f), team: t.name, sourceLabel: `팀 ${t.name} ${f.sourceLabel}`, refRound: `팀 ${t.name} ${f.refRound}` }))), ...findingRows(mv).filter((f) => !f.team).map((f) => ({ ...f, team: null }))]
     : findingRows(st);
   return {
     ...listItem(st, now),

@@ -36,16 +36,19 @@ function reviewSchema(withGoal) {
 }
 
 // brief: 화면이 원문 대신 보이는 한 줄 요약. 길이는 검사하지 않는다(화면이 자른다)
+const WORK_FIELDS = {
+  brief: str,
+  summary: str,
+  changedFiles: strArr,
+  tests: { type: 'array', items: obj({ condition: str, file: str, name: str }) },
+  outOfScope: strArr,
+  blocked: { type: 'boolean' },
+  blockedReason: str,
+};
 export const SCHEMAS = {
-  work: obj({
-    brief: str,
-    summary: str,
-    changedFiles: strArr,
-    tests: { type: 'array', items: obj({ condition: str, file: str, name: str }) },
-    outOfScope: strArr,
-    blocked: { type: 'boolean' },
-    blockedReason: str,
-  }),
+  work: obj(WORK_FIELDS),
+  // 합치기 충돌 해결: 구현 반환 + 충돌 파일마다 어떻게 풀었는지 (표식이 없는 충돌도 아무 결정 없이 지나가지 않게)
+  resolve: obj({ ...WORK_FIELDS, resolutions: { type: 'array', items: obj({ path: str, how: str }) } }),
   review: reviewSchema(false),
   // 확정 목표가 있는 작업의 검증 반환: 지적마다 목표 영향(goalImpact)과 그 이유(goalWhy)가 필수
   reviewGoal: reviewSchema(true),
@@ -86,7 +89,7 @@ export const SCHEMAS = {
  * 에이전트 호출과 반환 검사가 같은 ctx로 부른다.
  */
 export const schemaFor = (role, ctx) =>
-  role === 'impl' || role === 'fix' || role === 'resolve' ? SCHEMAS.work : role === 'med' ? SCHEMAS.med : role === 'plan' ? SCHEMAS.plan : ctx?.goal?.text ? SCHEMAS.reviewGoal : SCHEMAS.review;
+  role === 'impl' || role === 'fix' ? SCHEMAS.work : role === 'resolve' ? SCHEMAS.resolve : role === 'med' ? SCHEMAS.med : role === 'plan' ? SCHEMAS.plan : ctx?.goal?.text ? SCHEMAS.reviewGoal : SCHEMAS.review;
 
 // ───────────── 검증 ─────────────
 
@@ -114,8 +117,14 @@ function checkSchema(s, v, p, errs) {
 /** 목표 영향 기준: (c) 검사 실패·(d) 이번 회차 회귀는 목표 영향과 관계없이 차단·수정할 수 있다 */
 const CD = (criterion) => criterion === 'c' || criterion === 'd';
 
+/** 팀 단계에서 넘어온 지적이 있을 때: 수정 항목 id('팀:F1')를 지적 id로 잘못 쓴 경우를 위한 안내 */
+const CARRIED_HINT = (ctx) => {
+  const ids = (ctx.findings || []).filter((f) => f.team).map((f) => f.id);
+  return ids.length ? ` — 팀 단계에서 남은 것은 지적 id로 가리킨다: ${ids.join(', ')}` : '';
+};
+
 /**
- * 반환 검증·정규화. ctx: { task, round, reviewer(1|2), findings(그 회차 지적 [{id, goalImpact}]), prevFixes(검증: 지난 회차 수정 항목 [{id}], 1회차는 []),
+ * 반환 검증·정규화. ctx: { task, round, reviewer(1|2), findings(중재: 판정할 지적 [{id, goalImpact, optional?}] — optional이면 판정이 없어도 된다), conflicts(충돌 해결: 충돌 파일 경로), prevFixes(검증: 지난 회차 수정 항목 [{id}], 1회차는 []),
  *   goal(확정 목표 { text, direction, notGoals } | 없음) }
  * 확정 목표가 있으면 검증 지적의 goalImpact·goalWhy와 중재 fix 판정의 목표 영향 규칙을 함께 본다.
  * → { ok:true, value } | { ok:false, errors:[문장] }. 먼저 선언 스키마(필수·타입·추가 필드)를 보고, 맞을 때만 참조(조건 id·지적 id)를 본다.
@@ -137,6 +146,19 @@ export function validateResult(role, out, ctx) {
     if (out.blocked && blank(out.blockedReason)) e('blockedReason: blocked=true인데 사유가 없음');
     const { brief, summary, changedFiles, tests, outOfScope, blocked, blockedReason } = out;
     value = { brief, summary, changedFiles, tests, outOfScope, blocked, blockedReason };
+    if (role === 'resolve') {
+      const want = new Set(ctx.conflicts || []);
+      const seen = new Set();
+      value.resolutions = out.resolutions.map((x, i) => {
+        const p = want.has(x.path) ? x.path : x.path.trim().replace(/^\.\//, '');
+        if (!want.has(p)) e(`resolutions[${i}].path: 충돌 파일 목록에 없는 경로 (${JSON.stringify(x.path)})`);
+        else if (seen.has(p)) e(`resolutions[${i}].path: 중복 (${p})`);
+        seen.add(p);
+        if (blank(x.how)) e(`resolutions[${i}].how: 어떻게 풀었는지가 비어 있음`);
+        return { path: p, how: x.how };
+      });
+      if (!out.blocked) for (const p of want) if (!seen.has(p)) e(`resolutions: 충돌 파일 ${p}를 어떻게 풀었는지가 없음`);
+    }
   } else if (role === 'rev1' || role === 'rev2') {
     const seen = new Set();
     out.conditions.forEach((c, i) => {
@@ -250,7 +272,7 @@ export function validateResult(role, out, ctx) {
     const decided = new Map();
     out.decisions.forEach((d, i) => {
       const p = `decisions[${i}]`;
-      if (!known.has(d.finding)) e(`${p}.finding: 이번 회차에 없는 지적 id (${JSON.stringify(d.finding)})`);
+      if (!known.has(d.finding)) e(`${p}.finding: 이번 회차에 없는 지적 id (${JSON.stringify(d.finding)})${CARRIED_HINT(ctx)}`);
       else if (decided.has(d.finding)) e(`${p}.finding: 같은 지적에 판정이 둘 (${d.finding})`);
       else {
         decided.set(d.finding, d.decision);
@@ -263,7 +285,7 @@ export function validateResult(role, out, ctx) {
         }
       }
     });
-    for (const id of known) if (!decided.has(id)) e(`decisions: 지적 ${id}의 판정이 없음`);
+    for (const id of known) if (!decided.has(id) && !byId.get(id).optional) e(`decisions: 지적 ${id}의 판정이 없음`);
     const covered = new Set();
     const fxids = new Set();
     out.fixes.forEach((x, i) => {
@@ -274,7 +296,7 @@ export function validateResult(role, out, ctx) {
       // 목표가 있는 작업: 수정 항목마다 fix 판정을 받은 지적이 하나 이상 연결돼야 한다(목표 밖 지적을 빈 연결로 고치게 하지 않게)
       if (ctx.goal?.text && !x.findings.length) e(`${p}.findings: 목표가 있는 작업이라 수정 항목마다 fix 판정을 받은 지적을 하나 이상 연결한다 (빈 배열)`);
       x.findings.forEach((f) => {
-        if (!known.has(f)) e(`${p}.findings: 이번 회차에 없는 지적 id (${JSON.stringify(f)})`);
+        if (!known.has(f)) e(`${p}.findings: 이번 회차에 없는 지적 id (${JSON.stringify(f)})${CARRIED_HINT(ctx)}`);
         else if (decided.get(f) !== 'fix') e(`${p}.findings: ${f}는 fix 판정이 아님`);
         covered.add(f);
       });
@@ -476,7 +498,7 @@ export const PLAN_LANG =
 /** 계획 지시문의 팀 나누기 규칙 */
 const TEAM_RULE = (task) => [
   `팀 나누기: teams([{name, conditions, files, why}])로 이 작업을 몇 팀이 맡을지 정한다. 팀마다 자기 격리 사본에서 구현 → 검사 → 검증 2명 → 중재 → 수정 회차를 동시에 돌고, 모든 팀이 끝나면 앱이 결과를 합쳐 전체를 다시 검사·검증한다. 비용은 팀 수만큼 는다.`,
-  `서로 기다리지 않고 따로 구현할 수 있을 때만 나눈다(다른 팀의 결과가 있어야 시작할 수 있거나 같은 함수·모듈의 내용을 함께 바꿔야 하면 나누지 않는다). 아니면 한 팀으로 둔다: 팀 하나에 모든 review 조건. 사용자가 작업 파일에 나누기를 원한다고 적었으면, 따로 구현할 수 있는 한 나눈다. 팀은 ${task.maxTeams ?? DEFAULT_MAX_TEAMS}개 이하. review 조건이 하나도 없으면(검사 조건만) 나누지 않고 conditions가 빈 팀 하나로 둔다.`,
+  `서로 기다리지 않고 따로 구현할 수 있을 때만 나눈다(다른 팀의 결과가 있어야 시작할 수 있거나 같은 함수·모듈의 내용을 함께 바꿔야 하면 나누지 않는다). 아니면 한 팀으로 둔다: 팀 하나에 모든 review 조건. 팀마다 자기 몫만 든 사본에서 검사 명령을 그대로 돌리므로, 검사가 여러 팀의 결과가 함께 있어야만 통과하면(예: 한 팀의 함수를 다른 팀이 불러 함께 있어야 빌드·링크되는 C 펌웨어, 두 기능을 한꺼번에 보는 시험) 나누지 않는다. 사용자가 작업 파일에 나누기를 원한다고 적었으면, 따로 구현할 수 있는 한 나눈다. 팀은 ${task.maxTeams ?? DEFAULT_MAX_TEAMS}개 이하. review 조건이 하나도 없으면(검사 조건만) 나누지 않고 conditions가 빈 팀 하나로 둔다.`,
   '공용 파일(변경 기록·README·목록·설정처럼 기능마다 한두 줄씩 더하는 파일)을 여러 팀이 고치는 것은 나누지 않을 이유가 아니다: 앱이 줄 단위로 합치고, 같은 줄이 부딪치면 구현 담당이 양쪽을 살려 해결한다. 이런 파일은 어느 팀의 files에도 넣지 않고 계획의 files에만 적는다.',
   'name은 짧은 이름(공백·\':\' 없이, 예: api, ui), conditions는 그 팀이 맡을 review 조건 id(모든 review 조건이 정확히 한 팀에, check 조건은 넣지 않는다 — 모든 팀이 검사 명령을 돌린다), files는 그 팀이 바꿀 파일·폴더(두 팀의 파일이 겹치면 안 된다), why는 이렇게 나눈 이유(한국어). 어기면 형식 오류로 돌려보낸다.',
 ];
@@ -494,33 +516,62 @@ function teamPart(team, role) {
     `이 작업은 승인된 계획대로 팀 ${team.count}개로 나뉘어, 팀마다 자기 격리 사본에서 동시에 진행된다. 너는 팀 ${team.name}의 ${who}다. 위 완료 조건은 이 팀이 맡은 review 조건과 모든 팀이 함께 보는 check 조건뿐이다.`,
     `이 팀이 바꿀 파일: ${files(team.files)}`,
     '승인된 계획의 바꿀 파일 중 어느 팀에도 없는 것은 공용 파일이다: 이 팀의 조건에 필요한 줄만 더하거나 고친다(다른 팀 몫은 그 팀이 쓰고 앱이 합친다. 다른 팀 몫이 없다고 지적하지 않는다).',
+    '검사 명령은 작업 전체를 보므로 이 사본에 없는 다른 팀 몫 때문에 실패할 수 있다. 그런 실패는 이 팀의 지적·수정 대상이 아니다: 다른 팀 몫을 대신 만들거나 시험을 고쳐 통과시키지 않고, 차단 지적(c)으로도 내지 않는다. 합친 뒤 앱이 검사를 다시 돌린다. 이 팀 몫 때문에 실패한 것만 고친다.',
     '다른 팀이 맡은 것 (고치지도 판정하지도 않는다. 지적의 condition은 위 조건 id만 쓰고 다른 팀 조건이면 범위 밖(null)으로 낸다. 모든 팀이 끝나면 앱이 합쳐 전체를 다시 검증한다):',
     ...(team.others.length ? team.others.map((o) => `- 팀 ${o.name}: 조건 ${o.conditions.map((c) => `${c.id} ${c.text}`).join(' / ') || '(없음)'} · 파일 ${files(o.files)}`) : ['(없음)']),
   ];
 }
 
-/** 팀 단계에서 남은 수정(회차 한도에 닿은 팀의 마지막 중재 수정 항목, id는 '팀:id') — 합친 뒤 1회차 중재 지시문 절 */
-function carriedPart(carried) {
+/** 팀 단계에서 남은 수정(회차 한도에 닿은 팀의 마지막 중재 수정 항목, id는 '팀:id')과 그것이 고치려던 지적 — 합친 뒤 1회차 중재 지시문 절 */
+function carriedPart(carried, findings) {
   if (!carried?.length) return [];
+  const must = (findings || []).filter((f) => f.recheck !== 'fixed');
+  const fixed = (findings || []).filter((f) => f.recheck === 'fixed');
   return [
     '',
     `## 팀 단계에서 남은 수정 ${carried.length}건 (회차 한도에 닿은 팀)`,
-    '아래는 팀 단계에서 회차 한도로 고치지 못하고 넘어온 수정 항목이다. 검증의 재확인(rechecks)과 지적을 보고, 아직 고쳐지지 않았으면 그 지적을 fix로 판정해 fixes에 넣는다.',
-    json(carried.map(({ id, findings, condition, instruction }) => ({ id, findings, condition, instruction }))),
+    '아래는 팀 단계에서 회차 한도로 고치지 못하고 넘어온 수정 항목과, 그것이 고치려던 팀 지적이다. 검증의 재확인(rechecks)을 보고 위 검증 지적과 함께 판정한다. 가리킬 때는 수정 항목 id가 아니라 지적 id를 쓴다(decisions의 finding, fixes의 findings).',
+    json(carried.map(({ id, findings: fs, condition, instruction }) => ({ id, findings: fs, condition, instruction }))),
+    `반드시 판정할 지적(재확인이 fixed가 아님. 아직 남은 문제면 fix로 판정해 fixes에 넣는다): ${must.map((f) => f.id).join(', ') || '없음'}`,
+    ...(fixed.length ? [`판정하지 않아도 되는 지적(재확인에서 고쳐짐): ${fixed.map((f) => f.id).join(', ')}`] : []),
+    json((findings || []).map(({ id, condition, severity, criterion, file, line, text, reason, goalImpact, recheck }) => ({ id, condition, severity, criterion, file, line, text, reason, goalImpact, recheck }))),
   ];
 }
 
-/** 합치기 충돌 해결 지시문의 본문. merge: { conflicts:[{ path, kind, teams }], teams:[{ name, conditions, summary, files }] } */
+/** 합치기 충돌 해결 지시문의 본문. merge: { conflicts:[{ path, kind, teams, paths? }], dropped:[경로], teams:[{ name, conditions, summary, files, ref }] } */
 function resolvePart(merge) {
-  const KIND = { content: '같은 곳을 다르게 바꿈', delete: '한 팀은 지우고 다른 팀은 바꿈', binary: '바이너리라 줄 단위로 합칠 수 없음', add: '두 팀이 같은 새 파일을 다르게 만듦', dir: '한 팀은 파일로, 다른 팀은 그 아래 경로를 둔 폴더로 씀 — 폴더 쪽을 두었다(파일 쪽 의도는 그 팀 요약을 보고 살린다)' };
+  const KIND = {
+    content: '같은 곳을 다르게 바꿈',
+    delete: '한 팀은 지우고 다른 팀은 바꿈 — 바꾼 쪽을 두었다',
+    binary: '줄 단위로 합칠 수 없는 파일 — 첫 팀의 것을 두었다',
+    add: '두 팀이 같은 새 파일을 다르게 만듦',
+    dir: '한 팀은 파일로, 다른 팀은 그 아래 경로를 둔 폴더로 씀 — 폴더 쪽을 두었다',
+    case: '대소문자만 다른 이름이라 이 기기에서는 같은 파일 — 이 이름 하나로 모았다. 이름을 바꾸면 부르는 곳도 맞춘다',
+  };
+  const ref = new Map(merge.teams.map((t) => [t.name, t.ref]));
+  const where = (x) => (x.paths ?? [x.path]).flatMap((p) => x.teams.filter((n) => ref.get(n)).map((n) => `  팀 ${n}의 원래 내용: \`git show ${ref.get(n)}:${p}\``));
   return [
     '## 할 일 (합치기 충돌 해결)',
     `팀 ${merge.teams.length}개가 각자 격리 사본에서 한 변경을 앱이 파일 단위로 이 사본에 합쳤다. 아래 파일은 두 팀 이상이 같은 곳을 다르게 바꿔 자동으로 합쳐지지 않았다.`,
-    '충돌 파일 안의 표식(<<<<<<< · ||||||| · ======= · >>>>>>>)을 모두 없애고, 양쪽 팀의 의도를 함께 살리도록 고친다. 한쪽을 버리지 않는다. 충돌 파일 밖은 합치기 때문에 꼭 필요한 것만 고친다. 표식이 남으면 형식 오류로 돌려보낸다.',
-    `충돌 파일:\n${merge.conflicts.map((x) => `- ${x.path} — ${KIND[x.kind] || x.kind} (팀 ${x.teams.join(', ')})`).join('\n')}`,
+    '충돌 파일 안의 표식(<<<<<<< · ||||||| · ======= · >>>>>>>)을 모두 없애고, 양쪽 팀의 의도를 함께 살리도록 고친다. 한쪽을 버리지 않는다. 충돌 파일 밖은 합치기 때문에 꼭 필요한 것만 고친다. 표식이 남으면(다른 파일로 옮겨도) 형식 오류로 돌려보낸다.',
+    '표식이 없는 충돌(지움·합칠 수 없는 파일·폴더)은 한쪽 내용만 이 사본에 있다. 아래 명령으로 다른 팀의 내용을 읽고(없다고 나오면 그 팀이 지웠거나 그 이름으로 만들지 않은 것이다) 어느 쪽을 쓸지, 함께 살릴지, 다시 만들지 정한다.',
+    `충돌 파일:\n${merge.conflicts.flatMap((x) => [`- ${x.path} — ${KIND[x.kind] || x.kind} (팀 ${x.teams.join(', ')})`, ...where(x)]).join('\n')}`,
     `팀별 요약:\n${merge.teams.map((t) => `- 팀 ${t.name} (조건 ${t.conditions.join(', ')}): ${t.summary || '(요약 없음)'}\n  바꾼 파일: ${t.files.join(', ') || '(없음)'}`).join('\n')}`,
-    '반환 형식은 구현과 같다. changedFiles에는 이번에 고친 파일을 쓴다.',
+    ...droppedPart(merge),
+    '반환 형식은 구현과 같고 resolutions가 더 있다: 충돌 파일마다 정확히 한 항목 { path(위 경로 그대로), how(어떻게 풀었는지 한 줄 — 누구의 무엇을 살렸고 버린 것이 있으면 왜) }. changedFiles에는 이번에 고친 파일을 쓴다.',
   ];
+}
+
+/** 합치기에서 산출물로 보고 뺀 새 파일 알림 (없으면 []) */
+const droppedPart = (merge) =>
+  merge?.dropped?.length ? [`합치기에서 뺀 새 파일(검사 명령이 팀 사본마다 다르게 만들었고 어느 팀도 바꿨다고 적지 않아 산출물로 보았다. 결과에 있어야 하는 파일이면 그렇게 지적하거나 다시 만든다): ${merge.dropped.join(', ')}`] : [];
+
+/** 합친 뒤 1회차 검증 지시문의 합치기 절: 충돌마다의 해결 방법과 뺀 산출물 (둘 다 없으면 []) */
+function mergedPart(merge) {
+  if (!merge) return [];
+  const how = new Map((merge.resolutions || []).map((x) => [x.path, x.how]));
+  const lines = merge.conflicts.map((x) => `- ${x.path} (팀 ${x.teams.join(', ')}): ${how.get(x.path) || '(해결 방법이 적히지 않음)'}`);
+  return [...(lines.length ? [`팀 결과를 합칠 때 충돌한 파일과 해결 방법(한 팀의 몫이 빠지지 않았는지 본다):\n${lines.join('\n')}`] : []), ...droppedPart(merge)];
 }
 
 const BRIEF = (what) => `brief는 현황판에 원문 대신 보이는 요약이다: 한국어 한 줄, 60자 안팎, 파일 경로·코드 없이 ${what}. 자세한 내용은 다른 필드에 그대로 쓴다.`;
@@ -557,7 +608,7 @@ export function buildPrompt(role, ctx) {
     const fixes = ctx.fixes || [];
     const lint = ctx.lintNew || [];
     parts.push(`## 할 일 (수정 ${round - 1}차)`, '아래 수정 항목만 반영한다. 항목에 없는 것은 고치지 않는다. 항목마다 재현 시험을 먼저 쓰고 고친다.');
-    if (fixes.length || !lint.length) parts.push(json(fixes));
+    if (fixes.length || !(lint.length || ctx.checkFail)) parts.push(json(fixes));
     if (lint.length) {
       parts.push(
         '',
@@ -565,6 +616,17 @@ export function buildPrompt(role, ctx) {
         `린트 명령 \`${ctx.lintCommand || task.lint}\`이 시작 상태에 없던 위반을 냈다. 아래 줄(린트 출력 원문, 줄 번호 포함)마다 그 위반이 사라지게 고친다. 시작 상태에도 있던 기존 위반은 고치지 않는다.`,
         '```',
         ...lint,
+        '```',
+      );
+    }
+    if (ctx.checkFail) {
+      parts.push(
+        '',
+        '### 검사 실패 (고칠 항목)',
+        `검사 명령 \`${task.check}\`이 지난 회차에 실패했다(exit ${ctx.checkFail.exit}). 중재가 고칠 지적을 남기지 않았어도 검사가 통과해야 통합 준비가 된다. 원인을 찾아 고친다. 시험을 지우거나 약하게 해 통과시키지 않는다. 이 사본에서 고칠 수 없는 원인(도구가 없음 등)이면 blocked=true와 blockedReason으로 돌려준다.`,
+        '출력 끝:',
+        '```',
+        ctx.checkFail.tail.slice(-3000),
         '```',
       );
     }
@@ -578,6 +640,7 @@ export function buildPrompt(role, ctx) {
       '시작 상태 커밋은 `refs/logpose/start`다 (`git diff refs/logpose/start`, 새 파일은 직접 읽는다).',
       `검사 결과: exit ${ctx.check?.exit} (${ctx.check?.pass ? '통과' : '실패'})\n출력 끝:\n${(ctx.check?.tail || '').slice(-3000)}`,
       `구현 반환 요약: ${ctx.work?.summary || ''}`,
+      ...mergedPart(ctx.merge),
       ...recheckPart(ctx.prevFixes || [], round),
       ...planFilesPart(ctx.plan),
       '',
@@ -585,7 +648,7 @@ export function buildPrompt(role, ctx) {
       BRIEF('판정 근거가 무엇인지(conditions), 무엇이 문제인지(findings)'),
       CRITERIA,
       REPRO,
-      '검사가 실패했으면 그 원인을 차단 지적(c)으로 낸다.',
+      `검사가 실패했으면 그 원인을 차단 지적(c)으로 낸다${ctx.team ? '(다른 팀 몫이 없어 실패한 것은 빼고)' : ''}.`,
     );
   } else if (role === 'med') {
     // 목표가 없는 작업: 검증 반환의 빈 목표 영향 칸(null)은 지시문에 넣지 않는다 (지시문은 지금과 같다)
@@ -595,9 +658,10 @@ export function buildPrompt(role, ctx) {
       '두 검증 결과를 대조해 지적마다 판정한다: fix(이번에 고친다), hold(보류, 사용자 판단), record(기록만). 모든 지적에 판정을 낸다. fix 판정 지적은 모두 fixes 항목에 넣고, 항목마다 구현이 그대로 따를 지시를 쓴다. 차단 기준에 해당하지 않는 지적은 fix로 하지 않는다.',
       CRITERIA,
       `검사 결과: exit ${ctx.check?.exit} (${ctx.check?.pass ? '통과' : '실패'})`,
+      ...(ctx.check && !ctx.check.pass && !ctx.team ? ['검사가 실패한 회차는 통합 준비됨이 되지 않는다. 원인을 짚은 지적이 있으면 fix로 판정한다. 고칠 것을 남기지 않으면 앱이 검사 실패를 다음 회차 수정으로 넘긴다.'] : []),
       `검증 1:\n${json(rv(ctx.reviews?.rev1))}`,
       `검증 2:\n${json(rv(ctx.reviews?.rev2))}`,
-      ...carriedPart(ctx.carried),
+      ...carriedPart(ctx.carried, ctx.carriedFindings),
       '반환: brief, decisions(finding은 위 지적 id, decision, criterion, brief, reason), fixes(id, findings, condition, brief, instruction), summary.',
       BRIEF('이번 중재 결과가 무엇인지(맨 위 brief), 왜 그렇게 판정했는지(decisions), 무엇을 고칠지(fixes)'),
     );

@@ -1035,14 +1035,14 @@ test('L14 수정 M5·C3: Windows 검사 — 명령이 아님 진단과 1은 BLOC
     const args = fs.readFileSync(path.join(w.root, 'cmd-args.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual(args[0], ['/d', '/s', '/c', `"${check}"`], 'cmd.exe /d /s /c 호출과 원문 그대로');
   }
-  const w = winSetup(fullScenario(), { check: 'echo 1 test failed >&2; exit 1' });
+  const w = winSetup(fullScenario(), { check: 'echo 1 test failed >&2; exit 1', limits: { maxRounds: 1 } });
   const st = await E.runTask(w.id, { dataDir: w.dataDir, platform: 'win32', env: w.env, ops: fakeWinOps() });
   const chk = st.calls.find((c) => c.role === 'check');
   assert.equal(chk.status, 'ok');
   assert.deepEqual(chk.result.pass, false, '검사 실패');
   assert.equal(chk.result.exit, 1);
   assert.ok(w.argsN().some((a) => a.role === 'rev1'), '검증이 돈다');
-  assert.equal(st.status, 'READY', JSON.stringify(st.blocked));
+  assert.equal(st.status, 'LIMIT', JSON.stringify(st.blocked));
 });
 
 test('L14 수정 M6·C5: 혼합 구분자 — 홈 축약·격리 사본 상대 표시·린트 비교 (공백·한글, 이웃 폴더 제외, POSIX 그대로)', () => {

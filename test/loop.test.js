@@ -92,13 +92,13 @@ test('3: 매 회차 fix가 남으면 maxRounds에서 LIMIT', async () => {
 });
 
 test('3: 검사 실패(0 아닌 종료)도 검증·중재로 넘긴다', async () => {
-  const { st } = await runScenario({ impl: { result: implOk() }, rev1: { result: allMet() }, rev2: { result: allMet() }, med: { result: medNone() } }, { check: 'echo 실패함; exit 1' });
+  const { st } = await runScenario({ impl: { result: implOk() }, rev1: { result: allMet() }, rev2: { result: allMet() }, med: { result: medNone() } }, { check: 'echo 실패함; exit 1', limits: { maxRounds: 1 } });
   const chk = st.calls.find((c) => c.role === 'check');
   assert.equal(chk.exit, 1);
   assert.equal(chk.result.pass, false);
   assert.match(chk.result.tail, /실패함/);
   assert.ok(st.calls.some((c) => c.role === 'med'));
-  assert.equal(st.status, 'READY');
+  assert.equal(st.status, 'LIMIT', '검사가 실패한 채로는 통합 준비됨이 되지 않는다');
 });
 
 test('3: 검사 명령을 실행할 수 없거나 시간 초과면 BLOCKED', async () => {

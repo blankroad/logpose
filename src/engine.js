@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { runAgent } from './agents.js';
-import { conditionRound, goalOf, scopedTask, spentUsd, teamView } from './derive.js';
+import { carriedFindings, carriedFixes, checkGate, conditionRound, goalOf, mainView, medLeft, scopedTask, spentUsd, teamView } from './derive.js';
 import { approveLimits, suggestLimits } from './limits.js';
 import { compareLint, violationLines } from './lint.js';
 import * as G from './git.js';
@@ -149,6 +149,8 @@ const blockErr = (code, reason, extra = {}) => new Stop('BLOCKED', { code, label
 const teamBlocked = (e) => (e instanceof Stop ? e.blocked : { code: 'error', label: BLOCK_LABELS.error, reason: e?.stack || String(e) });
 
 const WORK = (role) => role === 'impl' || role === 'fix' || role === 'resolve';
+/** 격리 사본에 가져온 i번째 팀 결과의 ref (합치기·충돌 해결이 읽는다) */
+const teamRef = (i) => `refs/logpose/teams/${i + 1}`;
 const LINT = (role) => role === 'lint' || role === 'lintStart';
 const slot = (role) => (WORK(role) ? 'work' : role);
 
@@ -200,7 +202,7 @@ class Runner {
 
   /** 판정 계산에 쓸 상태 보기 (팀이면 그 팀 것만) */
   view() {
-    return this.team ? teamView(this.st, this.team) : this.st;
+    return this.team ? teamView(this.st, this.team) : mainView(this.st);
   }
 
   /** 팀으로 나눠 도는 작업의 작업 전체 Runner인가 */
@@ -359,8 +361,8 @@ class Runner {
       else if (round.rev1 == null || round.rev2 == null) await this.reviewers(round);
       else if (round.med == null) await this.agentStep(round, 'med');
       else {
-        const med = this.result(round.med);
-        const left = med.decisions.filter((d) => d.decision === 'fix').length + med.fixes.length;
+        // 고칠 것: 중재가 남긴 것, 없으면 검사 관문(팀 단계 제외 — 합친 뒤 전체 검증이 본다)
+        const left = medLeft(this.result(round.med)) || (!this.team && !!checkGate(this.st, round));
         let lintLeft = 0;
         if (!left && lint) {
           // 린트 관문: 중재가 고칠 것을 남기지 않은 회차만. 새 위반이 있으면 다음 회차 수정이 그 줄을 고칠 항목으로 받는다
@@ -418,10 +420,11 @@ class Runner {
     // 승인된 계획: 구현·수정 지시문에 계획, 검증 지시문에 계획의 파일 목록
     // 구현·수정 지시문은 계획의 질문과 승인 때 받은 답(plan.answers)을 짝으로 넣는다
     if (st.plan?.approvedAt && ['impl', 'fix', 'rev1', 'rev2', 'resolve'].includes(role)) ctx.plan = { ...st.plan.result, answers: st.plan.answers ?? [] };
-    if (role === 'resolve') ctx.merge = { conflicts: st.merge.conflicts, teams: this.result(st.merge.call)?.teams || [] };
+    if (role === 'resolve') ctx.merge = this.mergeCtx();
     if (role === 'fix') {
       const prev = rounds[round.n - 2];
       ctx.fixes = this.result(prev.med).fixes;
+      if (!this.team) ctx.checkFail = checkGate(st, prev);
       ctx.lintNew = prev.lint != null ? this.result(prev.lint).new : [];
       if (ctx.lintNew.length) ctx.lintCommand = this.task.lint;
     }
@@ -431,12 +434,14 @@ class Runner {
       // 지난 회차 수정 항목: 검증이 항목마다 재확인(rechecks)을 낸다
       // 팀 작업의 전체 검증 1회차: 회차 한도에 닿은 팀의 남은 수정('팀:id')을 재확인한다
       ctx.prevFixes = round.n > 1 ? this.result(rounds[round.n - 2].med)?.fixes || [] : this.carried();
+      // 합친 뒤 1회차: 합치기에서 뺀 산출물과 충돌마다의 해결 방법도 본다
+      if (round.n === 1 && !this.team && st.merge) ctx.merge = { ...this.mergeCtx(), resolutions: ctx.work?.resolutions || [] };
       const cur = G.snapshot(this.ws);
       ctx.changed = G.changes(this.ws, st.base.startTree, cur).map((c) => `${c.status} ${c.path}`);
     }
     if (role === 'med') {
       ctx.reviews = { rev1: this.result(round.rev1), rev2: this.result(round.rev2) };
-      if (round.n === 1) ctx.carried = this.carried();
+      if (round.n === 1 && !this.team) Object.assign(ctx, { carried: this.carried(), carriedFindings: carriedFindings(st) });
     }
     return ctx;
   }
@@ -454,18 +459,21 @@ class Runner {
     };
   }
 
-  /**
-   * 팀 단계에서 남은 수정: 회차 한도(LIMIT)로 끝난 팀의 마지막 중재 수정 항목. id는 '팀이름:수정id'.
-   * 팀 작업의 전체 검증 1회차(합친 결과)만 쓴다. 그 밖은 []
-   */
+  /** 팀 단계에서 남은 수정 (D.carriedFixes). 팀 작업의 전체 검증 1회차(합친 결과)만 쓴다. 그 밖은 [] */
   carried() {
-    if (!this.teamMode()) return [];
-    return this.st.teams
-      .filter((t) => t.outcome === 'LIMIT')
-      .flatMap((t) => {
-        const last = t.rounds.filter((r) => r.med != null).at(-1);
-        return (this.result(last?.med)?.fixes || []).map((f) => ({ ...f, id: `${t.name}:${f.id}` }));
-      });
+    return this.teamMode() ? carriedFixes(this.st) : [];
+  }
+
+  /** 합치기 기록 → 지시문용 { conflicts, dropped, teams:[{ …요약, ref(격리 사본에서 그 팀 결과를 읽을 수 있는 ref) }] } */
+  mergeCtx() {
+    const r = this.result(this.st.merge.call);
+    return { conflicts: this.st.merge.conflicts, dropped: r?.dropped || [], teams: (r?.teams || []).map((t, i) => ({ ...t, ref: teamRef(i) })) };
+  }
+
+  /** 팀마다 합칠 결과: [{ name, tree }] (마지막 회차 tree, 바꾼 것이 없으면 시작 상태) */
+  teamTrees() {
+    const { st } = this;
+    return st.teams.map((t) => ({ name: t.name, tree: t.rounds.filter((r) => r.tree).at(-1)?.tree || st.base.startTree }));
   }
 
   /** 에이전트 호출 하나 (형식 오류면 한 번 다시) */
@@ -478,7 +486,9 @@ class Runner {
       ...(this.team ? { idPrefix: `${this.team.name}:` } : {}),
       round: round.n,
       reviewer: role === 'rev2' ? 2 : 1,
-      findings: role === 'med' ? [...base.reviews.rev1.findings, ...base.reviews.rev2.findings] : [],
+      // 팀 단계에서 넘어온 지적도 판정 대상이다. 재확인에서 고쳐졌다고 나온 것은 판정하지 않아도 된다(optional)
+      findings: role === 'med' ? [...base.reviews.rev1.findings, ...base.reviews.rev2.findings, ...(base.carriedFindings || []).map((f) => ({ ...f, optional: f.recheck === 'fixed' }))] : [],
+      ...(role === 'resolve' ? { conflicts: st.merge.conflicts.map((x) => x.path) } : {}),
       prevFixes: base.prevFixes || [],
       ...(base.goal ? { goal: base.goal } : {}),
     };
@@ -527,8 +537,8 @@ class Runner {
       let v = r.output === undefined ? { ok: false, errors: [`반환을 JSON으로 해석할 수 없음: ${String(r.raw).slice(0, 300)}`] } : validateResult(role, r.output, vctx);
       // 충돌 해결: 반환이 맞아도 충돌 파일에 표식이 남았으면 형식 오류처럼 한 번 다시 부른다
       if (v.ok && role === 'resolve' && !v.value.blocked) {
-        const left = G.conflictMarked(this.ws, st.merge.conflicts.map((x) => x.path));
-        if (left.length) v = { ok: false, errors: [`충돌 표식(<<<<<<< · >>>>>>>)이 남은 파일: ${left.join(', ')} — 표식을 모두 없애고 양쪽 의도를 살려 고친다`] };
+        const left = G.conflictMarked(this.ws, { base: st.base.startTree, trees: this.teamTrees().map((t) => t.tree), paths: vctx.conflicts });
+        if (left.length) v = { ok: false, errors: [`충돌 표식(<<<<<<< · ======= · >>>>>>>)이 남은 파일: ${left.join(', ')} — 표식을 모두 없애고 양쪽 의도를 살려 고친다`] };
       }
       if (!v.ok) {
         c.status = 'invalid';
@@ -915,12 +925,18 @@ class Runner {
 
   async checkStep(round) {
     const { st } = this;
+    const t0 = Date.now();
     const { c, p } = await this.shellCall(round, 'check', st.task.check, this.ws, '검사 명령');
     c.result = { exit: p.code, pass: p.code === 0, tail: p.tail.slice(-2000) };
     fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify(c.result, null, 2));
     round.check = c.n;
     // 검증은 검사 뒤의 격리 사본을 본다: 가져오기 대상 회차 트리도 그 상태로
     round.tree = G.snapshot(this.ws);
+    // 팀: 이번 검사가 쓴 새 파일(무시 규칙 밖)을 적어 둔다. 합칠 때 팀마다 다른 검사 산출물을 가려내는 증거(checkOutput)
+    if (this.team) {
+      const wrote = G.changes(this.ws, st.base.startTree, round.tree).filter((x) => x.status === 'A' && G.writtenSince(this.ws, x.path, t0)).map((x) => x.path);
+      this.team.checkWrote = [...new Set([...(this.team.checkWrote || []), ...wrote])];
+    }
     this.save();
   }
 
@@ -997,6 +1013,20 @@ class Runner {
   }
 
   /**
+   * 검사 산출물로 볼 경로인가: 어느 팀의 사본에서든 검사 명령이 직접 썼고(checkWrote), 승인된 계획의 파일에도 어느 팀의 구현·수정 반환(changedFiles·tests)에도 없는 경로.
+   * 적은 글이 폴더면 그 아래도, 설명이 붙은 글이면 그 안에 든 경로도 적은 것으로 본다(잘못 빼지 않는 쪽으로)
+   */
+  checkOutput() {
+    const { st } = this;
+    const wrote = new Set(st.teams.flatMap((t) => t.checkWrote || []));
+    const works = st.calls.filter((c) => c.team && c.status === 'ok' && WORK(c.role)).map((c) => c.result);
+    const said = [...(st.plan?.result?.files || []).map((f) => f.path), ...works.flatMap((w) => [...w.changedFiles, ...w.tests.map((t) => t.file)])]
+      .map((x) => String(x).trim().replace(/\\/g, '/').replace(/^\.\//, ''))
+      .filter(Boolean);
+    return (rel) => wrote.has(rel) && !said.some((x) => x.includes(rel) || rel.startsWith(`${x.replace(/\/+$/, '')}/`));
+  }
+
+  /**
    * 합치기(전체 검증 1회차의 work 칸): 팀마다 마지막 회차 tree를 격리 사본으로 가져와 시작 상태 기준 파일 단위 3원 병합으로 격리 사본에 쓴다.
    * 합치기 기록은 앱 호출(role merge, kind app)로 남긴다(결과: 팀별 요약·바뀐 파일·충돌). 충돌이 있으면 구현 설정으로 resolve를 불러
    * 양쪽 의도를 살려 해결하게 하고(그 호출이 work 칸), 없으면 합치기 호출이 work 칸. 그 뒤는 지금 회차 루프 그대로
@@ -1008,17 +1038,15 @@ class Runner {
       const c = this.newCall(round.n, 'merge', 'app', null, 1);
       c.usd = 0;
       try {
-        const trees = st.teams.map((t, i) => {
-          const tree = t.rounds.filter((r) => r.tree).at(-1)?.tree || st.base.startTree;
-          if (tree !== st.base.startTree) {
-            G.updateRef(t.workspace, 'refs/logpose/team', G.commitTree(t.workspace, tree, [], `logpose 팀 ${t.name}`));
-            G.fetchBranch(st.workspace, t.workspace, '+refs/logpose/team', `refs/logpose/teams/${i + 1}`);
-          }
-          return { name: t.name, tree };
+        const trees = this.teamTrees();
+        st.teams.forEach((t, i) => {
+          if (trees[i].tree === st.base.startTree) return;
+          G.updateRef(t.workspace, 'refs/logpose/team', G.commitTree(t.workspace, trees[i].tree, [], `logpose 팀 ${t.name}`));
+          G.fetchBranch(st.workspace, t.workspace, '+refs/logpose/team', teamRef(i));
         });
-        const m = G.mergeTrees(st.workspace, st.base.startTree, trees.filter((x) => x.tree !== st.base.startTree));
+        const m = G.mergeTrees(st.workspace, st.base.startTree, trees.filter((x) => x.tree !== st.base.startTree), { byproduct: this.checkOutput() });
         // 채택된 경로를 격리 사본의 index에 올린다: 한 팀이 만든 파일을 다른 팀이 무시 규칙에 넣어도 스냅숏(저장 트리·가져오기)에 남게
-        G.stagePaths(st.workspace, m.files.map((x) => x.path));
+        G.stagePaths(st.workspace, [...m.files.map((x) => x.path), ...m.gone]);
         const teams = st.teams.map((t, i) => {
           const last = t.rounds.filter((r) => r.work != null).map((r) => this.result(r.work)).filter(Boolean);
           return {
@@ -1029,12 +1057,12 @@ class Runner {
             files: trees[i].tree === st.base.startTree ? [] : G.changes(st.workspace, st.base.startTree, trees[i].tree).map((x) => `${x.status} ${x.path}`),
           };
         });
-        const summary = `팀 ${st.teams.length}개(${st.teams.map((t) => `${t.name} ${t.outcome === 'READY' ? '통합 준비됨' : '한도 도달'}`).join(', ')})의 변경 ${m.files.length}파일을 합침${m.conflicts.length ? ` · 충돌 ${m.conflicts.length}파일(${m.conflicts.map((x) => x.path).join(', ')})` : ' · 충돌 없음'}`;
+        const summary = `팀 ${st.teams.length}개(${st.teams.map((t) => `${t.name} ${t.outcome === 'READY' ? '통합 준비됨' : '한도 도달'}`).join(', ')})의 변경 ${m.files.length}파일을 합침${m.conflicts.length ? ` · 충돌 ${m.conflicts.length}파일(${m.conflicts.map((x) => x.path).join(', ')})` : ' · 충돌 없음'}${m.dropped.length ? ` · 검사 명령이 만든 새 파일 ${m.dropped.length}개는 팀마다 내용이 달라 뺌(${m.dropped.join(', ')})` : ''}`;
         Object.assign(c, {
           status: 'ok',
           endedAt: now(),
           exit: 0,
-          result: { brief: m.conflicts.length ? `팀 결과 합침 · 충돌 ${m.conflicts.length}파일` : '팀 결과 합침 · 충돌 없음', summary, changedFiles: m.files.map((x) => x.path), tests: [], outOfScope: [], blocked: false, blockedReason: '', conflicts: m.conflicts, teams },
+          result: { brief: m.conflicts.length ? `팀 결과 합침 · 충돌 ${m.conflicts.length}파일` : '팀 결과 합침 · 충돌 없음', summary, changedFiles: m.files.map((x) => x.path), tests: [], outOfScope: [], blocked: false, blockedReason: '', conflicts: m.conflicts, dropped: m.dropped, teams },
         });
         fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify(c.result, null, 2));
         st.merge = { call: c.n, conflicts: m.conflicts, at: now() };

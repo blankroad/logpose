@@ -31,11 +31,59 @@ export function lastLint(st) {
   return round ? { round: round.n, call: round.lint, result: lintResult(st, round) } : null;
 }
 
+/** 중재가 이번에 고치라고 남긴 것이 있나 */
+export const medLeft = (med) => med.decisions.some((d) => d.decision === 'fix') || med.fixes.length > 0;
+
+/**
+ * 검사 관문: 중재가 고칠 것을 남기지 않았는데 그 회차 검사가 실패했으면 { round, call, exit, tail } (통합 준비됨이 될 수 없다), 아니면 null.
+ * 검사 실패는 앱이 직접 본 결과라 중재의 보류·기록으로 넘어가지 않는다. 팀 단계의 회차에는 쓰지 않는다(다른 팀 몫이 없어 실패할 수 있다 — 합친 뒤 전체 검증이 본다)
+ */
+export function checkGate(st, round) {
+  const med = round && resultOf(st, round.med);
+  const chk = round && resultOf(st, round.check);
+  return med && chk && !chk.pass && !medLeft(med) ? { round: round.n, call: round.check, exit: chk.exit, tail: chk.tail || '' } : null;
+}
+
+/**
+ * 팀 단계에서 남은 수정: 회차 한도(LIMIT)로 끝난 팀의 마지막 중재 수정 항목. id는 '팀이름:수정id'. 합친 뒤 전체 검증 1회차가 이어받는다
+ */
+export function carriedFixes(st) {
+  return (st.teams || [])
+    .filter((t) => t.outcome === 'LIMIT')
+    .flatMap((t) => {
+      const last = t.rounds.filter((r) => r.med != null).at(-1);
+      return (resultOf(st, last?.med)?.fixes || []).map((f) => ({ ...f, id: `${t.name}:${f.id}` }));
+    });
+}
+
+/**
+ * 남은 수정이 고치려던 팀 지적 [{ …지적, source, team, fixes:[수정 id], recheck: fixed|unfixed|unknown }]: 전체 검증 1회차 중재가 다시 판정한다.
+ * recheck는 전체 1회차 두 검증의 재확인: 하나라도 unfixed면 unfixed, 아니고 fixed가 있으면 fixed, 그 밖은 unknown.
+ * 지적과 연결되지 않은 수정 항목(목표 없이 승인된 이전 기록)은 수정 id를 그대로 지적 id로 쓴다
+ */
+export function carriedFindings(st) {
+  const r1 = st.rounds[0];
+  const out = new Map();
+  for (const f of carriedFixes(st)) {
+    const team = f.id.slice(0, f.id.indexOf(':'));
+    for (const id of f.findings.length ? f.findings : [f.id]) {
+      if (!out.has(id)) {
+        const c = st.calls.find((x) => x.team === team && x.status === 'ok' && (x.role === 'rev1' || x.role === 'rev2') && x.result.findings.some((y) => y.id === id));
+        const own = c?.result.findings.find((y) => y.id === id) ?? { id, condition: f.condition, severity: 'blocking', criterion: null, file: '', line: null, brief: f.brief, text: f.instruction, reason: '', goalImpact: 'breaks', goalWhy: '' };
+        out.set(id, { ...own, source: c?.role ?? 'rev1', team, fixes: [] });
+      }
+      out.get(id).fixes.push(f.id);
+    }
+  }
+  return [...out.values()].map((f) => ({ ...f, recheck: RECHECK[r1 ? recheck(st, r1, f.fixes) : 'checking'] }));
+}
+const RECHECK = { unresolved: 'unfixed', resolved: 'fixed', checking: 'unknown' };
+
 /** 그 회차 중재에서 fix로 남은 차단 지적의 조건 id 집합 */
 function fixedBlocking(st, round) {
   const med = resultOf(st, round.med);
   if (!med) return new Set();
-  const findings = [...(resultOf(st, round.rev1)?.findings || []), ...(resultOf(st, round.rev2)?.findings || [])];
+  const findings = [...(resultOf(st, round.rev1)?.findings || []), ...(resultOf(st, round.rev2)?.findings || []), ...carriedAt(st, round)];
   const byId = new Map(findings.map((f) => [f.id, f]));
   const out = new Set();
   for (const d of med.decisions) {
@@ -82,6 +130,9 @@ export function conditionTable(st) {
     };
   });
 }
+/** 그 회차 중재가 함께 판정하는 팀 단계의 남은 지적 (전체 검증 1회차만. mainView가 carried로 붙여 둔다) */
+const carriedAt = (st, round) => (round.n === 1 && st.carried) || [];
+
 const allFindings = (st, round) =>
   ['rev1', 'rev2'].flatMap((k) => (resultOf(st, round[k])?.findings || []).map((f) => ({ ...f, source: k })));
 
@@ -98,7 +149,8 @@ export function findingLives(st) {
     const med = resultOf(st, round.med);
     const next = st.rounds.find((x) => x.n === round.n + 1);
     const nextRows = next ? next.snapshot || conditionRound(st, next.n) : null;
-    for (const f of allFindings(st, round)) {
+    // 팀 단계에서 넘어온 지적은 이 중재가 판정한 것만 (판정하지 않은 것은 팀의 지적 행에만 있다)
+    for (const f of [...allFindings(st, round), ...carriedAt(st, round).filter((x) => med?.decisions.some((y) => y.finding === x.id))]) {
       const d = med?.decisions.find((x) => x.finding === f.id) || null;
       const fxs = med?.fixes.filter((x) => x.findings.includes(f.id)) || []; // 한 지적이 여러 수정 항목에 걸릴 수 있다
       const fx = fxs[0] || null;
@@ -114,6 +166,7 @@ export function findingLives(st) {
         id: f.id,
         round: round.n,
         source: f.source,
+        ...(f.team ? { team: f.team } : {}), // 팀 단계에서 넘어와 이 중재가 판정한 지적
         condition: f.condition,
         severity: f.severity,
         criterion: f.criterion,
@@ -162,11 +215,13 @@ export function roundSummaries(st) {
     const calls = st.calls.filter((c) => c.round === round.n);
     const prevMed = round.n > 1 ? resultOf(st, st.rounds.find((x) => x.n === round.n - 1)?.med) : null;
     const fixes = prevMed?.fixes || [];
-    const lint = round.n > 1 ? lintResult(st, st.rounds.find((x) => x.n === round.n - 1))?.new || [] : [];
+    const before = round.n > 1 ? st.rounds.find((x) => x.n === round.n - 1) : null;
+    const lint = lintResult(st, before)?.new || [];
+    const check = checkGate(st, before);
     const aimed =
       round.n === 1
         ? { kind: 'impl', fixes: [], conditions: st.task.conditions.map((c) => c.id) }
-        : { kind: 'fix', fixes, ...(st.task.lint ? { lint } : {}), conditions: [...new Set(fixes.map((f) => f.condition).filter(Boolean))] };
+        : { kind: 'fix', fixes, ...(st.task.lint ? { lint } : {}), ...(check ? { check: { call: check.call, exit: check.exit } } : {}), conditions: [...new Set(fixes.map((f) => f.condition).filter(Boolean))] };
     const rows = round.snapshot || conditionRound(st, round.n);
     const cur = statusMap(rows);
     const changes = Object.entries(cur)
@@ -209,7 +264,8 @@ export function beforeImport(st) {
 }
 
 /**
- * 남은 것: { now:{status, round, running, blocked}, toReady:{ waiting:[{id, missing}], openFixes:[지적], lint?:[{round, call, line}] }, outside:[지적 + why] }
+ * 남은 것: { now:{status, round, running, blocked}, toReady:{ waiting:[{id, missing}], openFixes:[지적], check?:{round, call, exit}, lint?:[{round, call, line}] }, outside:[지적 + why] }
+ * check는 마지막 중재가 고칠 것을 남기지 않았는데 그 회차 검사가 실패했을 때만(checkGate).
  * lint는 작업에 린트 명령이 있을 때만: 지금 채택된 중재 회차의 린트 결과에서 새 위반 줄(원문). 앞 회차 린트 결과는 넣지 않는다.
  * toReady는 READY까지 남은 것(지금 회차의 대기 판정, 마지막 중재에서 fix로 남은 지적), outside는 조건 밖으로 남는 것.
  * 가져온 작업(DONE)은 가져오기 전 상태(beforeImport) 기준: 한도 도달에서 가져왔으면 LIMIT과 같이 남은 수정이 있다.
@@ -234,12 +290,13 @@ export function remaining(st) {
   // 앞 회차 린트 결과는 집계하지 않는다(마지막 린트 요약에만 회차와 함께 남는다). 통합 준비됨·가져옴이면 없다
   const lr = !done && mediated ? lintResult(st, mediated) : null;
   const lint = lr ? lr.new.map((line) => ({ round: mediated.n, call: mediated.lint, line })) : [];
+  const gate = !done && mediated && mediated.outcome !== 'READY' ? checkGate(st, mediated) : null;
   const outside = lives
     .filter((l) => l.decision?.decision !== 'fix' && (l.decision || l.severity !== 'blocking'))
     .map((l) => ({ ...l, why: l.decision ? l.decision.decision : l.severity }));
   return {
     now: { status: st.status, round: cur?.n ?? 0, running: st.calls.filter((c) => c.status === 'running').map((c) => c.role), blocked: st.blocked ?? null },
-    toReady: { waiting, openFixes, ...(st.task.lint ? { lint } : {}) },
+    toReady: { waiting, openFixes, ...(gate ? { check: { round: gate.round, call: gate.call, exit: gate.exit } } : {}), ...(st.task.lint ? { lint } : {}) },
     outside,
   };
 }
@@ -282,8 +339,8 @@ export function teamView(st, team) {
   return { ...st, task: scopedTask(st.task, team), rounds: team.rounds || [], calls: st.calls.filter((c) => c.team === team.name), teams: undefined, merge: undefined };
 }
 
-/** 합친 뒤 전체 검증의 보기: 팀 호출을 뺀 상태 사본(회차 번호가 팀 회차와 섞이지 않게). 팀이 없는 작업은 그대로 */
-export const mainView = (st) => (st.teams?.length ? { ...st, calls: st.calls.filter((c) => !c.team) } : st);
+/** 합친 뒤 전체 검증의 보기: 팀 호출을 뺀 상태 사본(회차 번호가 팀 회차와 섞이지 않게)에 팀 단계의 남은 지적(carried)을 붙인다. 팀이 없는 작업은 그대로 */
+export const mainView = (st) => (st.teams?.length ? { ...st, calls: st.calls.filter((c) => !c.team), carried: carriedFindings(st) } : st);
 
 /** 팀 단계가 끝났나(모든 팀이 READY·LIMIT) */
 export const teamsDone = (st) => !!st.teams?.length && st.teams.every((t) => t.outcome === 'READY' || t.outcome === 'LIMIT');

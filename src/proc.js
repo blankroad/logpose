@@ -104,7 +104,7 @@ export function spawnOptions(platform, { cwd, env, windowsVerbatimArguments } = 
   return { ...base, windowsHide: true, ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) };
 }
 
-function runPosix({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal, onSpawn, graceMs = 1500, capture = false }) {
+function runPosix({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal, onSpawn, graceMs = 1500, closeWaitMs = 2000, capture = false }) {
   return new Promise((resolve) => {
     const fd = logFile ? fs.openSync(logFile, 'a') : null;
     let out = '';
@@ -114,6 +114,7 @@ function runPosix({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal,
     let settled = false;
     let timer = null;
     let killTimer = null;
+    let closeTimer = null;
     const bufs = { out: [], err: [] };
     const write = (d) => {
       if (fd !== null) fs.writeSync(fd, d);
@@ -137,6 +138,7 @@ function runPosix({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal,
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(closeTimer);
       signal?.removeEventListener('abort', stop);
       const reaped = pgid ? await reapGroup(pgid) : true;
       clearTimeout(killTimer);
@@ -154,7 +156,22 @@ function runPosix({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal,
       }, timeoutMs);
     }
     // 리더가 끝나면 남은 백그라운드 자식을 정리한다(파이프를 쥔 손자 때문에 close가 늦지 않게). 중단 중에는 유예 뒤 SIGKILL에 맡긴다.
-    child.on('exit', () => pgid && !aborted && signalGroup(pgid, 'SIGKILL'));
+    // 그룹을 떠난(setsid) 자손이 파이프를 쥐고 있으면 그래도 close가 오지 않는다: 리더의 결과는 이미 정해졌으니 잠시 뒤 파이프를 닫고 마무리한다.
+    child.on('exit', (code, sig) => {
+      clearTimeout(timer); // 리더가 한도 안에 끝났다: 남은 자손을 기다리는 시간은 시간 초과가 아니다
+      if (pgid && !aborted) signalGroup(pgid, 'SIGKILL');
+      closeTimer = setTimeout(
+        // 이미 도착한 출력은 한 번 더 읽고 나서 닫는다
+        () =>
+          setImmediate(() => {
+            if (settled) return;
+            child.stdout.destroy();
+            child.stderr.destroy();
+            finish({ code, signal: sig ?? null });
+          }),
+        closeWaitMs + (aborted ? graceMs : 0),
+      );
+    });
     child.stdout.on('data', (d) => {
       if (capture) bufs.out.push(d);
       out += d;

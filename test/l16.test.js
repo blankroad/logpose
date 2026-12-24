@@ -493,7 +493,7 @@ test('C4: mergeTrees — 한쪽만 바꾼 파일은 그대로, 지움 대 수정
   assert.equal(fs.readFileSync(path.join(repo, 'x.txt'), 'utf8'), 'X\nl2\nl3\nl4\nl5\n');
   assert.equal(fs.readFileSync(path.join(repo, 'same.txt'), 'utf8'), 's\n');
   assert.equal(fs.readFileSync(path.join(repo, 'del.txt'), 'utf8'), 'changed\n', '지움 대 수정은 바꾼 쪽을 두고 충돌로');
-  assert.deepEqual(G.conflictMarked(repo, ['x.txt', 'del.txt', 'none.txt']), []);
+  assert.deepEqual(G.conflictMarked(repo, { base, trees: [ta, tb], paths: ['bin.dat', 'del.txt'] }), []);
 });
 
 test('C4: 회차 한도에 닿은 팀의 남은 수정은 전체 1회차 검증의 재확인 대상과 중재 지시문으로 넘어간다', async () => {
@@ -509,6 +509,8 @@ test('C4: 회차 한도에 닿은 팀의 남은 수정은 전체 1회차 검증�
       },
     },
   });
+  sc.rev1.result.rechecks = [{ fix: 'a:F1', status: 'fixed', evidence: 'a.txt에 있다' }];
+  sc.rev2.result.rechecks = [{ fix: 'a:F1', status: 'fixed', evidence: 'a.txt에 있다' }];
   const { st, env } = await ran(sc, { approve: { limits: { maxRounds: 1 } } });
   assert.equal(st.status, 'READY', JSON.stringify(st.blocked));
   assert.deepEqual(st.teams.map((t) => t.outcome), ['LIMIT', 'READY']);
@@ -1075,10 +1077,11 @@ test('F7·C4: 충돌 해결이 폴더(config/)와 그 아래 파일 충돌을 �
 });
 
 test('F7·C4: conflictMarked — 상위 경로가 파일로 바뀐 하위 경로는 사라진 경로로 건너뛰고, 남은 파일의 표식은 그대로 잡는다', () => {
-  const root = tmpdir();
+  const root = makeRepo(path.join(tmpdir(), 'repo'));
+  const base = G.snapshot(root);
   fs.writeFileSync(path.join(root, 'config'), 'x\n');
   fs.writeFileSync(path.join(root, 'm.txt'), '<<<<<<< 팀 a\nA\n=======\nB\n>>>>>>> 팀 b\n');
-  assert.deepEqual(G.conflictMarked(root, ['config', 'config/default.json', 'm.txt', 'none.txt']), ['m.txt']);
+  assert.deepEqual(G.conflictMarked(root, { base, trees: [], paths: ['config', 'config/default.json', 'm.txt', 'none.txt'] }), ['m.txt']);
 });
 
 test('F8·C1: 팀 파일 경로는 저장소 기준으로 정규화해 비교한다 — `.`은 전체, `src/../ui/app.js`는 `ui/app.js`, 저장소 밖은 거부, 독립 경로는 통과', () => {

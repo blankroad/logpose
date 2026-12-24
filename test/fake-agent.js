@@ -9,6 +9,7 @@
 //        ticks:[{ afterMs, text?, bash?:{ command, description?, out?, error? } }](시간을 두고 내는 활동) }
 // 진행 요약(role=sum)은 '작업 중' 메시지를 내지 않고, 호출 기록에 시작 시각(t)·pid를, 끝날 때 { role:'sum', end, pid } 줄을 남긴다.
 // result에 한 줄 요약(brief)이 빠져 있으면 원문으로 채워 낸다(시나리오마다 되풀이해 쓰지 않게). noBrief면 받은 그대로 낸다.
+// 충돌 해결 반환에 resolutions가 빠져 있으면 지시문의 충돌 파일마다 한 항목으로 채운다.
 // 검증 반환에 rechecks가 빠져 있으면 지시문의 지난 회차 수정 항목마다 unknown 한 항목으로 채운다.
 // 검증 지적의 goalImpact·goalWhy는 채우지 않는다(시나리오가 쓴 그대로: 목표 없는 작업은 빼고, 목표 있는 작업은 쓴다).
 import { spawn, spawnSync } from 'node:child_process';
@@ -87,13 +88,19 @@ function withBrief(r) {
   const each = (xs, from) => (Array.isArray(xs) ? xs.map((x) => (x && typeof x === 'object' ? { brief: String(x[from] ?? ''), ...x } : x)) : xs);
   if (role === 'plan') return Object.hasOwn(r, 'teams') ? r : { ...r, teams: [{ name: 'main', conditions: reviewIds(), files: [], why: '나누지 않음' }] };
   if (role === 'sum') return r; // 계획·진행 요약 반환에는 brief가 없다
-  if (role === 'impl' || role === 'fix' || role === 'resolve') return { brief: String(r.summary ?? ''), ...r };
+  if (role === 'resolve') return { brief: String(r.summary ?? ''), resolutions: conflictPaths().map((p) => ({ path: p, how: '두 팀 것을 함께 살림' })), ...r };
+  if (role === 'impl' || role === 'fix') return { brief: String(r.summary ?? ''), ...r };
   if (role === 'med') return { brief: String(r.summary ?? ''), ...r, decisions: each(r.decisions, 'reason'), fixes: each(r.fixes, 'instruction') };
   return { rechecks: prevFixes().map((x) => ({ fix: x.id, status: 'unknown', evidence: '' })), ...r, conditions: each(r.conditions, 'evidence'), findings: each(r.findings, 'text') };
 }
 /** 지시문 완료 조건 표의 review 조건 id */
 function reviewIds() {
   return [...prompt.matchAll(/^- (\S+) \[review\] /gm)].map((x) => x[1]);
+}
+/** 충돌 해결 지시문의 충돌 파일 경로 */
+function conflictPaths() {
+  const part = /\n충돌 파일:\n([\s\S]*?)\n팀별 요약:/.exec(prompt)?.[1] ?? '';
+  return [...part.matchAll(/^- (.+?) — .* \(팀 [^)]*\)$/gm)].map((x) => x[1]);
 }
 /** 검증 지시문의 지난 회차 수정 항목 [{id, …}] (없으면 []) */
 function prevFixes() {

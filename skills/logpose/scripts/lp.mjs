@@ -291,6 +291,7 @@ function show(d) {
   const toReady = [
     ...R.toReady.waiting.map((w) => [w.id, '판정 대기', w.missing.map((m) => ROLE[m] || m).join('·')]),
     ...R.toReady.openFixes.map((l) => [l.id, `${l.condition ?? '-'} 수정 대기`, one(`${l.fix ? `${l.fix.id}: ${l.fix.instruction}` : l.text}`)]),
+    ...(R.toReady.check ? [['검사', `실패 (${R.toReady.check.round}회차)`, `exit ${R.toReady.check.exit} — lp call ${d.id} ${R.toReady.check.call}`]] : []),
     ...(R.toReady.lint || []).map((x, i) => [`L${i + 1}`, `린트 새 위반 (${x.round}회차)`, x.line]),
   ];
   out.push('', `남은 것 — 통합 준비됨까지${R.now.running.length ? ` (진행 중: ${R.now.running.map((r) => ROLE[r] || r).join('·')})` : ''}`);

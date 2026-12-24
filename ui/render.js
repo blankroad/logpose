@@ -446,12 +446,17 @@ export function dropIds(s, ids = []) {
     .trim();
 }
 
+/** 검사 관문에 걸린 것: 중재는 고칠 것을 남기지 않았지만 지난 회차 검사가 실패 */
+const CHECK_FAIL = (c) => `실패한 검사 (exit ${c.exit})`;
+const checkBullet = (c) => (c ? `<li><div class="bi"><span class="pre">검사</span><span>${callLink(c.call, CHECK_FAIL(c))}</span></div></li>` : '');
+
 /** 이번 수정 대상 한 줄: 'C3 옵션에 붙은 경로를 … · 검증2가 찾은 문제 1건'. 수정 항목 id(F1)·지적 id는 쓰지 않는다 */
 export function fixTarget(d, round) {
   const r = d.rounds.find((x) => x.round === round);
   const fixes = r?.aimed?.fixes || [];
   const lint = r?.aimed?.lint || [];
-  if (!fixes.length && !lint.length) return '';
+  const check = r?.aimed?.check;
+  if (!fixes.length && !lint.length && !check) return '';
   const parts = [];
   if (fixes.length) {
     const f = fixes[0];
@@ -461,6 +466,7 @@ export function fixTarget(d, round) {
     const who = uniq(ids.map((id) => d.findings.find((x) => x.id === id)?.source).filter(Boolean)).sort().map((k) => ROLE_KO[k]);
     if (ids.length) parts.push(`<span class="sub">${esc(who.length ? `${who.join('·')}${who.at(-1) === '검증2' ? '가' : '이'} 찾은 문제 ${ids.length}건` : `지적 ${ids.length}건`)}</span>`);
   }
+  if (check) parts.push(`${esc(CHECK_FAIL(check))}`);
   if (lint.length) parts.push(`<span class="sub">린트 새 위반 ${lint.length}건</span>`);
   return `<div class="what">${parts.join(' <span class="sub">·</span> ')}</div>`;
 }
@@ -758,7 +764,7 @@ export function roundText(d, r) {
     .concat(r.pending.map((p) => `${ROLE_KO[p] || p} 대기`));
   const changes = changeText(r);
   return [
-    ['풀려던 것', r.aimed.kind === 'impl' ? '완료 조건 전체 (첫 구현)' : [...r.aimed.fixes.map((f) => `${fixName(f)} ${full(f.say)}`), ...(r.aimed.lint || []).map((l) => `린트 새 위반 ${l}`)].join('\n')],
+    ['풀려던 것', r.aimed.kind === 'impl' ? '완료 조건 전체 (첫 구현)' : [...r.aimed.fixes.map((f) => `${fixName(f)} ${full(f.say)}`), ...(r.aimed.check ? [CHECK_FAIL(r.aimed.check)] : []), ...(r.aimed.lint || []).map((l) => `린트 새 위반 ${l}`)].join('\n')],
     ['한 일', r.work && full(r.work)],
     ['중재', r.med && full(r.med)],
     ['단계', steps.join(' → ')],
@@ -778,7 +784,7 @@ export function roundList(d, { open } = {}) {
       const aimed =
         r.aimed.kind === 'impl'
           ? '완료 조건 전체 (첫 구현)'
-          : `<ul class="plain">${r.aimed.fixes.map((f) => bullet(f.say, `${key}:${f.id}`, open, { pre: esc(fixName(f)) })).join('')}${lintBullets(r.aimed.lint, `${key}:lint`, open)}</ul>`;
+          : `<ul class="plain">${r.aimed.fixes.map((f) => bullet(f.say, `${key}:${f.id}`, open, { pre: esc(fixName(f)) })).join('')}${checkBullet(r.aimed.check)}${lintBullets(r.aimed.lint, `${key}:lint`, open)}</ul>`;
       const steps = r.steps
         .map((s) => `<span>${callLink(s.n, stepName(s))} ${s.status === 'running' ? tag('진행 중', 'run') : esc(s.brief)}${s.ms != null ? ` <span class="sub">${esc(dur(s.ms))}</span>` : ''}</span>`)
         .concat(r.pending.map((p) => `<span class="sub">${esc(ROLE_KO[p] || p)} 대기</span>`))
@@ -845,6 +851,7 @@ export function remainingLists(d, { open } = {}) {
     toReady.push(bullet(ls[0].fix?.say ?? ls[0].say, `left:${id}`, open, { pre: esc(pre), meta: [links, esc(conds), ...now].filter(Boolean).join(' · ') }));
   }
   // 린트 새 위반: 지금 채택된 중재 회차의 린트 결과 줄마다 원문 (READY·READY에서 가져온 DONE이면 서버가 비워 보낸다). 많으면 앞 몇 줄만, 나머지는 접힌 칸
+  toReady.push(checkBullet(R.toReady.check));
   const lintLeft = (R.toReady.lint || []).map((x) => x.line);
   toReady.push(lintBullets(lintLeft.slice(0, LINT_SHOWN), 'left:lint', open));
   if (lintLeft.length > LINT_SHOWN) {
