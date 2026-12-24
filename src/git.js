@@ -489,7 +489,9 @@ export function mergeTrees(root, base, teams) {
         if (r.status > 0) clash = true;
         cur = r.stdout;
       }
-      want.set(rel, { data: cur, mode: vs[0].e.mode });
+      // 실행 권한: 시작 상태에서 바꾼 팀의 것(한쪽만 바꿨으면 그쪽). 둘 다 새로 만든 파일이면 실행 권한이 있는 쪽
+      const mode = vs.map((v) => v.e.mode).find((m) => m !== (b?.mode ?? '100644')) ?? vs[0].e.mode;
+      want.set(rel, { data: cur, mode });
       if (clash) conflicts.set(rel, { path: rel, kind: b ? 'content' : 'add', teams: names });
     }
   } finally {
@@ -519,7 +521,7 @@ export function mergeTrees(root, base, teams) {
   const dels = [...want].filter(([, e]) => !e).map(([rel]) => rel);
   for (const rel of dels.sort((a, b) => depth(b) - depth(a) || cmpKey(b, a))) {
     const abs = path.join(root, ...rel.split('/'));
-    const s = fs.lstatSync(abs, { throwIfNoEntry: false });
+    const s = lstatGone(abs); // 합치다 끊겨 다시 할 때는 상위 폴더가 이미 파일로 바뀌어 있을 수 있다
     if (s && !s.isDirectory()) fs.rmSync(abs, { force: true });
     for (let d = path.dirname(abs); d !== root && d.startsWith(root); d = path.dirname(d)) {
       try {

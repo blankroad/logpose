@@ -294,17 +294,24 @@ export function validateResult(role, out, ctx) {
 
 /**
  * 팀 파일 경로 비교용 정규화(저장소 기준): 구분자 `/`, `.`·`..` 마디를 풀고 끝의 `/` 없이. `.`(저장소 전체)은 ''.
- * 저장소 밖(절대 경로·드라이브 경로·풀었을 때 `..`로 시작)은 null
+ * 저장소 밖(절대 경로·드라이브 경로·풀었을 때 `..`로 시작)은 null. 와일드카드 경로는 그 상위 폴더
  */
 export function teamPath(p) {
   const s = String(p).trim().replace(/\\/g, '/');
   if (s.startsWith('/') || /^[A-Za-z]:/.test(s)) return null;
   const n = path.posix.normalize(s).replace(/\/+$/, '');
   if (n === '..' || n.startsWith('../')) return null;
-  return n === '.' ? '' : n;
+  // `src/**`·`src/*.js`처럼 와일드카드가 든 마디부터는 버리고 그 상위 폴더 전체로 본다
+  const parts = n.split('/');
+  const g = parts.findIndex((x) => /[*?]/.test(x));
+  const m = g < 0 ? n : parts.slice(0, g).join('/');
+  return m === '.' ? '' : m;
 }
-/** 두 경로가 겹치나: 같거나 한쪽이 다른 쪽의 상위 폴더 */
-const pathsOverlap = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`) || a === '' || b === '';
+/** 두 경로가 겹치나: 같거나 한쪽이 다른 쪽의 상위 폴더. 대소문자만 다른 경로도 같은 것으로 본다(macOS·Windows에서는 같은 파일이다) */
+const pathsOverlap = (x, y) => {
+  const [a, b] = [x.toLowerCase(), y.toLowerCase()];
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`) || a === '' || b === '';
+};
 /** 팀 이름: 비어 있지 않고 공백·':'·']' 없음(지시문 머리 team=이름, 수정 항목 이름 '팀:id'에 쓴다) */
 const TEAM_NAME = /^[^\s:\]]{1,40}$/;
 
@@ -349,7 +356,7 @@ export function teamErrors(teams, task) {
       const norm = (t) => t.files.filter((f) => String(f).trim()).map(teamPath).filter((x) => x !== null);
       for (const a of norm(teams[i])) {
         const b = norm(teams[j]).find((x) => pathsOverlap(a, x));
-        if (b !== undefined) errs.push(`teams: 팀 ${teams[i].name}과 ${teams[j].name}의 파일이 겹침 (${a || '(전체)'} · ${b || '(전체)'}) — 두 팀이 같은 파일을 바꾸면 따로 구현할 수 없으니 한 팀으로 둔다`);
+        if (b !== undefined) errs.push(`teams: 팀 ${teams[i].name}과 ${teams[j].name}의 파일이 겹침 (${a || '(전체)'} · ${b || '(전체)'}) — 여러 팀이 한두 줄씩 더하는 공용 파일이면 어느 팀의 files에도 넣지 않고, 같은 내용을 함께 바꿔야 하면 한 팀으로 둔다`);
       }
     }
   }
@@ -469,7 +476,8 @@ export const PLAN_LANG =
 /** 계획 지시문의 팀 나누기 규칙 */
 const TEAM_RULE = (task) => [
   `팀 나누기: teams([{name, conditions, files, why}])로 이 작업을 몇 팀이 맡을지 정한다. 팀마다 자기 격리 사본에서 구현 → 검사 → 검증 2명 → 중재 → 수정 회차를 동시에 돌고, 모든 팀이 끝나면 앱이 결과를 합쳐 전체를 다시 검사·검증한다. 비용은 팀 수만큼 는다.`,
-  `서로 기다리지 않고 따로 구현할 수 있을 때만 나눈다(다른 팀의 결과가 있어야 시작할 수 있거나 같은 파일을 함께 바꿔야 하면 나누지 않는다). 아니면 한 팀으로 둔다: 팀 하나에 모든 review 조건. 팀은 ${task.maxTeams ?? DEFAULT_MAX_TEAMS}개 이하. review 조건이 하나도 없으면(검사 조건만) 나누지 않고 conditions가 빈 팀 하나로 둔다.`,
+  `서로 기다리지 않고 따로 구현할 수 있을 때만 나눈다(다른 팀의 결과가 있어야 시작할 수 있거나 같은 함수·모듈의 내용을 함께 바꿔야 하면 나누지 않는다). 아니면 한 팀으로 둔다: 팀 하나에 모든 review 조건. 사용자가 작업 파일에 나누기를 원한다고 적었으면, 따로 구현할 수 있는 한 나눈다. 팀은 ${task.maxTeams ?? DEFAULT_MAX_TEAMS}개 이하. review 조건이 하나도 없으면(검사 조건만) 나누지 않고 conditions가 빈 팀 하나로 둔다.`,
+  '공용 파일(변경 기록·README·목록·설정처럼 기능마다 한두 줄씩 더하는 파일)을 여러 팀이 고치는 것은 나누지 않을 이유가 아니다: 앱이 줄 단위로 합치고, 같은 줄이 부딪치면 구현 담당이 양쪽을 살려 해결한다. 이런 파일은 어느 팀의 files에도 넣지 않고 계획의 files에만 적는다.',
   'name은 짧은 이름(공백·\':\' 없이, 예: api, ui), conditions는 그 팀이 맡을 review 조건 id(모든 review 조건이 정확히 한 팀에, check 조건은 넣지 않는다 — 모든 팀이 검사 명령을 돌린다), files는 그 팀이 바꿀 파일·폴더(두 팀의 파일이 겹치면 안 된다), why는 이렇게 나눈 이유(한국어). 어기면 형식 오류로 돌려보낸다.',
 ];
 
@@ -485,6 +493,7 @@ function teamPart(team, role) {
     `## 팀 ${team.name} (팀 ${team.count}개가 동시에 일한다)`,
     `이 작업은 승인된 계획대로 팀 ${team.count}개로 나뉘어, 팀마다 자기 격리 사본에서 동시에 진행된다. 너는 팀 ${team.name}의 ${who}다. 위 완료 조건은 이 팀이 맡은 review 조건과 모든 팀이 함께 보는 check 조건뿐이다.`,
     `이 팀이 바꿀 파일: ${files(team.files)}`,
+    '승인된 계획의 바꿀 파일 중 어느 팀에도 없는 것은 공용 파일이다: 이 팀의 조건에 필요한 줄만 더하거나 고친다(다른 팀 몫은 그 팀이 쓰고 앱이 합친다. 다른 팀 몫이 없다고 지적하지 않는다).',
     '다른 팀이 맡은 것 (고치지도 판정하지도 않는다. 지적의 condition은 위 조건 id만 쓰고 다른 팀 조건이면 범위 밖(null)으로 낸다. 모든 팀이 끝나면 앱이 합쳐 전체를 다시 검증한다):',
     ...(team.others.length ? team.others.map((o) => `- 팀 ${o.name}: 조건 ${o.conditions.map((c) => `${c.id} ${c.text}`).join(' / ') || '(없음)'} · 파일 ${files(o.files)}`) : ['(없음)']),
   ];
@@ -626,7 +635,7 @@ const SUM_KIND = { search: '검색', read: '읽기', edit: '수정', run: '실�
 const digestLine = (x) =>
   `${hhmm(x.t)} ${SUM_KIND[x.kind] || x.kind} ${x.target}${x.desc ? ` — ${x.desc}` : ''}${x.fail ? ` ✗ ${x.fail}` : ''}${x.out ? ` → ${x.out}` : ''}`;
 
-const SUM_ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', rev1: '검증1', rev2: '검증2', med: '중재' };
+const SUM_ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', rev1: '검증1', rev2: '검증2', med: '중재', resolve: '합치기 충돌 해결' };
 
 /** 문자열을 UTF-8 n바이트 이하로 자른다(글자 경계, 잘랐으면 끝에 …) */
 function clipBytes(s, n) {
@@ -672,7 +681,7 @@ function fitPrev(prev, budget) {
  * 조건 설명과 직전 요약을 나머지에 맞춰 줄인다. 새 활동은 들어갈 만큼 최신 것부터 넣고 오래된 것은 버린다(버린 수를 적는다)
  */
 export function buildSumPrompt({ task, round, attempt = 1, role, call, items = [], prev = null, max = SUM_INPUT_MAX }) {
-  const work = role === 'impl' || role === 'fix';
+  const work = WORK_ROLE(role);
   const who = `${round ? `${round}회차 ` : ''}${SUM_ROLE_KO[role] || role} 에이전트(호출 #${call})`;
   const intro = [
     `[logpose role=sum round=${round} attempt=${attempt}]`,

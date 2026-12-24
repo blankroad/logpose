@@ -417,7 +417,7 @@ export function teamCards(d) {
     const where = t.status === 'RUNNING' && t.calls?.length ? `${t.stage} 중` : t.round ? `${t.round}회차` : '시작 전';
     const blocked = t.blocked ? `<div class="tblock small">${tag(t.blocked.label || '막힘', 'bad')} ${esc(cut(t.blocked.reason, 200))}</div>` : '';
     return `<section class="teamcard ${tone}" data-team="${esc(t.name)}" aria-label="팀 ${esc(t.name)}"><div class="th"><b>팀 ${esc(t.name)}</b>${tag(t.statusText, tone)}<span class="push"></span><span class="small sub">${esc(money(t.usd))}</span></div>
-<div class="small">${esc(where)}${t.status === 'RUNNING' && t.elapsedMs != null ? ` ${tickC(t.elapsedMs)}` : ''}</div><div class="tnow" title="${esc(t.summary || t.now)}">${esc(t.summary || t.now)}</div>
+<div class="small">${esc(where)}${t.status === 'RUNNING' && t.elapsedMs != null ? ` ${tickC(t.elapsedMs)}` : ''}</div>${t.summary ? `<div class="tnow" title="${esc(t.summary)}">${esc(t.summary)}</div>` : ''}
 <div class="small sub">조건 충족 ${t.met} / ${t.total} · ${esc(t.conditions.join(' '))}</div>${blocked}</section>`;
   };
   const m = d.merge;

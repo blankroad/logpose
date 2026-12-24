@@ -145,6 +145,9 @@ class Stop extends Error {
 const blockErr = (code, reason, extra = {}) => new Stop('BLOCKED', { code, label: BLOCK_LABELS[code], reason, ...extra });
 
 // resolve: 팀 결과를 합칠 때 충돌을 해결하는 구현 역할(구현 설정으로 부른다, 반환 형식도 구현과 같다)
+/** 팀 루프가 멈춘 사유 (막힘 신호가 아니면 앱 내부 오류) */
+const teamBlocked = (e) => (e instanceof Stop ? e.blocked : { code: 'error', label: BLOCK_LABELS.error, reason: e?.stack || String(e) });
+
 const WORK = (role) => role === 'impl' || role === 'fix' || role === 'resolve';
 const LINT = (role) => role === 'lint' || role === 'lintStart';
 const slot = (role) => (WORK(role) ? 'work' : role);
@@ -951,11 +954,20 @@ class Runner {
     // 팀이 끝나는 대로 결과를 기록한다(다른 팀이 도는 동안에도 화면에 그 팀이 끝났다고 보이게)
     const rs = await Promise.allSettled(
       this.teamRunners.map((R) =>
-        R.loop().then((v) => {
-          R.team.outcome = v;
-          this.save();
-          return v;
-        }),
+        R.loop().then(
+          (v) => {
+            R.team.outcome = v;
+            this.save();
+            return v;
+          },
+          (e) => {
+            if (!(e instanceof Stop && e.status === 'ABORTED')) {
+              R.team.blocked = teamBlocked(e);
+              this.save();
+            }
+            throw e;
+          },
+        ),
       ),
     );
     let aborted = false;
@@ -968,7 +980,7 @@ class Runner {
       }
       const e = r.reason;
       if (e instanceof Stop && e.status === 'ABORTED') aborted = true;
-      else t.blocked = e instanceof Stop ? e.blocked : { code: 'error', label: BLOCK_LABELS.error, reason: e?.stack || String(e) };
+      else t.blocked = teamBlocked(e);
     });
     this.save();
     // 프로세스가 사라진 것을 확인하지 못한 팀(reap)이 있으면 중단(ABORTED)보다 먼저: 사본을 쓰는 프로세스가 남았을 수 있어 막힘으로 둔다
@@ -1159,7 +1171,7 @@ export function limitHistory(dir, exceptId) {
       continue;
     }
     // 객체가 아닌 항목(null 등)은 그대로 넘긴다: suggestLimits가 깨진 항목으로 세어 뺀다
-    const pick = (c) => (c && typeof c === 'object' && !Array.isArray(c) ? { role: c.role, kind: c.kind, model: c.model, usd: c.usd, startedAt: c.startedAt, endedAt: c.endedAt, round: c.round, status: c.status } : c);
+    const pick = (c) => (c && typeof c === 'object' && !Array.isArray(c) ? { role: c.role, kind: c.kind, model: c.model, usd: c.usd, startedAt: c.startedAt, endedAt: c.endedAt, round: c.round, status: c.status, ...(c.team ? { team: c.team } : {}) } : c);
     tasks.push({ id, calls: st.calls.map(pick) });
   }
   return { tasks, broken };

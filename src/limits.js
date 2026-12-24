@@ -96,7 +96,7 @@ export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0, 
       continue;
     }
     const avg = costed.reduce((s, c) => s + c.usd, 0) / costed.length;
-    const roundsSeen = new Set(same.map((c) => `${c.task}:${c.round}`)).size;
+    const roundsSeen = new Set(same.map((c) => `${c.task}:${c.team ?? ''}:${c.round}`)).size;
     const per = Math.max(1, num1(same.length / Math.max(1, roundsSeen)));
     const share = avg * per * rounds * USD_MARGIN;
     total += share;

@@ -146,7 +146,7 @@ test('C1: 작업 파일 maxTeams — 양의 정수만, 적으면 작업에 기�
   assert.equal(validateTask(teamTask(repo)).task.maxTeams, undefined, '적지 않으면 기록하지 않는다(기본 3)');
   const p = buildPrompt('plan', { task: { ...validateTask(teamTask(repo, { maxTeams: 2 })).task, nonScope: [] }, round: 0 });
   assert.match(p, /서로 기다리지 않고 따로 구현할 수 있을 때만 나눈다/);
-  assert.match(p, /아니면 한 팀으로 둔다: 팀 하나에 모든 review 조건\. 팀은 2개 이하/);
+  assert.match(p, /아니면 한 팀으로 둔다: 팀 하나에 모든 review 조건\..* 팀은 2개 이하/);
   assert.match(p, /teams\(\[\{name, conditions, files, why\}\]\)/);
   assert.match(buildPrompt('plan', { task: { ...validateTask(teamTask(repo)).task, nonScope: [] }, round: 0 }), /팀은 3개 이하/);
 });
@@ -1097,4 +1097,86 @@ test('F8·C1: 팀 파일 경로는 저장소 기준으로 정규화해 비교한
     const r = res(fa, fb);
     assert.equal(r.ok, true, `${fa} · ${fb}: ${JSON.stringify(r.errors)}`);
   }
+});
+
+test('C1: 공용 파일은 나누지 않을 이유가 아니다 — 계획 지시문과 겹침 오류가 공용 파일을 팀의 files에서 빼라고, 팀 지시문은 자기 줄만 더하라고 한다', () => {
+  const p = buildPrompt('plan', { task: { ...teamTask('/r'), nonScope: [] }, round: 0 });
+  assert.match(p, /공용 파일\(변경 기록·README/);
+  assert.match(p, /나누기를 원한다고 적었으면/);
+  const r = validateResult('plan', planOk({ teams: [{ ...TEAMS[0], files: ['a.txt', 'CHANGELOG.md'] }, { ...TEAMS[1], files: ['b.txt', 'CHANGELOG.md'] }] }), { task: { conditions: COND } });
+  assert.match(r.errors.join('\n'), /공용 파일이면 어느 팀의 files에도 넣지 않고/);
+  const team = { name: 'a', conditions: ['C1'], files: ['a.txt'], count: 2, others: [{ name: 'b', conditions: [{ id: 'C2', text: 'b 기능' }], files: ['b.txt'] }] };
+  assert.match(buildPrompt('impl', { task: { ...teamTask('/r'), nonScope: [] }, round: 1, team }), /어느 팀에도 없는 것은 공용 파일이다/);
+});
+
+test('F9·C1: 대소문자만 다른 경로와 와일드카드의 상위 폴더도 겹침이다', () => {
+  const errs = (fa, fb) => validateResult('plan', planOk({ teams: [{ ...TEAMS[0], files: fa }, { ...TEAMS[1], files: fb }] }), { task: { conditions: COND } }).errors?.join('\n') ?? '';
+  assert.match(errs(['src/A.js'], ['src/a.js']), /파일이 겹침 \(src\/A\.js · src\/a\.js\)/);
+  assert.match(errs(['SRC'], ['src/a.js']), /파일이 겹침/);
+  assert.match(errs(['src/**'], ['src/git.js']), /파일이 겹침 \(src · src\/git\.js\)/);
+  assert.match(errs(['src/*.js'], ['src/git.js']), /파일이 겹침/);
+  assert.match(errs(['**/*.js'], ['src/git.js']), /파일이 겹침/);
+  assert.equal(errs(['src/ui/**'], ['src/api/**']), '');
+});
+
+test('F10·C4: mergeTrees — 한 팀은 본문, 다른 팀은 실행 권한만 바꾸면 어느 순서로 합쳐도 새 본문과 100755가 남는다', { skip: process.platform === 'win32' }, () => {
+  for (const flip of [false, true]) {
+    const repo = makeRepo(path.join(tmpdir(), 'repo'));
+    const f = path.join(repo, 'run.sh');
+    fs.writeFileSync(f, 'echo 1\n');
+    const base = G.snapshot(repo);
+    fs.writeFileSync(f, 'echo 2\n');
+    const body = G.snapshot(repo);
+    fs.writeFileSync(f, 'echo 1\n');
+    fs.chmodSync(f, 0o755);
+    const mode = G.snapshot(repo);
+    fs.chmodSync(f, 0o644);
+    const teams = [{ name: 'a', tree: body }, { name: 'b', tree: mode }];
+    const m = G.mergeTrees(repo, base, flip ? teams.reverse() : teams);
+    assert.deepEqual(m.conflicts, []);
+    G.stagePaths(repo, ['run.sh']);
+    const tree = G.snapshot(repo);
+    assert.match(git(repo, 'ls-tree', tree, 'run.sh'), /^100755 /, `순서 ${flip}`);
+    assert.equal(fs.readFileSync(f, 'utf8'), 'echo 2\n');
+  }
+});
+
+test('F11·C5: 폴더를 파일로 바꾼 결과가 이미 쓰인 사본에 다시 합쳐도 실패하지 않는다', () => {
+  const repo = makeRepo(path.join(tmpdir(), 'repo'));
+  fs.mkdirSync(path.join(repo, 'config'));
+  fs.writeFileSync(path.join(repo, 'config', 'ui.txt'), 'x\n');
+  const base = G.snapshot(repo);
+  fs.rmSync(path.join(repo, 'config'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'config'), 'all\n');
+  const a = G.snapshot(repo);
+  G.mergeTrees(repo, base, [{ name: 'a', tree: a }]);
+  G.mergeTrees(repo, base, [{ name: 'a', tree: a }]);
+  assert.equal(fs.readFileSync(path.join(repo, 'config'), 'utf8'), 'all\n');
+});
+
+test('C5·C7: 한 팀이 막히면 다른 팀이 도는 동안에도 그 팀은 막힘으로 기록된다', async () => {
+  const root = tmpdir();
+  const repo = makeRepo(path.join(root, 'repo'));
+  const env = setupFake(root, scenario({ 'impl:a': { result: { ...implOk('막힘'), blocked: true, blockedReason: '열쇠 없음' } }, 'impl:b': { result: implOk('b 구현'), write: { 'b.txt': 'b\n' }, sleepMs: 1500 } }));
+  const dataDir = env.LOGPOSE_DATA;
+  const { id } = E.createTask(teamTask(repo), { dataDir });
+  await E.runTask(id, { dataDir });
+  E.approveTask(id, {}, { dataDir });
+  const p = E.runTask(id, { dataDir });
+  const st = await waitFor(() => {
+    const s = load(dataDir, id);
+    return s.teams?.find((t) => t.name === 'a').blocked ? s : null;
+  });
+  assert.equal(st.status, 'RUNNING');
+  assert.ok(st.calls.some((c) => c.team === 'b' && c.status === 'running'), 'b는 아직 돈다');
+  const ta = V.taskDetail(st).teams.find((t) => t.name === 'a');
+  assert.match(JSON.stringify(ta), /막힘|BLOCKED/);
+  assert.equal((await p).status, 'BLOCKED');
+});
+
+test('C2: 지난 팀 작업의 회차는 팀마다 따로 센다 — 회차당 호출 수가 팀 수만큼 부풀지 않는다', () => {
+  const call = (team, role) => ({ role, kind: 'claude', model: 'm', usd: 1, startedAt: '2026-01-01T00:00:00Z', endedAt: '2026-01-01T00:01:00Z', round: 1, status: 'ok', ...(team ? { team } : {}) });
+  const task = { roles: { impl: { kind: 'claude', model: 'm' } }, limits: {}, limitsFixed: [] };
+  const s = suggestLimits({ task, plan: { rounds: 1, size: 'small' }, history: { tasks: [{ id: 'T-1', calls: [call('a', 'impl'), call('b', 'impl'), call(null, 'resolve'), call(null, 'fix')] }] } });
+  assert.match(s.maxUsd.basis, /× 1회\/회차/);
 });
