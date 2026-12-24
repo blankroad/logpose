@@ -13,6 +13,8 @@ export const OPTIONAL_ROLES = ['plan', 'sum'];
 export const DEFAULT_LIMITS = { maxRounds: 3, maxUsd: 5, callTimeoutMin: 20 };
 /** 조건의 짧은 이름(선택 필드 name) 최대 글자 수: 진행 중 화면 오른쪽 조건 목록의 한 줄 */
 export const NAME_MAX = 30;
+/** 계획이 나눌 수 있는 팀 수의 기본 상한 (작업 파일 maxTeams로 바꾼다) */
+export const DEFAULT_MAX_TEAMS = 3;
 
 const isStr = (v) => typeof v === 'string' && v.trim() !== '';
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
@@ -132,10 +134,31 @@ export function validateTask(raw, { cwd = process.cwd() } = {}) {
     else goal = raw.goal.trim();
   }
 
+  // 팀 수 상한(선택): 계획이 작업을 나눌 수 있는 최대 팀 수. 적으면 양의 정수. 적은 값만 기록한다(없으면 기본 DEFAULT_MAX_TEAMS — 이전 작업 기록과 모양이 같게)
+  let maxTeams = null;
+  if (raw.maxTeams !== undefined) {
+    if (!Number.isInteger(raw.maxTeams) || raw.maxTeams < 1) err('maxTeams', `양의 정수여야 함 (${JSON.stringify(raw.maxTeams)})`);
+    else maxTeams = raw.maxTeams;
+  }
+
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
     errors: [],
-    task: { title: raw.title, repo, purpose: raw.purpose, ...(goal ? { goal } : {}), conditions, nonScope, owned: raw.owned, check: raw.check, ...(lint ? { lint } : {}), roles, limits, ...(planStage ? { plan: true, limitsFixed: fixed } : {}) },
+    task: {
+      title: raw.title,
+      repo,
+      purpose: raw.purpose,
+      ...(goal ? { goal } : {}),
+      conditions,
+      nonScope,
+      owned: raw.owned,
+      check: raw.check,
+      ...(lint ? { lint } : {}),
+      roles,
+      limits,
+      ...(planStage ? { plan: true, limitsFixed: fixed } : {}),
+      ...(maxTeams ? { maxTeams } : {}),
+    },
   };
 }

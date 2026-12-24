@@ -5,10 +5,11 @@
 //   create <작업 파일.json | ->   작업 만들기 (POST /api/tasks) → 작업 id
 //   wait <id> [--timeout 초]      RUNNING이 끝나거나 멈출 때(PLANNED·READY·LIMIT·BLOCKED·ABORTED·DONE)까지 기다린 뒤 status <id>
 //                                시간 초과는 종료 코드 2 (실패 아님, 다시 건다). 기본 3600초, 확인 간격 --interval 초(기본 5)
-//   approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]…
+//   approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]… [--one-team]
 //                                PLANNED 작업의 계획을 승인하고 1회차 구현 시작 (적지 않은 한도는 제안값, 고정 한도는 바꿀 수 없음,
 //                                --goal을 주면 그 글이 확정 목표, 없으면 계획의 목표. --answer는 계획의 질문 순서대로 질문마다 하나,
-//                                답 없는 질문은 --answer "" — 개수가 질문 수와 다르면 서버가 거부)
+//                                답 없는 질문은 --answer "" — 개수가 질문 수와 다르면 서버가 거부.
+//                                계획이 팀을 나눴으면 기본은 팀대로 동시에, --one-team이면 한 팀으로(한도 제안도 한 팀 기준))
 //   abort <id>                   중단 (RUNNING·PLANNED·BLOCKED)
 //   retry <id> [--usd x] [--min m]
 //                                BLOCKED 작업을 막힌 단계부터 다시. --usd·--min을 주면 비용 한도·호출 시간을 그 값으로 올린 뒤
@@ -39,7 +40,7 @@ const RETRY_FLAGS = new Map([
   ['--usd', 'maxUsd'],
   ['--min', 'callTimeoutMin'],
 ]);
-const USAGE_APPROVE = 'lp approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]…';
+const USAGE_APPROVE = 'lp approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]…'; // 팀을 나눈 계획만 [--one-team] (상태 출력의 동작 줄에)
 const USAGE_RETRY = 'lp retry <id> [--usd x] [--min m]';
 function parseArgs(raw, flags) {
   const args = [];
@@ -76,6 +77,15 @@ function parseArgs(raw, flags) {
 let parsed = parseArgs(process.argv.slice(2), LIMIT_FLAGS);
 if (parsed.args[0] === 'retry') parsed = parseArgs(process.argv.slice(2), RETRY_FLAGS);
 else if (parsed.args[0] !== 'approve') parsed = parseArgs(process.argv.slice(2), null);
+// approve --one-team: 값 없는 옵션 (계획이 나눈 팀을 한 팀으로 돌려 승인). --answer 값으로 쓰인 것은 옵션이 아니다
+let oneTeam = false;
+if (parsed.args[0] === 'approve') {
+  const i = parsed.args.indexOf('--one-team');
+  if (i >= 0) {
+    oneTeam = true;
+    parsed.args.splice(i, 1);
+  }
+}
 const { args, port } = parsed;
 const { goal: goalFlag, answer: answerFlags, ...approveFlags } = parsed.limitFlags;
 const approveMissing = parsed.limitMissing;
@@ -163,15 +173,20 @@ const JUDGE = { met: '✓', unmet: '✗', unknown: '?' };
 const judge = (v) => (v == null ? '·' : JUDGE[v] || v);
 const ROLE = { plan: '계획', impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
 const screen = (id) => (id ? `${base}/#/${id}` : base);
+// 진행 단계 글: 계획 | 팀 단계 | 합치기 | 전체 검증 n/m회차 (팀이 없는 작업은 계획 또는 n/m회차 — 지금과 같다)
+const PHASE = { plan: '계획', teams: '팀 단계', merge: '합치기' };
+const TEAM_PHASE = { teams: '팀마다 동시에 회차를 도는 중', merge: '팀 결과를 합치는 중', all: '팀 결과를 합친 뒤 전체 검증' };
+const phaseText = (d) => (d.phase === 'all' ? `전체 검증 ${d.round}/${d.maxRounds}회차` : PHASE[d.phase] ?? `${d.round}/${d.maxRounds}회차`);
 
 /** 줄바꿈(과 그 앞뒤 공백)을 공백 하나로: 여러 줄 오류 메시지도 한 줄에 */
 const oneLine = (s) => String(s ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
 /** 정리 기록 한 줄: '지움: … · 남김: what (이유)'. 항목명·이유의 줄바꿈은 공백으로 */
 const cleanedText = (c) => `${c.removed?.length ? `지움: ${c.removed.map(oneLine).join(', ')}` : '지운 것 없음'}${c.kept?.length ? ` · 남김: ${c.kept.map((k) => `${oneLine(k.what)} (${oneLine(k.reason)})`).join(', ')}` : ''}`;
 
+let teamsOf = false; // 보이는 작업의 계획이 팀을 나눴나 (승인 동작 줄에 --one-team)
 function actionLine(id, a) {
   if (a.op === 'import') return `lp import ${id} ${a.mode}`;
-  if (a.op === 'approve') return `lp approve ${id} [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]…`;
+  if (a.op === 'approve') return `lp approve ${id} [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]…${teamsOf ? ' [--one-team]' : ''}`;
   return `lp ${a.op} ${id}`;
 }
 
@@ -195,6 +210,11 @@ function showPlan(d) {
   // 질문 번호: 승인 때 --answer를 이 순서대로 하나씩 (답 없는 질문은 --answer "")
   if (p.questions.length) out.push('', `질문 ${p.questions.length}건 (승인 전에 사용자에게 묻는다. 답은 lp approve --answer "…"를 이 순서대로)`, ...p.questions.map((q, i) => `${i + 1}. ${q}`));
   if (p.split) out.push('', `나누기 제안: ${p.split}`);
+  // 팀 나누기 (둘 이상의 팀일 때만): 팀마다 조건·파일·이유. 승인은 그대로(팀대로 동시에) 또는 --one-team(한 팀으로)
+  if (d.plan.teams?.length) {
+    out.push('', `팀 ${d.plan.teams.length}개로 나눔 (그대로 승인하면 팀마다 자기 사본에서 동시에 돌고, 앱이 합쳐 전체를 다시 검증한다 · 한 팀으로 돌리려면 lp approve --one-team)`);
+    out.push(table(['팀', '조건', '파일', '이유'], d.plan.teams.map((t) => [t.name, t.conditions.join(', '), t.files.join(', ') || '-', one(t.why)])));
+  }
   out.push('', '고른 설계:', p.approach);
   out.push('', '버린 대안:', ...p.alternatives.map((a) => `- ${a.shape} — ${a.whyNot}`));
   out.push('', `바꿀 파일 (${p.files.length}):`, ...(p.files.length ? p.files.map((f) => `- ${f.path}${f.why ? ` — ${f.why}` : ''}`) : ['(없음)']));
@@ -202,21 +222,24 @@ function showPlan(d) {
   for (const x of p.steps) out.push(`- [${x.conditions.join(', ')}] 바꿀 것: ${x.change}`, `  확인: ${x.verify}`);
   out.push('', '위험:', ...(p.risks.length ? p.risks.map((r) => `- ${r}`) : ['(없음)']));
   const sg = d.plan.suggestion || {};
-  out.push('', '한도 제안');
-  out.push(table(['한도', '값', '근거'], LIMIT.map(([k, label, f]) => [label, sg[k] ? `${f(sg[k].value)}${sg[k].fixed ? ' (고정)' : ''}` : f(d.task.limits[k]), sg[k] ? (sg[k].fixed ? '작업 파일에 고정' : sg[k].basis) : '-'])));
+  const limitTable = (s) => table(['한도', '값', '근거'], LIMIT.map(([k, label, f]) => [label, s[k] ? `${f(s[k].value)}${s[k].fixed ? ' (고정)' : ''}` : f(d.task.limits[k]), s[k] ? (s[k].fixed ? '작업 파일에 고정' : s[k].basis) : '-']));
+  out.push('', d.plan.teams?.length ? `한도 제안 (팀 ${d.plan.teams.length}개대로)` : '한도 제안');
+  out.push(limitTable(sg));
+  if (d.plan.teams?.length && d.plan.suggestionOne) out.push('', '한도 제안 (한 팀으로: --one-team)', limitTable(d.plan.suggestionOne));
   return out;
 }
 
 /** 작업 상세 → 터미널 글: 머리, 완료 조건 표, 남은 것 두 목록, 지적, 할 수 있는 동작 */
 function show(d) {
   const out = [];
+  teamsOf = !!d.plan?.teams?.length;
   const h = d.headline || {};
   out.push(`${d.id} · ${d.statusText} · ${d.title}`);
   out.push(`목적: ${d.task.purpose}`);
   if (d.goal) out.push(`목표: ${one(d.goal.text)}`);
   // 비용: 합계는 진행 요약 비용 포함, 요약에 쓴 금액은 따로 (요약 비용이 없으면 지금과 같다)
   const sumCost = d.sumUsd > 0 ? ` (요약 $${d.sumUsd.toFixed(2)})` : '';
-  out.push(`저장소: ${d.origin} · ${d.phase === 'plan' ? '계획' : `${d.round}/${d.maxRounds}회차`} · 비용 ${money(d.usd, d.usdUnknown)}${sumCost} / 한도 $${d.task.limits.maxUsd} · 경과 ${dur(d.elapsedMs)}`);
+  out.push(`저장소: ${d.origin} · ${phaseText(d)} · 비용 ${money(d.usd, d.usdUnknown)}${sumCost} / 한도 $${d.task.limits.maxUsd} · 경과 ${dur(d.elapsedMs)}`);
   out.push(`화면: ${screen(d.id)}`);
   if (d.blocked) out.push(`막힌 사유: [${d.blocked.label}] ${d.blocked.reason}${d.blocked.files?.length ? ` (${d.blocked.files.join(', ')})` : ''}`);
   if (d.cleaned) out.push(`정리함: ${d.cleaned.at} — ${cleanedText(d.cleaned)}`);
@@ -231,6 +254,13 @@ function show(d) {
     }
   }
   if (h.next) out.push(`다음: ${h.next}`);
+  // 팀으로 나눠 도는 작업: 팀마다 상태·회차·지금·맡은 조건 충족·비용 (팀이 없는 작업은 이 절이 없다)
+  if (d.teams?.length) {
+    out.push('', `팀 ${d.teams.length}개 — ${TEAM_PHASE[d.phase] || ''}`);
+    out.push(table(['팀', '상태', '회차', '지금', '조건 충족', '비용', '맡은 조건'], d.teams.map((t) => [t.name, t.statusText, t.round || '-', one(t.summary ? `${t.now} — ${t.summary}` : t.now), `${t.met}/${t.total}`, money(t.usd), t.conditions.join(', ')])));
+    for (const t of d.teams.filter((x) => x.blocked)) out.push(`팀 ${t.name} 막힘: [${t.blocked.label}] ${t.blocked.reason}`);
+    if (d.merge) out.push(`합치기: 호출 #${d.merge.call} · ${d.merge.conflicts.length ? `충돌 ${d.merge.conflicts.length}파일 (${d.merge.conflicts.map((x) => x.path).join(', ')})${d.merge.resolve ? ` → 충돌 해결 호출 #${d.merge.resolve}` : ''}` : '충돌 없음'}`);
+  }
   // 린트 관문(작업에 lint가 있을 때만): 마지막 린트 결과 한 줄
   if (d.status === 'PLANNED') out.push(...showPlan(d));
   else if (d.plan?.approvedAt) out.push(`계획: ${d.plan.approvedAt} 승인 — 한도 ${LIMIT.map(([k, , f]) => f(d.plan.limits[k])).join(' · ')} (호출 #${d.plan.call})`);
@@ -282,7 +312,7 @@ function show(d) {
   const acts = (h.actions || []).map((a) => actionLine(d.id, a));
   out.push('', acts.length ? `할 수 있는 동작 (사용자 확인 뒤): ${acts.join(' | ')}` : '할 수 있는 동작: 없음');
   if (d.status === 'RUNNING') out.push(`진행 중 — 기다리려면 lp wait ${d.id}`);
-  if (d.status === 'PLANNED') out.push(`계획 승인 대기 — 목표·방향·하지 않을 것과 계획 요약, 질문, 한도 제안을 사용자에게 보이고, 목표·답·한도와 승인을 받은 뒤에만 lp approve ${d.id} (목표를 고치면 --goal "…", 질문의 답은 --answer "…"를 질문 순서대로)`);
+  if (d.status === 'PLANNED') out.push(`계획 승인 대기 — 목표·방향·하지 않을 것과 계획 요약, 질문, 한도 제안을 사용자에게 보이고, 목표·답·한도와 승인을 받은 뒤에만 lp approve ${d.id} (목표를 고치면 --goal "…", 질문의 답은 --answer "…"를 질문 순서대로${teamsOf ? ', 팀 나누기는 그대로 또는 한 팀으로 --one-team — 비용은 팀 수만큼 는다' : ''})`);
   return out.join('\n');
 }
 
@@ -316,7 +346,7 @@ switch (cmd) {
     console.log(`서버: ${base} (응답함)`);
     console.log(
       tasks.length
-        ? table(['작업', '상태', '회차', '조건 충족', '비용', '경과', '제목'], tasks.map((t) => [t.id, t.cleaned ? `${t.statusText} · 정리함` : t.statusText, t.phase === 'plan' ? '계획' : `${t.round}/${t.maxRounds}`, `${t.met}/${t.total}`, money(t.usd, t.usdUnknown), dur(t.elapsedMs), t.title]))
+        ? table(['작업', '상태', '회차', '조건 충족', '비용', '경과', '제목'], tasks.map((t) => [t.id, t.cleaned ? `${t.statusText} · 정리함` : t.statusText, t.phase === 'plan' || t.phase === 'teams' || t.phase === 'merge' ? PHASE[t.phase] : `${t.round}/${t.maxRounds}`, `${t.met}/${t.total}`, money(t.usd, t.usdUnknown), dur(t.elapsedMs), t.title]))
         : '(작업 없음)',
     );
     break;
@@ -336,7 +366,8 @@ switch (cmd) {
         console.log(show(d));
         break;
       }
-      const now = `${d.round}회차 · ${d.headline?.waiting || d.statusText}`;
+      // 팀 작업은 단계(팀 단계·합치기·전체 검증)와 팀마다의 지금 (headline.waiting에 팀별 문구)
+      const now = `${d.teams?.length ? phaseText(d) : `${d.round}회차`} · ${d.headline?.waiting || d.statusText}`;
       if (now !== last) console.log(`[${clock()}] ${now}`);
       last = now;
       if (Date.now() > end) {
@@ -360,9 +391,10 @@ switch (cmd) {
     }
     if (goalFlag !== undefined && !goalFlag.trim()) die(`--goal이 비어 있음\n사용법: ${USAGE_APPROVE}`);
     // 답의 개수·형식은 서버(엔진)가 검사하고 거부 사유를 그대로 보인다
-    const body = { limits, ...(goalFlag !== undefined ? { goal: goalFlag } : {}), ...(answerFlags ? { answers: answerFlags } : {}) };
+    const body = { limits, ...(goalFlag !== undefined ? { goal: goalFlag } : {}), ...(answerFlags ? { answers: answerFlags } : {}), ...(oneTeam ? { teams: 'one' } : {}) };
     const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/approve`, body);
-    console.log(`${id} 승인 — 한도 ${LIMIT.map(([k, , f]) => f(r.limits[k])).join(' · ')}, 1회차 구현 시작 (${r.status}) — lp wait ${id}`);
+    const start = r.teams === 'plan' && r.teamCount > 1 ? `팀 ${r.teamCount}개가 동시에 1회차 구현 시작` : r.teams === 'one' ? '한 팀으로 1회차 구현 시작' : '1회차 구현 시작';
+    console.log(`${id} 승인 — 한도 ${LIMIT.map(([k, , f]) => f(r.limits[k])).join(' · ')}, ${start} (${r.status}) — lp wait ${id}`);
     if (r.goal) console.log(`목표: ${one(r.goal)}`);
     break;
   }

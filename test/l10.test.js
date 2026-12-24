@@ -136,7 +136,7 @@ test('C2: codex 계획 호출은 read-only 샌드박스', async () => {
 
 test('C2: 계획 반환 검증 — 없는 조건 id·빠진 조건·회차 범위·빈 대안은 형식 오류', () => {
   const task = { conditions: ['C1', 'C2'].map((id) => ({ id, text: id, verify: 'review' })) };
-  const ok = planOk({ steps: [{ conditions: ['C1', 'C2'], change: 'x', verify: 'y' }] });
+  const ok = planOk({ steps: [{ conditions: ['C1', 'C2'], change: 'x', verify: 'y' }], teams: [{ name: 'main', conditions: ['C1', 'C2'], files: [], why: '' }] });
   assert.equal(validateResult('plan', ok, { task }).ok, true);
   const errs = (o) => validateResult('plan', o, { task }).errors?.join('\n') ?? '';
   assert.match(errs({ ...ok, steps: [{ conditions: ['C1'], change: 'x', verify: 'y' }] }), /조건 C2를 다루는 단계가 없음/);
@@ -646,7 +646,7 @@ test('F4·C6: 회차를 2→4로 고치고 작업 정보를 펼친 뒤 다시 �
   assert.match(app, /R\.aside\(S\.detail, \{ open: S\.open, edits: S\.limitEdits \}\)/);
   assert.match(app, /S\.limitEdits = R\.editLimit\(S\.limitEdits, S\.detail\.id, el\.dataset\.limit, el\.value\)/);
   assert.match(app, /const body = R\.approveBody\(S\.detail, S\.limitEdits\)/);
-  assert.match(app, /body: \{ limits: body\.limits, goal: body\.goal(, answers: body\.answers)? \} \}\);\n\s+S\.limitEdits = R\.afterApprove\(S\.limitEdits, id\);/);
+  assert.match(app, /body: \{ limits: body\.limits, goal: body\.goal(, answers: body\.answers)?(, teams: body\.teams)? \} \}\);\n\s+S\.limitEdits = R\.afterApprove\(S\.limitEdits, id\);/);
   assert.match(app, /S\.detail = null;\n\s+S\.limitEdits = null;/);
   assert.doesNotMatch(app, /querySelectorAll\('#aside \[data-limit\]'\)/, '승인 값을 DOM에서 다시 읽지 않는다');
 });

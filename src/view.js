@@ -32,7 +32,7 @@ function labeled(label, sep, brief, full) {
 }
 const same = (s) => ({ brief: s, full: s });
 
-export const ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)' };
+export const ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)', merge: '합치기', resolve: '충돌 해결' };
 export const STATUS_KO = { PLANNED: '계획 승인 대기', RUNNING: '진행 중', READY: '통합 준비됨', LIMIT: '한도 도달', BLOCKED: '막힘', ABORTED: '중단됨', DONE: '가져옴' };
 export const NOW_KO = {
   pending: '중재 전',
@@ -51,7 +51,7 @@ export const GOAL_IMPACT_KO = { breaks: '목표를 깨뜨림', minor: '작음', 
 const JUDGE_KO = { met: '충족', unmet: '미충족', unknown: '판정 없음' };
 const RECHECK_KO = { fixed: '고쳐짐', unfixed: '고쳐지지 않음', unknown: '확인 못 함' };
 
-const WORK = (role) => role === 'impl' || role === 'fix';
+const WORK = (role) => role === 'impl' || role === 'fix' || role === 'resolve';
 const REV = (role) => role === 'rev1' || role === 'rev2';
 const LINT = (role) => role === 'lint' || role === 'lintStart';
 
@@ -143,10 +143,12 @@ export function listItem(saved, now = Date.now()) {
     status: st.status,
     statusText: statusText(st),
     // code: 막힌 사유 코드(budget·timeout 등 — 화면이 비용 한도로 막힌 작업에 한도 올리기 칸을 보인다)
-    blocked: st.blocked?.label ? { code: st.blocked.code ?? null, label: st.blocked.label, reason: st.blocked.reason } : null,
+    // 팀으로 도는 작업의 막힘은 teams(막힌 팀별 { name, code, label, reason, round, role })도 함께 (팀 없는 작업은 지금 그대로)
+    blocked: st.blocked?.label ? { code: st.blocked.code ?? null, label: st.blocked.label, reason: st.blocked.reason, ...(st.blocked.teams ? { teams: st.blocked.teams } : {}) } : null,
     round: o.round,
-    // 계획 단계: 계획 단계가 있는 작업이 아직 1회차를 열지 않았으면 'plan' (목록·단계 띠가 '계획'으로 보인다), 아니면 null
-    phase: st.task.plan && !st.rounds.length ? 'plan' : null,
+    // 계획 단계: 계획 단계가 있는 작업이 아직 1회차를 열지 않았으면 'plan' (목록·단계 띠가 '계획'으로 보인다), 아니면 null.
+    // 팀으로 나눠 도는 작업은 teams(팀 단계) | merge(합치기) | all(합친 뒤 전체 검증)
+    phase: D.teamPhase(st) ?? (st.task.plan && !st.rounds.length ? 'plan' : null),
     maxRounds: st.task.limits.maxRounds,
     met: c.met,
     checking: c.checking,
@@ -166,7 +168,7 @@ export function listItem(saved, now = Date.now()) {
 }
 
 /** 호출이 도는 사본 루트: 시작 상태 린트는 시작 상태 사본(store.lintStartDir: 격리 사본 옆 `<id>.lint-start`), 그 밖은 격리 사본 */
-export const callRoot = (st, c) => (c.role === 'lintStart' ? `${st.workspace}.lint-start` : st.workspace);
+export const callRoot = (st, c) => (c.role === 'lintStart' ? `${st.workspace}.lint-start` : c.team ? (st.teams?.find((t) => t.name === c.team)?.workspace ?? st.workspace) : st.workspace);
 
 const runningCalls = (st) => st.calls.filter((c) => c.status === 'running').sort((a, b) => a.n - b.n);
 
@@ -184,7 +186,13 @@ export function headline(st, opts = {}) {
   return { waits: [same(h.waiting)], ...h };
 }
 
-const DOING = { plan: '계획 중', impl: '구현 중', fix: '수정 중', check: '검사 명령 실행 중', lint: '린트 실행 중', lintStart: '시작 상태 린트 실행 중', rev: '판정 중', med: '중재 중' };
+const DOING = { plan: '계획 중', impl: '구현 중', fix: '수정 중', check: '검사 명령 실행 중', lint: '린트 실행 중', lintStart: '시작 상태 린트 실행 중', rev: '판정 중', med: '중재 중', merge: '팀 결과 합치는 중', resolve: '합치기 충돌 해결 중' };
+
+/** 팀 이름 → 그 팀의 보기 (없으면 작업 그대로) */
+const teamOf = (st, name) => {
+  const t = st.teams?.find((x) => x.name === name);
+  return t ? D.teamView(st, t) : st;
+};
 
 /**
  * 화면·lp status에 보일 진행 요약: 그 호출의 최신 요약 시도가 실패(시간 초과·형식 오류·건너뜀 포함)했으면 null — 지난 요약을 지금 문구로 내보내지 않는다.
@@ -203,19 +211,23 @@ const shownSummary = (c) => (c.sumError ? null : (c.summary ?? null));
 function liveLines(st, { now = Date.now(), live = {} } = {}) {
   const groups = [];
   for (const c of runningCalls(st)) {
-    const g = REV(c.role) && groups.find((x) => x.kind === 'rev' && x.round === c.round);
+    // 팀 작업: 같은 팀·같은 회차의 검증1·2만 한 줄로 묶는다
+    const g = REV(c.role) && groups.find((x) => x.kind === 'rev' && x.round === c.round && x.team === (c.team ?? null));
     if (g) g.calls.push(c);
-    else groups.push({ kind: REV(c.role) ? 'rev' : c.role, round: c.round, calls: [c] });
+    else groups.push({ kind: REV(c.role) ? 'rev' : c.role, round: c.round, team: c.team ?? null, calls: [c] });
   }
   return groups.map((g) => {
     let doing = DOING[g.kind] || '진행 중';
     if (g.kind === 'med') {
-      const round = roundOf(st, g.round);
+      const v = g.team ? teamOf(st, g.team) : st;
+      const round = roundOf(v, g.round);
       const n = ['rev1', 'rev2'].reduce((s, k) => s + (resultOf(st, round?.[k])?.findings.length || 0), 0);
       doing = `${doing} · 지적 ${n}건`;
     }
     const roles = g.calls.map((c) => c.role);
-    const text = g.kind === 'rev' ? `${roles.map((r) => ROLE_KO[r]).join('·')} ${doing}` : doing;
+    const base = g.kind === 'rev' ? `${roles.map((r) => ROLE_KO[r]).join('·')} ${doing}` : doing;
+    // 팀 호출이면 줄 앞에 팀 이름 (팀이 없는 작업은 지금과 같다)
+    const text = g.team ? `팀 ${g.team} · ${base}` : base;
     const calls = g.calls.map((c) => {
       // 경과는 호출마다 그 호출의 시작 시각 기준 (같은 줄에 묶여도 따로 센다)
       const t0 = Date.parse(c.startedAt);
@@ -232,7 +244,7 @@ function liveLines(st, { now = Date.now(), live = {} } = {}) {
     });
     // 줄의 경과: 호출이 하나면 그 호출의 경과, 여럿이면 null(호출마다 calls[].elapsedMs)
     const elapsedMs = calls.length === 1 ? calls[0].elapsedMs : null;
-    return { text, doing, roles, round: g.round, elapsedMs, calls };
+    return { text, doing, roles, round: g.round, elapsedMs, calls, ...(g.team ? { team: g.team } : {}) };
   });
 }
 
@@ -284,8 +296,41 @@ const RAISE_HINT = {
   timeout: (st) => `호출 시간을 늘려 이어 가려면 lp retry ${st.id} --min m — 지금 ${st.task.limits.callTimeoutMin}분보다 크게`,
 };
 
-function headlineText(st) {
+/**
+ * 팀 단계·합치기 중의 진행 문구: 팀마다 '팀 a 2회차 구현 중' 또는 끝난 상태. → { waiting, waits, next } | null(그 밖)
+ */
+function teamRunning(st) {
+  const phase = D.teamPhase(st);
+  if (phase === 'teams') {
+    const ws = st.teams.map((t) => `팀 ${t.name} ${teamNow(st, t)}`);
+    return { waiting: ws.join(' · '), waits: ws.map(same), next: `모든 팀의 회차가 끝나면 팀 결과 합치기 → 전체 검사·검증1·검증2·중재 (팀 ${st.teams.length}개)` };
+  }
+  if (phase === 'merge') {
+    const r = st.calls.some((c) => c.role === 'resolve' && c.status === 'running');
+    const w = r ? '충돌 해결(구현)이 반환 대기' : '팀 결과 합치는 중';
+    return { waiting: w, waits: [same(w)], next: '합친 결과로 전체 검사 → 검증1·검증2 → 중재' };
+  }
+  return null;
+}
+
+/** 팀 하나의 지금 한 줄: '2회차 구현 중' | '통합 준비됨' | '한도 도달' | '막힘 · 사유' | '대기' */
+function teamNow(st, t) {
+  if (t.outcome) return STATUS_KO[t.outcome];
+  if (t.blocked) return `막힘 · ${t.blocked.label || '사유 미상'}`;
+  const run = runningCalls(st).filter((c) => c.team === t.name);
+  if (run.length) return `${run[0].round}회차 ${run.map((c) => ROLE_KO[c.role] || c.role).join('·')} 중`;
+  return st.status === 'RUNNING' ? `${t.rounds.at(-1)?.n ?? 1}회차 다음 단계 준비 중` : '대기';
+}
+
+function headlineText(saved) {
+  // 팀 작업: 팀 단계·합치기 중이면 팀 문구, 그 뒤(전체 검증)는 팀 호출을 뺀 보기로 지금과 같은 문구
+  const tr = saved.status === 'RUNNING' ? teamRunning(saved) : null;
+  const st = D.mainView(saved);
   const c = counts(st);
+  if (tr) {
+    const summary = `완료 조건 ${c.total}개 중 충족 ${c.met} · 확인 중 ${c.checking} · 미충족 ${c.unmet}`;
+    return { tone: 'run', summary, ...tr };
+  }
   const summary = `완료 조건 ${c.total}개 중 충족 ${c.met} · 확인 중 ${c.checking} · 미충족 ${c.unmet}`;
   const max = st.task.limits.maxRounds;
   const cur = st.rounds.at(-1) || null;
@@ -598,6 +643,7 @@ export function callBrief(c) {
   if (c.status !== 'ok') return CALL_KO[c.status] || c.status;
   const r = c.result || {};
   if (c.role === 'plan') return `단계 ${(r.steps || []).length} · 파일 ${(r.files || []).length} · 규모 ${SIZE_KO[r.size] || r.size} · 예상 ${r.rounds}회차`;
+  if (c.role === 'merge') return `파일 ${(r.changedFiles || []).length} · ${(r.conflicts || []).length ? `충돌 ${r.conflicts.length}` : '충돌 없음'}`;
   if (WORK(c.role)) return `파일 ${(r.changedFiles || []).length} · 시험 ${(r.tests || []).length}`;
   if (c.role === 'check') return r.pass ? '통과' : `실패 (exit ${r.exit})`;
   if (c.role === 'lintStart') return `시작 상태 위반 ${r.total ?? 0}`;
@@ -622,7 +668,7 @@ function callDigest(c) {
   const r = c.result;
   if (!r || c.role === 'check' || LINT(c.role)) return null;
   if (c.role === 'plan') return { say: pair(`규모 ${SIZE_KO[r.size] || r.size} · 예상 ${r.rounds}회차`, r.approach) };
-  if (WORK(c.role)) return { say: pair(r.brief, r.summary), files: r.changedFiles || [], tests: r.tests || [], outOfScope: (r.outOfScope || []).map((x) => pair(null, x)) };
+  if (WORK(c.role) || c.role === 'merge') return { say: pair(r.brief, r.summary), files: r.changedFiles || [], tests: r.tests || [], outOfScope: (r.outOfScope || []).map((x) => pair(null, x)) };
   if (REV(c.role)) {
     return {
       verdict: r.verdict,
@@ -646,7 +692,7 @@ export function callSummary(st, c, { home = os.homedir() } = {}) {
 }
 
 /** 목록용 호출 한 줄 (프로세스 정보·반환 본문 제외) */
-function callRow(st, c) {
+export function callRow(st, c) {
   const role = st.task.roles[WORK(c.role) ? 'impl' : c.role];
   return {
     n: c.n,
@@ -668,6 +714,8 @@ function callRow(st, c) {
     brief: callBrief(c),
     // 호출이 도는 사본 루트: 화면이 셸 로그(검사·린트 출력)의 사본 경로를 상대 경로로 보인다 (원문 로그는 그대로)
     root: callRoot(st, c),
+    // 팀 단계 호출이면 팀 이름 (팀이 없는 작업·팀 밖 호출은 null)
+    team: c.team ?? null,
   };
 }
 
@@ -724,6 +772,11 @@ export function planView(st) {
     notGoals: p.notGoals ?? [],
     // 승인 때 받은 계획 질문의 답(질문과 같은 순서, '' = 답 없음). 승인 전·이전 기록은 null
     answers: p.answers ?? null,
+    // 팀 나누기: 계획이 둘 이상의 팀으로 나눴을 때만 [{ name, conditions, files, why }] (한 팀·이전 기록은 null),
+    // 한 팀으로 승인할 때의 한도 제안, 승인 때 고른 것 plan | one (승인 전·나누지 않은 계획은 null)
+    teams: (p.result?.teams?.length ?? 0) > 1 ? p.result.teams : null,
+    suggestionOne: p.suggestionOne ?? null,
+    teamsChoice: p.teams ?? null,
   };
 }
 
@@ -739,16 +792,61 @@ export function condNotes(st) {
   return { call: c.n, at: c.summary.at ?? null, items };
 }
 
+/**
+ * 팀 행: [{ name, conditions, files, why, workspace, status(READY|LIMIT|BLOCKED|RUNNING|ABORTED|WAIT), statusText, round, stage(지금 단계 글), now(지금 한 줄),
+ *   summary(진행 중 호출의 진행 요약 now | null), calls:[진행 중 호출 번호], met, total(맡은 review 조건 수), usd, blocked }]
+ */
+export function teamRows(st, { now = Date.now() } = {}) {
+  const costs = D.teamCosts(st);
+  return st.teams.map((t) => {
+    const v = D.teamView(st, t);
+    const cur = t.rounds.at(-1);
+    const rows = cur ? cur.snapshot || D.conditionRound(v, cur.n) : [];
+    const met = rows.filter((r) => r.verify === 'review' && r.status === 'met').length;
+    const run = runningCalls(st).filter((c) => c.team === t.name);
+    const status = t.outcome || (t.blocked ? 'BLOCKED' : st.status === 'RUNNING' ? 'RUNNING' : st.status === 'ABORTED' ? 'ABORTED' : 'WAIT');
+    const summary = run.map(shownSummary).find((x) => x?.now)?.now ?? null;
+    const stage = run.length ? `${run[0].round}회차 ${run.map((c) => ROLE_KO[c.role] || c.role).join('·')}` : cur ? `${cur.n}회차` : '시작 전';
+    const t0 = run.length ? Math.min(...run.map((c) => Date.parse(c.startedAt)).filter(Number.isFinite)) : NaN;
+    return {
+      name: t.name,
+      conditions: t.conditions,
+      files: t.files,
+      why: t.why,
+      workspace: t.workspace,
+      status,
+      statusText: status === 'WAIT' ? '대기' : STATUS_KO[status] || status,
+      round: cur?.n ?? 0,
+      stage,
+      now: teamNow(st, t),
+      summary,
+      calls: run.map((c) => c.n),
+      elapsedMs: Number.isFinite(t0) ? Math.max(0, now - t0) : null,
+      met,
+      total: t.conditions.length,
+      usd: costs.teams.find((x) => x.name === t.name)?.usd ?? 0,
+      blocked: t.blocked ?? null,
+    };
+  });
+}
+
 /** 상세: 목록 한 줄 + 작업 파일·호출·조건·지적·회차·남은 것·지금 남은 것·변경 파일. home: 이 기기의 홈(화면이 셸 로그 경로를 ~로) */
 export function taskDetail(saved, { changes: given = null, now = Date.now(), live = {}, home = os.homedir() } = {}) {
   const st = withoutOldBlock(saved);
+  // 팀 작업: 조건·회차·남은 것은 합친 뒤 전체 검증(팀 호출을 뺀 보기)으로, 팀마다의 진행은 teams에. 팀이 없는 작업은 mv === st
+  const mv = D.mainView(st);
   // { unavailable: 안내 }: 정리로 격리 사본을 지워 변경 목록을 볼 수 없음 (바뀐 파일을 모르는 것과 같게 다룬다)
   const unavailable = given?.unavailable ?? null;
   const changes = unavailable ? null : given;
   const fc = fileConditions(st);
   const files = (changes?.files || []).map((f) => ({ ...f, conditions: [...(fc.get(f.path) || [])].sort() }));
-  const left = D.remaining(st);
-  const conditions = conditionRows(st, changes);
+  const left = D.remaining(mv);
+  const owner = new Map((st.teams || []).flatMap((t) => t.conditions.map((id) => [id, t.name])));
+  const conditions = st.teams?.length ? conditionRows(mv, changes).map((r) => ({ ...r, team: owner.get(r.id) ?? null })) : conditionRows(st, changes);
+  // 지적: 팀 단계의 지적(id에 팀 이름, team)과 전체 검증의 지적(team null)
+  const findings = st.teams?.length
+    ? [...st.teams.flatMap((t) => findingRows(D.teamView(st, t)).map((f) => ({ ...f, team: t.name, sourceLabel: `팀 ${t.name} ${f.sourceLabel}`, refRound: `팀 ${t.name} ${f.refRound}` }))), ...findingRows(mv).map((f) => ({ ...f, team: null }))]
+    : findingRows(st);
   return {
     ...listItem(st, now),
     // from: 가져오기 전 상태(READY | LIMIT). 이전 기록은 마지막 회차 결과로 채운다
@@ -762,8 +860,12 @@ export function taskDetail(saved, { changes: given = null, now = Date.now(), liv
     running: runningCalls(st).map((c) => c.role),
     calls: st.calls.map((c) => callRow(st, c)),
     conditions,
-    findings: findingRows(st),
-    rounds: roundRows(st),
+    findings,
+    rounds: roundRows(mv),
+    // 팀으로 나눠 도는 작업만: 팀마다 이름·상태·회차·지금 하는 일·맡은 조건 충족 수·비용 (팀이 없으면 null)
+    teams: st.teams?.length ? teamRows(st, { now }) : null,
+    // 합치기 기록 { call, conflicts:[{ path, kind, teams }], at, resolve(충돌 해결 호출 번호|null) } | null
+    merge: st.merge ? { ...st.merge, resolve: st.rounds[0]?.work != null && st.rounds[0].work !== st.merge.call ? st.rounds[0].work : null } : null,
     remaining: { ...left, toReady: { ...left.toReady, openFixes: left.toReady.openFixes.map(withSay) }, outside: left.outside.map(withSay) },
     lint: lintSummary(st),
     plan: planView(st),

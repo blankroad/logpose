@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { runAgent } from './agents.js';
-import { conditionRound, goalOf, spentUsd } from './derive.js';
+import { conditionRound, goalOf, scopedTask, spentUsd, teamView } from './derive.js';
 import { approveLimits, suggestLimits } from './limits.js';
 import { compareLint, violationLines } from './lint.js';
 import * as G from './git.js';
@@ -130,6 +130,7 @@ export const BLOCK_LABELS = {
   check: '검사 명령 실행 불가',
   lint: '린트 명령 실행 불가',
   reap: '중단 정리 실패',
+  team: '팀 막힘',
   error: '오류',
 };
 
@@ -143,7 +144,8 @@ class Stop extends Error {
 }
 const blockErr = (code, reason, extra = {}) => new Stop('BLOCKED', { code, label: BLOCK_LABELS[code], reason, ...extra });
 
-const WORK = (role) => role === 'impl' || role === 'fix';
+// resolve: 팀 결과를 합칠 때 충돌을 해결하는 구현 역할(구현 설정으로 부른다, 반환 형식도 구현과 같다)
+const WORK = (role) => role === 'impl' || role === 'fix' || role === 'resolve';
 const LINT = (role) => role === 'lint' || role === 'lintStart';
 const slot = (role) => (WORK(role) ? 'work' : role);
 
@@ -153,9 +155,14 @@ class Runner {
    * base: 상대 실행 파일 경로를 풀 서버 기준 폴더, sumTiming: 진행 요약 간격 { gapMs, firstMs, pollMs, timeoutMs } (시험 전용 — 서버는 넘기지 않아 기본 60초 이상),
    * sumRun: 진행 요약 실행 함수(시험 전용 가짜 — 기본 runAgent)
    */
-  constructor(dir, st, signal, { platform = process.platform, env = process.env, ops = null, life = null, base = process.cwd(), sumTiming = null, sumRun = null } = {}) {
+  constructor(dir, st, signal, { platform = process.platform, env = process.env, ops = null, life = null, base = process.cwd(), sumTiming = null, sumRun = null } = {}, { team = null } = {}) {
     this.dir = dir;
     this.st = st;
+    // 범위: 팀 Runner는 그 팀의 사본·회차·맡은 조건에서 같은 회차 루프를 돈다. 팀이 없으면(null) 작업 전체(지금과 같다).
+    // 상태 기록(st)·호출 기록·중단 신호·비용 합계는 모든 Runner가 함께 쓴다
+    this.team = team;
+    this.opts = { platform, env, ops, life, base, sumTiming, sumRun };
+    this.teamRunners = [];
     this.signal = signal;
     this.timeoutMs = st.task.limits.callTimeoutMin * 60_000;
     this.platform = platform;
@@ -173,6 +180,31 @@ class Runner {
     return this.platform === 'win32';
   }
 
+  /** 이 Runner의 회차 배열: 팀이면 그 팀의 회차, 아니면 작업의 회차 */
+  get rounds() {
+    return this.team ? this.team.rounds : this.st.rounds;
+  }
+
+  /** 이 Runner가 일하는 사본: 팀이면 팀 사본, 아니면 격리 사본 */
+  get ws() {
+    return this.team ? this.team.workspace : this.st.workspace;
+  }
+
+  /** 이 Runner가 맡은 작업: 팀이면 맡은 review 조건과 모든 check 조건(린트 없음), 아니면 작업 그대로 */
+  get task() {
+    return this.team ? scopedTask(this.st.task, this.team) : this.st.task;
+  }
+
+  /** 판정 계산에 쓸 상태 보기 (팀이면 그 팀 것만) */
+  view() {
+    return this.team ? teamView(this.st, this.team) : this.st;
+  }
+
+  /** 팀으로 나눠 도는 작업의 작업 전체 Runner인가 */
+  teamMode() {
+    return !this.team && !!this.st.teams?.length;
+  }
+
   /** runProcess·정리 함수에 넘길 플랫폼 인수 (POSIX는 빈 객체: 지금 그대로) */
   procOpts() {
     return this.win ? { platform: this.platform, ...(this.ops ? { ops: this.ops } : {}) } : {};
@@ -186,7 +218,7 @@ class Runner {
   /** 서버 종료로 멈춤: BLOCKED(재시작으로 끊김). 다시 시도하면 그 단계부터 이어 간다 */
   shutdownStop(c = null, round = null) {
     const what = c ? `: 진행 중이던 호출 ${c.n}(${c.role})을 끝내고 결과를 쓰지 않음` : '';
-    return blockErr('restart', `서버 종료로 끊김${what} (다시 시도하면 이 단계부터 이어 간다)`, { round: round?.n ?? c?.round ?? this.st.rounds.at(-1)?.n ?? null, role: c?.role ?? null });
+    return blockErr('restart', `서버 종료로 끊김${what} (다시 시도하면 이 단계부터 이어 간다)`, { round: round?.n ?? c?.round ?? this.rounds.at(-1)?.n ?? null, role: c?.role ?? null });
   }
 
   /** 서버 종료 중이면 새 호출을 시작하지 않고 멈춘다 */
@@ -201,7 +233,7 @@ class Runner {
   async preflight() {
     if (this.win) await this.recheckUnreaped();
     const g = gitBashFor(this.st.task, { platform: this.platform, env: this.env });
-    if (g?.error) throw blockErr('agent', g.error, { round: this.st.rounds.at(-1)?.n ?? null, role: null });
+    if (g?.error) throw blockErr('agent', g.error, { round: this.rounds.at(-1)?.n ?? null, role: null });
     this.gitBash = g?.path ?? null;
   }
 
@@ -267,6 +299,7 @@ class Runner {
       pgid: null,
       error: null,
       result: null,
+      ...(this.team ? { team: this.team.name } : {}),
     };
     this.st.calls.push(c);
     this.save();
@@ -290,24 +323,35 @@ class Runner {
     const { st } = this;
     if (st.plan?.call == null) await this.agentStep({ n: 0 }, 'plan');
     const spent = spentUsd(st);
-    st.plan.suggestion = suggestLimits({ task: st.task, plan: st.plan.result, history: limitHistory(this.dir, st.id), spent });
+    const history = limitHistory(this.dir, st.id);
+    st.plan.suggestion = suggestLimits({ task: st.task, plan: st.plan.result, history, spent });
+    // 팀이 둘 이상이면 한 팀으로 돌려 승인할 때의 제안도 함께 (승인 화면·lp approve --one-team)
+    if ((st.plan.result?.teams?.length ?? 0) > 1) st.plan.suggestionOne = suggestLimits({ task: st.task, plan: st.plan.result, history, spent, teams: 1 });
+    else delete st.plan.suggestionOne;
     this.save();
     return 'PLANNED';
   }
 
   async loop() {
-    const { st } = this;
     this.checkShutdown();
-    await this.preflight();
-    if (this.planning()) {
+    // 팀 Runner는 작업 전체 Runner가 한 사전 검사(Git Bash·사라짐 미확인 호출)를 이어 받는다
+    if (!this.team) await this.preflight();
+    if (!this.team && this.planning()) {
       this.checkAbort();
       return this.planStep();
     }
+    // 팀 단계: 끝나지 않은 팀들이 동시에 자기 회차를 돈다. 모두 끝나야(READY·LIMIT) 합치기·전체 검증으로 넘어간다
+    if (this.teamMode()) await this.runTeams();
+    const lint = this.task.lint;
     for (;;) {
       this.checkAbort();
-      let round = st.rounds.at(-1);
+      let round = this.rounds.at(-1);
       if (!round) round = this.openRound(1);
-      if (round.work == null) await this.agentStep(round, round.n === 1 ? 'impl' : 'fix');
+      if (round.work == null) {
+        // 팀 작업의 전체 검증 1회차는 구현 대신 팀 결과 합치기(충돌이 있으면 해결)
+        if (round.n === 1 && this.teamMode()) await this.mergeStep(round);
+        else await this.agentStep(round, round.n === 1 ? 'impl' : 'fix');
+      }
       else if (round.check == null) await this.checkStep(round);
       else if (round.rev1 == null || round.rev2 == null) await this.reviewers(round);
       else if (round.med == null) await this.agentStep(round, 'med');
@@ -315,7 +359,7 @@ class Runner {
         const med = this.result(round.med);
         const left = med.decisions.filter((d) => d.decision === 'fix').length + med.fixes.length;
         let lintLeft = 0;
-        if (!left && st.task.lint) {
+        if (!left && lint) {
           // 린트 관문: 중재가 고칠 것을 남기지 않은 회차만. 새 위반이 있으면 다음 회차 수정이 그 줄을 고칠 항목으로 받는다
           if (round.lint == null) {
             await this.lintStep(round);
@@ -327,7 +371,7 @@ class Runner {
           round.outcome = 'READY';
           return 'READY';
         }
-        if (round.n >= st.task.limits.maxRounds) {
+        if (round.n >= this.st.task.limits.maxRounds) {
           round.outcome = 'LIMIT';
           return 'LIMIT';
         }
@@ -340,7 +384,7 @@ class Runner {
 
   openRound(n) {
     const r = { n, work: null, check: null, rev1: null, rev2: null, med: null, tree: null, snapshot: null, outcome: null, endedAt: null };
-    this.st.rounds.push(r);
+    this.rounds.push(r);
     this.save();
     return r;
   }
@@ -362,29 +406,63 @@ class Runner {
 
   context(round, role) {
     const { st } = this;
-    const ctx = { task: st.task, round: round.n, platform: this.platform };
+    const rounds = this.rounds;
+    const ctx = { task: this.task, round: round.n, platform: this.platform };
+    if (this.team) ctx.team = this.teamCtx();
     // 확정 목표: 구현·수정·검증·중재 지시문 맨 앞과 반환 검사의 기준 (없으면 지금과 같다)
     const goal = role === 'plan' ? null : goalOf(st);
     if (goal) ctx.goal = goal;
     // 승인된 계획: 구현·수정 지시문에 계획, 검증 지시문에 계획의 파일 목록
     // 구현·수정 지시문은 계획의 질문과 승인 때 받은 답(plan.answers)을 짝으로 넣는다
-    if (st.plan?.approvedAt && ['impl', 'fix', 'rev1', 'rev2'].includes(role)) ctx.plan = { ...st.plan.result, answers: st.plan.answers ?? [] };
+    if (st.plan?.approvedAt && ['impl', 'fix', 'rev1', 'rev2', 'resolve'].includes(role)) ctx.plan = { ...st.plan.result, answers: st.plan.answers ?? [] };
+    if (role === 'resolve') ctx.merge = { conflicts: st.merge.conflicts, teams: this.result(st.merge.call)?.teams || [] };
     if (role === 'fix') {
-      const prev = st.rounds[round.n - 2];
+      const prev = rounds[round.n - 2];
       ctx.fixes = this.result(prev.med).fixes;
       ctx.lintNew = prev.lint != null ? this.result(prev.lint).new : [];
-      if (ctx.lintNew.length) ctx.lintCommand = st.task.lint;
+      if (ctx.lintNew.length) ctx.lintCommand = this.task.lint;
     }
     if (role === 'rev1' || role === 'rev2' || role === 'med') ctx.check = this.result(round.check);
     if (role === 'rev1' || role === 'rev2') {
       ctx.work = this.result(round.work);
       // 지난 회차 수정 항목: 검증이 항목마다 재확인(rechecks)을 낸다
-      ctx.prevFixes = round.n > 1 ? this.result(st.rounds[round.n - 2].med)?.fixes || [] : [];
-      const cur = G.snapshot(st.workspace);
-      ctx.changed = G.changes(st.workspace, st.base.startTree, cur).map((c) => `${c.status} ${c.path}`);
+      // 팀 작업의 전체 검증 1회차: 회차 한도에 닿은 팀의 남은 수정('팀:id')을 재확인한다
+      ctx.prevFixes = round.n > 1 ? this.result(rounds[round.n - 2].med)?.fixes || [] : this.carried();
+      const cur = G.snapshot(this.ws);
+      ctx.changed = G.changes(this.ws, st.base.startTree, cur).map((c) => `${c.status} ${c.path}`);
     }
-    if (role === 'med') ctx.reviews = { rev1: this.result(round.rev1), rev2: this.result(round.rev2) };
+    if (role === 'med') {
+      ctx.reviews = { rev1: this.result(round.rev1), rev2: this.result(round.rev2) };
+      if (round.n === 1) ctx.carried = this.carried();
+    }
     return ctx;
+  }
+
+  /** 팀 지시문의 팀 절: 이 팀이 맡은 것과 다른 팀이 맡은 조건(문장)·파일 */
+  teamCtx() {
+    const { st, team } = this;
+    const text = new Map(st.task.conditions.map((c) => [c.id, c.text]));
+    return {
+      name: team.name,
+      conditions: team.conditions,
+      files: team.files,
+      count: st.teams.length,
+      others: st.teams.filter((t) => t !== team).map((t) => ({ name: t.name, conditions: t.conditions.map((id) => ({ id, text: text.get(id) ?? '' })), files: t.files })),
+    };
+  }
+
+  /**
+   * 팀 단계에서 남은 수정: 회차 한도(LIMIT)로 끝난 팀의 마지막 중재 수정 항목. id는 '팀이름:수정id'.
+   * 팀 작업의 전체 검증 1회차(합친 결과)만 쓴다. 그 밖은 []
+   */
+  carried() {
+    if (!this.teamMode()) return [];
+    return this.st.teams
+      .filter((t) => t.outcome === 'LIMIT')
+      .flatMap((t) => {
+        const last = t.rounds.filter((r) => r.med != null).at(-1);
+        return (this.result(last?.med)?.fixes || []).map((f) => ({ ...f, id: `${t.name}:${f.id}` }));
+      });
   }
 
   /** 에이전트 호출 하나 (형식 오류면 한 번 다시) */
@@ -393,7 +471,8 @@ class Runner {
     const cfg = st.task.roles[WORK(role) ? 'impl' : role];
     const base = this.context(round, role);
     const vctx = {
-      task: st.task,
+      task: this.task,
+      ...(this.team ? { idPrefix: `${this.team.name}:` } : {}),
       round: round.n,
       reviewer: role === 'rev2' ? 2 : 1,
       findings: role === 'med' ? [...base.reviews.rev1.findings, ...base.reviews.rev2.findings] : [],
@@ -422,7 +501,7 @@ class Runner {
           role,
           model: cfg.model,
           effort: cfg.effort,
-          cwd: st.workspace,
+          cwd: this.ws,
           prompt,
           schema: schemaFor(role, vctx),
           files: { log: this.file(c.n, 'log'), schema: this.file(c.n, 'schema.json'), out: this.file(c.n, 'out.txt') },
@@ -442,7 +521,12 @@ class Runner {
       // 계획: 정상 종료·비정상 종료·시간 초과 모두 사본 변경을 먼저 본다(바뀌었으면 그 사유가 우선). 중단은 기준이 남아 다시 시도 때 잡힌다
       if (preTree && !r.aborted) this.planWrote(c, preTree, r);
       this.afterProcess(c, r, round, role);
-      const v = r.output === undefined ? { ok: false, errors: [`반환을 JSON으로 해석할 수 없음: ${String(r.raw).slice(0, 300)}`] } : validateResult(role, r.output, vctx);
+      let v = r.output === undefined ? { ok: false, errors: [`반환을 JSON으로 해석할 수 없음: ${String(r.raw).slice(0, 300)}`] } : validateResult(role, r.output, vctx);
+      // 충돌 해결: 반환이 맞아도 충돌 파일에 표식이 남았으면 형식 오류처럼 한 번 다시 부른다
+      if (v.ok && role === 'resolve' && !v.value.blocked) {
+        const left = G.conflictMarked(this.ws, st.merge.conflicts.map((x) => x.path));
+        if (left.length) v = { ok: false, errors: [`충돌 표식(<<<<<<< · >>>>>>>)이 남은 파일: ${left.join(', ')} — 표식을 모두 없애고 양쪽 의도를 살려 고친다`] };
+      }
       if (!v.ok) {
         c.status = 'invalid';
         c.error = v.errors.join('; ');
@@ -489,7 +573,7 @@ class Runner {
         round: round.n,
         cfg,
         logFile: this.file(c.n, 'log'),
-        root: this.st.workspace,
+        root: this.ws,
         files: (k) => ({ log: this.file(c.n, `sum${k}.log`), schema: this.file(c.n, `sum${k}.schema.json`), out: this.file(c.n, `sum${k}.out.txt`), prompt: this.file(c.n, `sum${k}.prompt.txt`) }),
         save: () => this.save(),
         addCost: (usd) => this.addSumCost(c, usd),
@@ -559,7 +643,9 @@ class Runner {
       return;
     }
     round[slot(role)] = c.n;
-    if (WORK(role)) round.tree = G.snapshot(this.st.workspace);
+    // 충돌 해결 뒤: 합친 경로 중 남은 파일·사라진 경로를 index에 다시 반영 (무시 규칙에 걸린 채택 파일도 스냅숏에 남게)
+    if (role === 'resolve') G.stagePaths(this.ws, [...(this.result(this.st.merge.call)?.changedFiles || []), ...this.st.merge.conflicts.map((x) => x.path)]);
+    if (WORK(role)) round.tree = G.snapshot(this.ws);
     if (role === 'med') this.endRound(round);
   }
 
@@ -627,7 +713,7 @@ class Runner {
 
   endRound(round) {
     round.endedAt = now();
-    round.snapshot = conditionRound(this.st, round.n);
+    round.snapshot = conditionRound(this.view(), round.n);
   }
 
   /**
@@ -719,9 +805,9 @@ class Runner {
    */
   treeDrift(round) {
     try {
-      const cur = G.snapshot(this.st.workspace);
+      const cur = G.snapshot(this.ws);
       if (cur === round.tree) return null;
-      return { files: changeList(this.st.workspace, round.tree, cur) };
+      return { files: changeList(this.ws, round.tree, cur) };
     } catch (e) {
       return { error: e.message };
     }
@@ -826,12 +912,133 @@ class Runner {
 
   async checkStep(round) {
     const { st } = this;
-    const { c, p } = await this.shellCall(round, 'check', st.task.check, st.workspace, '검사 명령');
+    const { c, p } = await this.shellCall(round, 'check', st.task.check, this.ws, '검사 명령');
     c.result = { exit: p.code, pass: p.code === 0, tail: p.tail.slice(-2000) };
     fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify(c.result, null, 2));
     round.check = c.n;
     // 검증은 검사 뒤의 격리 사본을 본다: 가져오기 대상 회차 트리도 그 상태로
-    round.tree = G.snapshot(st.workspace);
+    round.tree = G.snapshot(this.ws);
+    this.save();
+  }
+
+  // ───────────── 팀 ─────────────
+
+  /**
+   * 팀 단계: 끝나지 않은 팀(outcome 없음)마다 팀 Runner를 만들어 같은 회차 루프를 동시에 돌린다(한 팀이 막혀도 다른 팀은 끝까지).
+   * 팀 사본은 처음 돌 때 시작 상태(refs/logpose/start)에서 만든다. 끝난 팀은 다시 돌지 않는다(다시 시도는 막힌 팀만 그 회차 칸부터).
+   * 중단이면 ABORTED, 막힌 팀이 있으면 모두 끝난 뒤 BLOCKED(막힌 팀의 사유가 모두 같은 종류면 그 종류, 아니면 team) — blocked.teams에 팀별 사유
+   */
+  async runTeams() {
+    const { st } = this;
+    const todo = st.teams.filter((t) => t.outcome !== 'READY' && t.outcome !== 'LIMIT');
+    if (!todo.length) return;
+    for (const t of todo) {
+      t.blocked = null;
+      if (!t.rounds.length || !fs.existsSync(t.workspace)) {
+        try {
+          G.checkoutCopy(st.workspace, t.workspace, 'refs/logpose/start', st.base.commit);
+        } catch (e) {
+          throw blockErr('error', `팀 ${t.name}의 사본을 만들 수 없음: ${e.message}`, { round: null, role: null });
+        }
+      }
+    }
+    this.save();
+    this.teamRunners = todo.map((t) => {
+      const R = new Runner(this.dir, st, this.signal, this.opts, { team: t });
+      R.gitBash = this.gitBash;
+      return R;
+    });
+    // 팀이 끝나는 대로 결과를 기록한다(다른 팀이 도는 동안에도 화면에 그 팀이 끝났다고 보이게)
+    const rs = await Promise.allSettled(
+      this.teamRunners.map((R) =>
+        R.loop().then((v) => {
+          R.team.outcome = v;
+          this.save();
+          return v;
+        }),
+      ),
+    );
+    let aborted = false;
+    rs.forEach((r, i) => {
+      const t = todo[i];
+      if (r.status === 'fulfilled') {
+        t.outcome = r.value;
+        t.blocked = null;
+        return;
+      }
+      const e = r.reason;
+      if (e instanceof Stop && e.status === 'ABORTED') aborted = true;
+      else t.blocked = e instanceof Stop ? e.blocked : { code: 'error', label: BLOCK_LABELS.error, reason: e?.stack || String(e) };
+    });
+    this.save();
+    // 프로세스가 사라진 것을 확인하지 못한 팀(reap)이 있으면 중단(ABORTED)보다 먼저: 사본을 쓰는 프로세스가 남았을 수 있어 막힘으로 둔다
+    const reaps = st.teams.filter((t) => t.blocked?.code === 'reap');
+    if (aborted && !reaps.length) throw new Stop('ABORTED');
+    const bad = aborted ? reaps : st.teams.filter((t) => t.blocked);
+    if (!bad.length) return;
+    const codes = new Set(bad.map((t) => t.blocked.code));
+    const code = codes.size === 1 ? [...codes][0] : 'team';
+    const done = st.teams.filter((t) => t.outcome).map((t) => t.name);
+    const head = aborted ? `중단했지만 팀 ${bad.map((t) => t.name).join(', ')}의 프로세스 정리를 확인하지 못함` : `팀 ${bad.map((t) => t.name).join(', ')} 막힘`;
+    const reason = `${head} — ${bad.map((t) => `${t.name}: [${t.blocked.label}] ${t.blocked.reason}`).join(' / ')}${done.length ? ` (끝난 팀 ${done.join(', ')}은 다시 돌지 않음)` : ''}. 다시 시도하면 막힌 팀만 막힌 단계부터 이어 간다`;
+    throw blockErr(code, reason, { round: null, role: null, teams: bad.map((t) => ({ name: t.name, code: t.blocked.code, label: t.blocked.label, reason: t.blocked.reason, round: t.blocked.round ?? null, role: t.blocked.role ?? null })) });
+  }
+
+  /**
+   * 합치기(전체 검증 1회차의 work 칸): 팀마다 마지막 회차 tree를 격리 사본으로 가져와 시작 상태 기준 파일 단위 3원 병합으로 격리 사본에 쓴다.
+   * 합치기 기록은 앱 호출(role merge, kind app)로 남긴다(결과: 팀별 요약·바뀐 파일·충돌). 충돌이 있으면 구현 설정으로 resolve를 불러
+   * 양쪽 의도를 살려 해결하게 하고(그 호출이 work 칸), 없으면 합치기 호출이 work 칸. 그 뒤는 지금 회차 루프 그대로
+   */
+  async mergeStep(round) {
+    const { st } = this;
+    if (!st.merge) {
+      this.checkAbort();
+      const c = this.newCall(round.n, 'merge', 'app', null, 1);
+      c.usd = 0;
+      try {
+        const trees = st.teams.map((t, i) => {
+          const tree = t.rounds.filter((r) => r.tree).at(-1)?.tree || st.base.startTree;
+          if (tree !== st.base.startTree) {
+            G.updateRef(t.workspace, 'refs/logpose/team', G.commitTree(t.workspace, tree, [], `logpose 팀 ${t.name}`));
+            G.fetchBranch(st.workspace, t.workspace, '+refs/logpose/team', `refs/logpose/teams/${i + 1}`);
+          }
+          return { name: t.name, tree };
+        });
+        const m = G.mergeTrees(st.workspace, st.base.startTree, trees.filter((x) => x.tree !== st.base.startTree));
+        // 채택된 경로를 격리 사본의 index에 올린다: 한 팀이 만든 파일을 다른 팀이 무시 규칙에 넣어도 스냅숏(저장 트리·가져오기)에 남게
+        G.stagePaths(st.workspace, m.files.map((x) => x.path));
+        const teams = st.teams.map((t, i) => {
+          const last = t.rounds.filter((r) => r.work != null).map((r) => this.result(r.work)).filter(Boolean);
+          return {
+            name: t.name,
+            conditions: t.conditions,
+            outcome: t.outcome,
+            summary: last.map((w) => w.summary).filter(Boolean).join(' / '),
+            files: trees[i].tree === st.base.startTree ? [] : G.changes(st.workspace, st.base.startTree, trees[i].tree).map((x) => `${x.status} ${x.path}`),
+          };
+        });
+        const summary = `팀 ${st.teams.length}개(${st.teams.map((t) => `${t.name} ${t.outcome === 'READY' ? '통합 준비됨' : '한도 도달'}`).join(', ')})의 변경 ${m.files.length}파일을 합침${m.conflicts.length ? ` · 충돌 ${m.conflicts.length}파일(${m.conflicts.map((x) => x.path).join(', ')})` : ' · 충돌 없음'}`;
+        Object.assign(c, {
+          status: 'ok',
+          endedAt: now(),
+          exit: 0,
+          result: { brief: m.conflicts.length ? `팀 결과 합침 · 충돌 ${m.conflicts.length}파일` : '팀 결과 합침 · 충돌 없음', summary, changedFiles: m.files.map((x) => x.path), tests: [], outOfScope: [], blocked: false, blockedReason: '', conflicts: m.conflicts, teams },
+        });
+        fs.writeFileSync(this.file(c.n, 'json'), JSON.stringify(c.result, null, 2));
+        st.merge = { call: c.n, conflicts: m.conflicts, at: now() };
+        this.save();
+      } catch (e) {
+        Object.assign(c, { status: 'failed', endedAt: now(), error: `팀 결과를 합칠 수 없음: ${e.message}` });
+        this.save();
+        throw blockErr('error', c.error, { round: round.n, role: 'merge' });
+      }
+    }
+    if (st.merge.conflicts.length) {
+      await this.agentStep(round, 'resolve');
+      return;
+    }
+    round.work = st.merge.call;
+    round.tree = G.snapshot(this.ws);
     this.save();
   }
 }
@@ -1015,6 +1222,7 @@ export async function runTask(id, { dataDir, platform, env, ops, life, base, sum
   st.runner = null;
   S.save(dir, st);
   R.finished = true; // 이 뒤 늦게 온 요약 비용은 저장된 최신 상태에 병합한다
+  for (const T of R.teamRunners) T.finished = true;
   return st;
 }
 
@@ -1111,7 +1319,7 @@ export class ApproveError extends Error {}
  * task.limits)에 남기고 RUNNING으로 둔다. 실행(1회차 구현)은 runTask.
  * PLANNED가 아니면 UserError, 한도·목표·답 오류는 ApproveError(상태는 그대로). → 상태
  */
-export function approveTask(id, { limits, goal, answers } = {}, { dataDir } = {}) {
+export function approveTask(id, { limits, goal, answers, teams } = {}, { dataDir } = {}) {
   const dir = S.dataDir(dataDir);
   const st = mustLoad(dir, id);
   if (st.status !== 'PLANNED') throw new UserError(`${id}는 ${st.status} 상태라 승인할 수 없음 (PLANNED만)`);
@@ -1119,6 +1327,10 @@ export function approveTask(id, { limits, goal, answers } = {}, { dataDir } = {}
   if (typeof goal === 'string' && !goal.trim()) throw new ApproveError('goal이 비어 있음 (계획의 목표를 쓰려면 goal을 빼고 보낸다)');
   const pr = st.plan?.result || {};
   const questions = Array.isArray(pr.questions) ? pr.questions : [];
+  if (teams !== undefined && teams !== 'plan' && teams !== 'one') throw new ApproveError(`teams는 'plan'(계획대로 팀을 나눔) | 'one'(한 팀으로) (${JSON.stringify(teams)})`);
+  // 계획이 둘 이상의 팀으로 나눴을 때만 고른다. 이전 기록·한 팀 계획은 지금과 같다
+  const split = Array.isArray(pr.teams) && pr.teams.length > 1;
+  const oneTeam = split && teams === 'one';
   if (answers !== undefined) {
     if (!Array.isArray(answers) || answers.some((a) => typeof a !== 'string')) throw new ApproveError(`answers는 문자열 배열이어야 함 (빈 문자열은 답 없음) (${String(JSON.stringify(answers)).slice(0, 200)})`);
     if (answers.length !== questions.length) throw new ApproveError(`answers는 계획의 질문 수(${questions.length})와 같은 길이여야 함 (받은 ${answers.length}개) — 답 없는 질문은 빈 문자열`);
@@ -1127,9 +1339,16 @@ export function approveTask(id, { limits, goal, answers } = {}, { dataDir } = {}
   const finalGoal = typeof goal === 'string' ? goal.trim() : typeof pr.goal === 'string' && pr.goal.trim() ? pr.goal : null;
   // 이미 쓴 비용(계획 호출): 확정 비용 한도가 첫 구현 호출의 비용 검사를 통과해야 한다
   const spent = spentUsd(st);
-  const r = approveLimits(st.task, st.plan?.suggestion, limits, { spent });
+  // 한 팀으로 돌리면 한 팀 제안(팀 수를 반영하지 않은 비용)을 쓴다
+  const r = approveLimits(st.task, oneTeam ? (st.plan?.suggestionOne ?? st.plan?.suggestion) : st.plan?.suggestion, limits, { spent });
   if (!r.ok) throw new ApproveError(r.error);
   st.task.limits = r.limits;
+  if (split) {
+    st.plan.teams = oneTeam ? 'one' : 'plan';
+    if (!oneTeam) {
+      st.teams = pr.teams.map((t, i) => ({ name: t.name, conditions: t.conditions, files: t.files, why: t.why, workspace: S.teamDir(dir, id, i + 1), rounds: [], outcome: null, blocked: null }));
+    }
+  }
   Object.assign(st.plan, {
     approvedAt: now(),
     limits: r.limits,
@@ -1249,6 +1468,22 @@ export async function recover({ dataDir, platform = process.platform, ops } = {}
           round: last?.round ?? null,
           role: last?.role ?? null,
         };
+    // 팀 작업: 끊긴 호출이 있던 팀(아직 끝나지 않은 팀)을 막힘으로 표시한다 — 다시 시도하면 그 팀만 막힌 단계부터 잇는다
+    if (st.teams?.length) {
+      const bad = [];
+      for (const t of st.teams) {
+        if (t.outcome === 'READY' || t.outcome === 'LIMIT') continue;
+        const mine = cut.filter((c) => c.team === t.name);
+        if (!mine.length) continue;
+        const u = mine.some((c) => c.unreaped);
+        t.blocked = { code: u ? 'reap' : 'restart', label: BLOCK_LABELS[u ? 'reap' : 'restart'], reason: `엔진이 끊겨 진행 중이던 호출 ${mine.map((c) => `${c.n}(${c.role})`).join(', ')}이 중단됨`, round: mine.at(-1).round ?? null, role: mine.at(-1).role ?? null };
+        bad.push(t);
+      }
+      if (bad.length) {
+        st.blocked.reason = `${st.blocked.reason} — 팀 ${bad.map((t) => t.name).join(', ')}`;
+        st.blocked.teams = bad.map((t) => ({ name: t.name, ...t.blocked }));
+      }
+    }
     st.runner = null;
     fs.rmSync(S.abortPath(dir, id), { force: true });
     S.save(dir, st);
@@ -1330,6 +1565,14 @@ function cleanupPlanOf(dir, st) {
   const ls = S.lintStartDir(dir, st.id);
   const lsWhat = `시작 상태 사본 ${ls}`;
   if (!done.has(lsWhat) && exists(ls)) dirs.push({ what: lsWhat, path: ls });
+  // 팀 사본: 데이터 폴더의 work/<id>.team-<k>일 때만 지운다
+  (st.teams || []).forEach((t, i) => {
+    const tp = path.resolve(t.workspace || S.teamDir(dir, st.id, i + 1));
+    const tWhat = `팀 ${t.name} 사본 ${tp}`;
+    if (done.has(tWhat) || !exists(tp)) return;
+    if (tp === S.teamDir(dir, st.id, i + 1)) dirs.push({ what: tWhat, path: tp });
+    else keep.push({ what: tWhat, reason: `데이터 폴더의 팀 사본 경로(${S.teamDir(dir, st.id, i + 1)})가 아니라 지우지 않음` });
+  });
   let branch = null;
   const name = st.imported?.mode === 'branch' ? st.imported.branch : null;
   const what = name ? `브랜치 ${name}` : null;

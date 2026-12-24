@@ -45,7 +45,15 @@ async function main(argv) {
           for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.once(sig, stopWin);
           return;
         }
-        const stop = () => srv.close().then(resolve);
+        // macOS·Linux: 에이전트·검사는 별도 프로세스 그룹이라 서버만 끝나면 남는다 — 같은 서버 종료 처리(srv.stop)로 돌던 Runner(모든 팀)에 알려
+        // 진행 중 호출의 프로세스 그룹을 끝내고 사라진 것을 확인한 뒤(BLOCKED 재시작으로 끊김: 다시 시도로 이어 감) 서버를 끝낸다
+        let once = false;
+        const stop = async () => {
+          if (once) return;
+          once = true;
+          await srv.stop().catch(() => {});
+          resolve();
+        };
         process.once('SIGINT', stop);
         process.once('SIGTERM', stop);
         process.once('SIGHUP', stop); // 터미널 창을 닫을 때: 별도 프로세스 그룹인 진행 요약이 남지 않게 같은 정리를 거친다

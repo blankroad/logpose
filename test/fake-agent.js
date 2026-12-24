@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // 가짜 claude·codex. 첫 인수가 exec면 codex, 아니면 claude 흉내.
-// 지시문 첫 줄 [logpose role=… round=… attempt=…]으로 역할을 알고, FAKE_SCENARIO(JSON)에서
-// `역할:회차:attempt` → `역할:회차` → `역할` 순으로 응답을 찾는다.
+// 지시문 첫 줄 [logpose role=… round=… attempt=… (team=…)]으로 역할을 알고, FAKE_SCENARIO(JSON)에서
+// 팀 호출이면 `역할:팀:회차:attempt` → `역할:팀:회차` → `역할:팀`을 먼저, 그다음(팀 없는 호출도) `역할:회차:attempt` → `역할:회차` → `역할` 순으로 응답을 찾는다.
+// 진행 요약이 아닌 호출은 끝날 때 FAKE_ARGS 옆 `<FAKE_ARGS>.times`에 { role, team, round, attempt, start, end, pid } 한 줄을 남긴다(동시 실행 시험용).
+// 계획 반환에 teams가 빠져 있으면 모든 review 조건을 맡은 한 팀으로 채운다(팀 나누기 전 시나리오를 그대로 쓰게).
 // 응답: { result, raw, write:{상대경로:내용}, writeAbs:{절대경로:내용}, child:pid기록경로, sleepMs, delayStartMs, usd, exit, isError, noBrief,
 //        tryWrite:{상대경로:내용}(실패해도 계속), tryShell:셸 명령(하위 프로세스, 실패해도 계속), ls(호출 기록에 cwd의 항목 목록),
 //        ticks:[{ afterMs, text?, bash?:{ command, description?, out?, error? } }](시간을 두고 내는 활동) }
@@ -20,10 +22,11 @@ const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 
 let prompt = '';
 for await (const chunk of process.stdin) prompt += chunk;
-const m = /^\[logpose role=(\w+) round=(\d+) attempt=(\d+)\]/.exec(prompt) || [];
-const [role, round, attempt] = [m[1], m[2], m[3]];
+const m = /^\[logpose role=(\w+) round=(\d+) attempt=(\d+)(?: team=([^\]\s]+))?\]/.exec(prompt) || [];
+const [role, round, attempt, team] = [m[1], m[2], m[3], m[4] ?? null];
+const t0 = Date.now();
 const sc = JSON.parse(fs.readFileSync(process.env.FAKE_SCENARIO, 'utf8'));
-const entry = sc[`${role}:${round}:${attempt}`] ?? sc[`${role}:${round}`] ?? sc[role];
+const entry = (team ? (sc[`${role}:${team}:${round}:${attempt}`] ?? sc[`${role}:${team}:${round}`] ?? sc[`${role}:${team}`]) : undefined) ?? sc[`${role}:${round}:${attempt}`] ?? sc[`${role}:${round}`] ?? sc[role];
 if (entry?.delayStartMs) await sleep(entry.delayStartMs); // 시작(호출 기록)이 늦는 가짜
 
 // 진행 요약(sum)은 시작 시각·프로세스 번호도 남기고, 끝날 때 { role:'sum', end } 줄을 하나 더 남긴다 (간격·겹침·정리 시험용)
@@ -31,7 +34,7 @@ const sumRole = role === 'sum';
 if (process.env.FAKE_ARGS) {
   const ls = entry?.ls ? { ls: fs.readdirSync('.').sort() } : {};
   const extra = sumRole ? { t: Date.now(), pid: process.pid } : {};
-  fs.appendFileSync(process.env.FAKE_ARGS, `${JSON.stringify({ kind: codex ? 'codex' : 'claude', argv, role, round: Number(round), attempt: Number(attempt), cwd: process.cwd(), prompt, ...ls, ...extra })}\n`);
+  fs.appendFileSync(process.env.FAKE_ARGS, `${JSON.stringify({ kind: codex ? 'codex' : 'claude', argv, role, round: Number(round), attempt: Number(attempt), ...(team ? { team } : {}), cwd: process.cwd(), prompt, ...ls, ...extra })}\n`);
 }
 if (!entry) {
   process.stderr.write(`시나리오에 ${role}:${round}:${attempt} 응답이 없음\n`);
@@ -76,15 +79,21 @@ for (const k of entry.ticks || []) {
 }
 if (entry.sleepMs) await sleep(entry.sleepMs);
 if (sumRole && process.env.FAKE_ARGS) fs.appendFileSync(process.env.FAKE_ARGS, `${JSON.stringify({ role: 'sum', end: Date.now(), pid: process.pid })}\n`);
+if (!sumRole && process.env.FAKE_ARGS) fs.appendFileSync(`${process.env.FAKE_ARGS}.times`, `${JSON.stringify({ role, team, round: Number(round), attempt: Number(attempt), start: t0, end: Date.now(), pid: process.pid })}\n`);
 
 /** 역할별 반환의 빠진 brief를 원문으로 채운다. 배열이 아닌 필드(형식 오류 시험)는 그대로 둔다 */
 function withBrief(r) {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return r;
   const each = (xs, from) => (Array.isArray(xs) ? xs.map((x) => (x && typeof x === 'object' ? { brief: String(x[from] ?? ''), ...x } : x)) : xs);
-  if (role === 'plan' || role === 'sum') return r; // 계획·진행 요약 반환에는 brief가 없다
-  if (role === 'impl' || role === 'fix') return { brief: String(r.summary ?? ''), ...r };
+  if (role === 'plan') return Object.hasOwn(r, 'teams') ? r : { ...r, teams: [{ name: 'main', conditions: reviewIds(), files: [], why: '나누지 않음' }] };
+  if (role === 'sum') return r; // 계획·진행 요약 반환에는 brief가 없다
+  if (role === 'impl' || role === 'fix' || role === 'resolve') return { brief: String(r.summary ?? ''), ...r };
   if (role === 'med') return { brief: String(r.summary ?? ''), ...r, decisions: each(r.decisions, 'reason'), fixes: each(r.fixes, 'instruction') };
   return { rechecks: prevFixes().map((x) => ({ fix: x.id, status: 'unknown', evidence: '' })), ...r, conditions: each(r.conditions, 'evidence'), findings: each(r.findings, 'text') };
+}
+/** 지시문 완료 조건 표의 review 조건 id */
+function reviewIds() {
+  return [...prompt.matchAll(/^- (\S+) \[review\] /gm)].map((x) => x[1]);
 }
 /** 검증 지시문의 지난 회차 수정 항목 [{id, …}] (없으면 []) */
 function prevFixes() {

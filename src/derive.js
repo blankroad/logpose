@@ -262,4 +262,51 @@ export function overview(st) {
   };
 }
 
+// ───────────── 팀 (계획이 작업을 팀으로 나눈 작업만: st.teams) ─────────────
+
+/**
+ * 팀이 보는 작업: 그 팀이 맡은 review 조건과 모든 check 조건만 남기고, 린트는 뺀다(린트는 합친 뒤 전체 검증에서만 돈다).
+ * 엔진(지시문·반환 검사)과 화면이 같은 범위를 쓴다
+ */
+export function scopedTask(task, team) {
+  const own = new Set(team.conditions);
+  const { lint, ...rest } = task;
+  return { ...rest, conditions: task.conditions.filter((c) => c.verify === 'check' || own.has(c.id)) };
+}
+
+/**
+ * 팀 하나의 보기: 회차·조건·호출을 그 팀 것으로 바꾼 상태 사본 — conditionRound·findingLives·roundSummaries 등을 그대로 쓴다.
+ * 비용 합(spentUsd)은 원래 st로 센다(작업 전체 합)
+ */
+export function teamView(st, team) {
+  return { ...st, task: scopedTask(st.task, team), rounds: team.rounds || [], calls: st.calls.filter((c) => c.team === team.name), teams: undefined, merge: undefined };
+}
+
+/** 합친 뒤 전체 검증의 보기: 팀 호출을 뺀 상태 사본(회차 번호가 팀 회차와 섞이지 않게). 팀이 없는 작업은 그대로 */
+export const mainView = (st) => (st.teams?.length ? { ...st, calls: st.calls.filter((c) => !c.team) } : st);
+
+/** 팀 단계가 끝났나(모든 팀이 READY·LIMIT) */
+export const teamsDone = (st) => !!st.teams?.length && st.teams.every((t) => t.outcome === 'READY' || t.outcome === 'LIMIT');
+
+/**
+ * 진행 단계: 팀이 없는 작업은 null. 팀 작업은 teams(팀마다 회차) | merge(합치기·충돌 해결) | all(합친 뒤 전체 검증)
+ */
+export function teamPhase(st) {
+  if (!st.teams?.length) return null;
+  const r1 = st.rounds[0];
+  if (!r1 && !st.merge) return 'teams';
+  if (!r1 || r1.work == null) return 'merge';
+  return 'all';
+}
+
+/** 팀별 비용: { teams: [{ name, usd, sumUsd }], rest(팀 밖 호출: 계획·합치기·전체 검증), total(= spentUsd) } */
+export function teamCosts(st) {
+  const teams = (st.teams || []).map((t) => {
+    const calls = st.calls.filter((c) => c.team === t.name);
+    return { name: t.name, usd: sumUsd(calls) + summaryUsd(calls), sumUsd: summaryUsd(calls) };
+  });
+  const rest = st.calls.filter((c) => !c.team);
+  return { teams, rest: sumUsd(rest) + summaryUsd(rest), total: spentUsd(st) };
+}
+
 const strip = (x) => (x ? { status: x.status, have: x.have, need: x.need, judges: x.judges } : { status: 'n/a', have: 0, need: 0, judges: {} });

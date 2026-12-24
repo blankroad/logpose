@@ -17,7 +17,9 @@ const TOOLS = {
 // 진행 요약(sum)은 도구가 없다: 받은 활동 기록만 읽고 요약한다
 /** 도구 없는 역할(sum)의 MCP 격리: 사용자·프로젝트 MCP 설정을 무시하고 빈 서버 목록만 쓴다 */
 export const SUM_MCP = ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'];
-const toolsFor = (role) => (role === 'sum' ? [] : role === 'impl' || role === 'fix' ? TOOLS.work : role === 'med' || role === 'plan' ? TOOLS.med : TOOLS.review);
+// 합치기 충돌 해결(resolve)은 구현과 같이 격리 사본에 쓴다
+const WRITES = (role) => role === 'impl' || role === 'fix' || role === 'resolve';
+const toolsFor = (role) => (role === 'sum' ? [] : WRITES(role) ? TOOLS.work : role === 'med' || role === 'plan' ? TOOLS.med : TOOLS.review);
 
 /**
  * claude 인수. Windows(platform win32)는 --disallowedTools에 PowerShell을 더한다: 허용 목록·git 금지 규칙은 Bash(Git Bash) 기준이라
@@ -41,7 +43,7 @@ export function claudeArgs({ role, model, effort, schema, platform = process.pla
 }
 
 export function codexArgs({ role, model, effort, cwd, schemaFile, outFile }) {
-  const sandbox = role === 'impl' || role === 'fix' ? 'workspace-write' : 'read-only';
+  const sandbox = WRITES(role) ? 'workspace-write' : 'read-only';
   const args = ['exec', '-m', model];
   if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
   args.push('-s', sandbox, '-C', cwd, '--skip-git-repo-check', '--color', 'never', '--json', '--output-schema', schemaFile, '-o', outFile, '-');

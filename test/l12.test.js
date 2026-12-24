@@ -34,6 +34,7 @@ const planOk = (over = {}) => ({
   size: 'small',
   rounds: 2,
   split: null,
+  teams: [{ name: 'main', conditions: ['C1', 'C2', 'C3'], files: [], why: '나누지 않음' }],
   ...over,
 });
 const ready = (plan = planOk()) => ({
@@ -233,7 +234,7 @@ test('C2: PLANNED 화면 맨 위의 목표 입력칸(계획 goal로 채움)·방
   const app = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
   assert.match(app, /S\.limitEdits = R\.editGoal\(S\.limitEdits, S\.detail\.id, el\.value\)/);
   assert.match(app, /R\.dashboardParts\(S\.detail, \{ open: S\.open, logs: S\.logs, edits: S\.limitEdits \}\)/);
-  assert.match(app, /body: \{ limits: body\.limits, goal: body\.goal(, answers: body\.answers)? \}/);
+  assert.match(app, /body: \{ limits: body\.limits, goal: body\.goal(, answers: body\.answers)?(, teams: body\.teams)? \}/);
   // 본문 오류(빈 목표)는 승인 요청을 보내기 전에 알린다
   assert.match(app, /const body = R\.approveBody\(S\.detail, S\.limitEdits\);\n\s+if \(!body\.ok\) return toast\(body\.error, true\);\n\s+try \{\n\s+const r = await req\(`\/api\/tasks\/\$\{id\}\/approve`/);
 });

@@ -263,9 +263,10 @@ async function approve(id = S.detail?.id) {
   const body = R.approveBody(S.detail, S.limitEdits);
   if (!body.ok) return toast(body.error, true);
   try {
-    const r = await req(`/api/tasks/${id}/approve`, { method: 'POST', body: { limits: body.limits, goal: body.goal, answers: body.answers } });
+    const r = await req(`/api/tasks/${id}/approve`, { method: 'POST', body: { limits: body.limits, goal: body.goal, answers: body.answers, teams: body.teams } });
     S.limitEdits = R.afterApprove(S.limitEdits, id);
-    toast(`${id} 승인 — 1회차 구현 시작 (한도 ${r.limits.maxRounds}회차 · $${r.limits.maxUsd} · ${r.limits.callTimeoutMin}분)`);
+    const start = r.teams === 'plan' && r.teamCount > 1 ? `팀 ${r.teamCount}개가 동시에 1회차 구현 시작` : '1회차 구현 시작';
+    toast(`${id} 승인 — ${start} (한도 ${r.limits.maxRounds}회차 · $${r.limits.maxUsd} · ${r.limits.callTimeoutMin}분)`);
   } catch (e) {
     toast(e.message, true);
   }
@@ -591,6 +592,14 @@ document.addEventListener('input', (ev) => {
   if (!el?.dataset?.limit || !el.closest('#aside') || S.detail?.status !== 'PLANNED') return;
   S.limitEdits = R.editLimit(S.limitEdits, S.detail.id, el.dataset.limit, el.value);
   S.html.aside = R.aside(S.detail, { open: S.open, edits: S.limitEdits });
+});
+
+// 팀 나누기 선택(계획 승인 대기 오른쪽 열): 고른 것을 기억하고 다시 그린다(한도 제안이 그 선택에 맞게 바뀐다)
+document.addEventListener('change', (ev) => {
+  const el = ev.target;
+  if (!el?.dataset?.teams || !el.closest('#aside') || S.detail?.status !== 'PLANNED') return;
+  S.limitEdits = R.editTeams(S.limitEdits, S.detail.id, el.dataset.teams);
+  draw();
 });
 
 // 목표 입력(계획 승인 대기 본문): 고친 글을 같은 기억에 두고, 그려 둔 본문 칸도 맞춰 두어 2초 갱신이 입력 중인 칸을 다시 그리지 않는다

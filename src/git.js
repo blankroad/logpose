@@ -399,6 +399,185 @@ export function checkoutCopy(src, dir, ref, headCommit = null) {
   git(dir, ['update-ref', '--no-deref', 'HEAD', headCommit]);
 }
 
+/** tree의 모든 파일 항목: Map(경로 → { mode, sha }) */
+function treeEntries(root, tree) {
+  const out = new Map();
+  for (const rec of zsplit(git(root, ['ls-tree', '-r', '-z', '--full-tree', tree]).stdout)) {
+    const tab = rec.indexOf('\t');
+    const [mode, , sha] = rec.slice(0, tab).split(' ');
+    out.set(rec.slice(tab + 1), { mode, sha });
+  }
+  return out;
+}
+
+const blob = (root, sha) => git(root, ['cat-file', 'blob', sha], { raw: true }).stdout;
+const sameEntry = (a, b) => (a === null && b === null) || (!!a && !!b && a.mode === b.mode && a.sha === b.sha);
+
+/** 작업 트리의 한 경로를 tree 항목대로 쓴다(null이면 지운다). 일반 파일은 사본의 줄바꿈 설정을 따라 펼친다(cat-file --filters) */
+function writeEntry(root, rel, e) {
+  const abs = path.join(root, ...rel.split('/'));
+  fs.rmSync(abs, { force: true, recursive: false });
+  if (!e) return;
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  if (e.mode === '120000') {
+    fs.symlinkSync(blob(root, e.sha).toString('utf8'), abs);
+    return;
+  }
+  const data = git(root, ['cat-file', '--filters', `--path=${rel}`, e.sha], { raw: true }).stdout;
+  fs.writeFileSync(abs, data);
+  if (e.mode === '100755') fs.chmodSync(abs, 0o755);
+}
+
+/**
+ * 팀들의 최종 tree를 시작 tree(base) 기준으로 root의 작업 트리에 파일 단위 3원 병합한다(root 작업 트리는 base 상태여야 한다).
+ * teams: [{ name, tree }] (tree 객체는 root 저장소에 있어야 한다).
+ * - 한 팀만 바꾼 파일, 여러 팀이 똑같이 바꾼 파일: 그 내용 그대로.
+ * - 여러 팀이 다르게 바꾼 텍스트 파일: `git merge-file`로 차례로 합친다(모든 git 버전에서 동작). 합쳐지지 않은 곳은 충돌 표식을 남긴다(kind content | add).
+ * - 한 팀은 지우고 다른 팀은 바꾼 파일(delete), 바이너리·링크(binary): 바꾼 쪽(첫 팀)의 내용을 두고 충돌로 넘긴다.
+ * - 폴더를 파일로(또는 파일을 폴더로) 바꾼 변경: 지울 경로를 깊은 것부터 먼저 지우고 비게 된 폴더를 걷어 낸 뒤 새 파일을 쓴다.
+ *   그 자리 아래에 다른 팀이 바꾸거나 남긴 경로가 있으면 폴더를 재귀로 지우지 않고(폴더 쪽을 두고) 그 파일을 충돌(dir)로 넘긴다.
+ * → { files: [{ path, teams }](바뀐 경로와 바꾼 팀), conflicts: [{ path, kind, teams }] }
+ */
+export function mergeTrees(root, base, teams) {
+  const baseMap = treeEntries(root, base);
+  const by = new Map();
+  for (const t of teams) {
+    const entries = treeEntries(root, t.tree);
+    for (const c of changes(root, base, t.tree)) {
+      if (!by.has(c.path)) by.set(c.path, []);
+      by.get(c.path).push({ team: t.name, e: entries.get(c.path) ?? null });
+    }
+  }
+  const files = [];
+  const conflicts = new Map();
+  // 경로마다 합친 결과를 먼저 정하고(want: tree 항목 | { data, mode } | null), 쓰기는 끝에 지우기 → 쓰기 순서로 한다
+  const want = new Map();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'logpose-merge-'));
+  try {
+    for (const [rel, vs] of [...by].sort(([a], [b]) => cmpKey(a, b))) {
+      const names = vs.map((v) => v.team);
+      files.push({ path: rel, teams: names });
+      if (vs.every((v) => sameEntry(v.e, vs[0].e))) {
+        want.set(rel, vs[0].e);
+        continue;
+      }
+      const kept = vs.find((v) => v.e)?.e ?? null;
+      if (vs.some((v) => !v.e)) {
+        want.set(rel, kept);
+        conflicts.set(rel, { path: rel, kind: 'delete', teams: names });
+        continue;
+      }
+      const b = baseMap.get(rel) ?? null;
+      const datas = vs.map((v) => (v.e.mode === '100644' || v.e.mode === '100755' ? blob(root, v.e.sha) : null));
+      const baseData = b ? blob(root, b.sha) : Buffer.alloc(0);
+      if (datas.some((d) => !d || d.includes(0)) || baseData.includes(0)) {
+        want.set(rel, kept);
+        conflicts.set(rel, { path: rel, kind: 'binary', teams: names });
+        continue;
+      }
+      const fBase = path.join(tmp, 'base');
+      fs.writeFileSync(fBase, baseData);
+      let cur = datas[0];
+      let clash = false;
+      for (let k = 1; k < datas.length; k++) {
+        const fA = path.join(tmp, 'a');
+        const fB = path.join(tmp, 'b');
+        fs.writeFileSync(fA, cur);
+        fs.writeFileSync(fB, datas[k]);
+        const r = git(tmp, ['merge-file', '-p', '-L', `팀 ${names.slice(0, k).join('+')}`, '-L', '시작 상태', '-L', `팀 ${names[k]}`, fA, fBase, fB], { raw: true, allowFail: true });
+        if (r.status < 0 || r.status > 127) throw new Error(`git merge-file 실패 (${rel}): ${String(r.stderr).trim()}`);
+        if (r.status > 0) clash = true;
+        cur = r.stdout;
+      }
+      want.set(rel, { data: cur, mode: vs[0].e.mode });
+      if (clash) conflicts.set(rel, { path: rel, kind: b ? 'content' : 'add', teams: names });
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  // 파일 대 폴더: 합친 결과에서 파일로 남을 경로 아래에 남는 경로(바뀐 것이든 시작 상태 그대로든)가 있으면 폴더 쪽을 두고 그 파일을 충돌로
+  const final = (rel) => (want.has(rel) ? want.get(rel) : (baseMap.get(rel) ?? null));
+  const kids = new Map(); // 파일 경로 → 그 아래 남는 경로를 바꾼 팀
+  for (const rel of new Set([...want.keys(), ...baseMap.keys()])) {
+    if (!final(rel)) continue;
+    const parts = rel.split('/');
+    for (let k = 1; k < parts.length; k++) {
+      const up = parts.slice(0, k).join('/');
+      if (!final(up)) continue;
+      if (!kids.has(up)) kids.set(up, new Set());
+      for (const v of by.get(rel) ?? []) kids.get(up).add(v.team);
+    }
+  }
+  for (const [up, who] of kids) {
+    const names = [...new Set([...(by.get(up) ?? []).map((v) => v.team), ...who])];
+    conflicts.set(up, { path: up, kind: 'dir', teams: names });
+    // 시작 상태에서 파일이었으면 그 파일은 지운다(폴더 쪽이 자리를 쓴다)
+    want.set(up, null);
+  }
+  // 지우기: 깊은 경로부터, 비게 된 폴더도 걷어 낸다(재귀 삭제 없이)
+  const depth = (p) => p.split('/').length;
+  const dels = [...want].filter(([, e]) => !e).map(([rel]) => rel);
+  for (const rel of dels.sort((a, b) => depth(b) - depth(a) || cmpKey(b, a))) {
+    const abs = path.join(root, ...rel.split('/'));
+    const s = fs.lstatSync(abs, { throwIfNoEntry: false });
+    if (s && !s.isDirectory()) fs.rmSync(abs, { force: true });
+    for (let d = path.dirname(abs); d !== root && d.startsWith(root); d = path.dirname(d)) {
+      try {
+        fs.rmdirSync(d);
+      } catch {
+        break; // 비어 있지 않거나 없음
+      }
+    }
+  }
+  // 쓰기: 얕은 경로부터
+  for (const [rel, e] of [...want].filter(([, x]) => x).sort(([a], [b]) => depth(a) - depth(b) || cmpKey(a, b))) {
+    if (!('data' in e)) {
+      writeEntry(root, rel, e);
+      continue;
+    }
+    const abs = path.join(root, ...rel.split('/'));
+    fs.rmSync(abs, { force: true });
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, e.data);
+    if (e.mode === '100755') fs.chmodSync(abs, 0o755);
+  }
+  return { files, conflicts: [...conflicts.values()].sort((a, b) => cmpKey(a.path, b.path)) };
+}
+
+/** 작업 트리 경로의 lstat. 없거나 상위 경로가 파일로 바뀌어 하위 경로가 사라졌으면(ENOTDIR) null, 그 밖의 오류는 그대로 */
+function lstatGone(abs) {
+  try {
+    return fs.lstatSync(abs, { throwIfNoEntry: false }) ?? null;
+  } catch (e) {
+    if (e.code === 'ENOTDIR') return null;
+    throw e;
+  }
+}
+
+/**
+ * 합친 결과에 채택된 경로를 root의 index에 반영한다: 지금 파일·링크면 무시 규칙과 관계없이 올리고(update-index --add, 그 자리의 폴더 항목은
+ * --replace로 바꾼다), 사라졌으면(상위가 파일로 바뀐 경우 포함) index에서 뺀다. 폴더가 된 경로는 건드리지 않는다(스냅숏의 add -A가 그 아래 비무시 파일을 올린다).
+ * 주어진 경로만 다룬다: 무시된 작업 산출물은 함께 담지 않는다. 스냅숏은 이 index의 복사본에서 시작하므로 이후 수정·삭제도 그대로 반영된다
+ */
+export function stagePaths(root, paths) {
+  const list = [...new Set(paths)].filter((rel) => {
+    const s = lstatGone(path.join(root, ...rel.split('/')));
+    return !s || !s.isDirectory();
+  });
+  if (!list.length) return;
+  git(root, ['update-index', '--add', '--remove', '--replace', '-z', '--stdin'], { input: list.map((p) => `${p}\0`).join('') });
+}
+
+/** 충돌 표식(줄 머리의 <<<<<<< · >>>>>>>)이 남은 파일 (root 상대 경로 목록 중). 없는 파일(상위가 파일로 바뀌어 사라진 하위 경로 포함)은 건너뛴다 */
+export function conflictMarked(root, paths) {
+  return paths.filter((rel) => {
+    const abs = path.join(root, ...rel.split('/'));
+    const s = lstatGone(abs);
+    if (!s?.isFile()) return false;
+    return /^(<{7}|>{7})( |$)/m.test(fs.readFileSync(abs, 'utf8'));
+  });
+}
+
 /**
  * dir이 저장소의 최상위 폴더 자체인지 (정규화한 실제 경로로 비교). 사라진 원본 자리에 빈 폴더가 남아 상위 저장소가 잡히는 경우를 거른다.
  * 경로를 확인할 수 없으면 false

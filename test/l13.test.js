@@ -226,7 +226,7 @@ test('C2: PLANNED 화면 — 질문마다 답 입력칸, 고친 답은 다시 �
   // app.js: 답 입력을 기억하고, 승인 요청에 answers를 보낸다
   const app = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
   assert.match(app, /S\.limitEdits = R\.editAnswer\(S\.limitEdits, S\.detail\.id, el\.dataset\.answer, el\.value\)/);
-  assert.match(app, /body: \{ limits: body\.limits, goal: body\.goal, answers: body\.answers \}/);
+  assert.match(app, /body: \{ limits: body\.limits, goal: body\.goal, answers: body\.answers(, teams: body\.teams)? \}/);
   // 승인 화면 한도 칸 아래 안내 한 줄
   assert.match(R.aside(d, {}), /비용 한도에 막혀도 올려 다시 시도할 수 있음/);
 

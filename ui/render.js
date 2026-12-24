@@ -78,7 +78,9 @@ const tickC = (ms) => `<span class="el" data-f="c"${Number.isFinite(ms) ? ` data
 const ago = (ms) => (ms == null || !Number.isFinite(ms) ? '' : ms < 60_000 ? `${Math.floor(ms / 1000)}초 전` : `${Math.floor(ms / 60_000)}분 전`);
 
 // ───────────── 라벨 ─────────────
-export const ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)', sum: '진행 요약' };
+export const ROLE_KO = { plan: '계획', impl: '구현', fix: '수정', check: '검사', rev1: '검증1', rev2: '검증2', med: '중재', lint: '린트', lintStart: '린트(시작 상태)', sum: '진행 요약', merge: '합치기', resolve: '충돌 해결' };
+/** 팀 작업의 진행 단계 글 (팀이 없는 작업은 null): 팀 단계 | 합치기 */
+const PHASE_KO = { teams: '팀 단계', merge: '합치기' };
 const CALL_KO = { running: '진행 중', ok: '완료', invalid: '형식 오류', failed: '실패', timeout: '시간 초과', aborted: '중단', interrupted: '끊김', blocked: '진행 불가' };
 const COND = { met: ['충족', 'ok'], unmet: ['미충족', 'bad'], checking: ['확인 중', 'run'], 'n/a': ['시작 전', 'none'] };
 const STATUS_TONE = { PLANNED: 'run', RUNNING: 'run', READY: 'ok', DONE: 'ok', LIMIT: 'bad', BLOCKED: 'bad', ABORTED: 'none' };
@@ -155,7 +157,7 @@ export function taskList(list, selected, open) {
   }
   const names = repoNames([...groups.keys()]);
   const item = (o) => {
-    const round = o.round ? `${o.round}회차` : o.phase === 'plan' ? '계획' : '시작 전';
+    const round = PHASE_KO[o.phase] ?? (o.round ? `${o.phase === 'all' ? '전체 검증 ' : ''}${o.round}회차` : o.phase === 'plan' ? '계획' : '시작 전');
     return `<a class="${o.id === selected ? 'on' : ''}" href="#/${esc(o.id)}"><span class="tt">${esc(o.title)}</span><span class="small">${tag(`${o.statusText} · ${round}`, STATUS_TONE[o.status] || 'none')}${o.cleaned ? ' <span class="sub">정리함</span>' : ''}</span><span class="small sub">${esc(o.id)} · 조건 충족 ${o.met} / ${o.total}</span></a>`;
   };
   // 정리한 작업은 묶음 맨 아래 한 줄로 접는다. 사용자가 요약을 눌러 펼친 것(open: 펼친 칸 키)만 펼친 채 — 고른 작업이 그 안에 있어도 접는다
@@ -186,7 +188,7 @@ function goalLine(d, open) {
 
 export function header(d, { open } = {}) {
   // 진행 중에는 상태·회차를 단계 띠가 보인다
-  const where = d.status === 'RUNNING' ? [] : [tag(d.statusText, STATUS_TONE[d.status] || 'none'), d.phase === 'plan' ? '계획' : `${d.round}/${d.maxRounds}회차`];
+  const where = d.status === 'RUNNING' ? [] : [tag(d.statusText, STATUS_TONE[d.status] || 'none'), d.phase === 'plan' ? '계획' : PHASE_KO[d.phase] ?? `${d.phase === 'all' ? '전체 검증 ' : ''}${d.round}/${d.maxRounds}회차`];
   const meta = [esc(d.id), ...where, `경과 ${esc(dur(d.elapsedMs))}`, esc(taskMoney(d))].join(' · ');
   const cleaned = d.cleaned ? `<div class="cleaned small"><span class="s none">정리함 · ${esc(stamp(d.cleaned.at))}</span> <span class="sub">${esc(cleanedText(d.cleaned))}</span></div>` : '';
   return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div>${goalLine(d, open)}${cleaned}</div>`;
@@ -278,17 +280,19 @@ export function focusKey(tag, data = {}, parent = {}) {
 }
 
 // ───────────── 진행 중 화면 ─────────────
-const WORKR = (role) => role === 'impl' || role === 'fix';
+const WORKR = (role) => role === 'impl' || role === 'fix' || role === 'resolve' || role === 'merge';
 const REVR = (role) => role === 'rev1' || role === 'rev2';
 const LINTR = (role) => role === 'lint' || role === 'lintStart';
 /** 단계 칸 하나: 같은 단계로 묶이는 역할(검증1·2, 린트와 시작 상태 린트) */
 const stageOf = (role) => (WORKR(role) ? 'work' : REVR(role) ? 'rev' : LINTR(role) ? 'lint' : role);
 const STAGE_KO = { check: '검사', rev: '검증', med: '중재', lint: '린트' };
-const stageKo = (k, round) => (k === 'work' ? (round === 1 ? '구현' : '수정') : STAGE_KO[k] || k);
+// 팀 작업의 전체 검증 1회차는 구현 대신 팀 결과 합치기(d.teams가 있을 때)
+const stageKo = (k, round, d) => (k === 'work' ? (round === 1 ? (d?.teams?.length ? '합치기' : '구현') : '수정') : STAGE_KO[k] || k);
 /** 지금 칸 머리의 역할 */
-const DOING_KO = { plan: '계획 중', impl: '구현 중', fix: '수정 중', check: '검사 중', rev1: '검증1 중', rev2: '검증2 중', med: '중재 중', lint: '린트 중', lintStart: '시작 상태 린트 중' };
+const DOING_KO = { plan: '계획 중', impl: '구현 중', fix: '수정 중', check: '검사 중', rev1: '검증1 중', rev2: '검증2 중', med: '중재 중', lint: '린트 중', lintStart: '시작 상태 린트 중', merge: '합치는 중', resolve: '충돌 해결 중' };
 const chip = (label, cls) => `<span class="chip ${cls}">${label}</span>`;
-const roundLabel = (d, n) => `${n}회차${n === d.maxRounds ? ' · 마지막' : ''}`;
+// 팀 작업의 회차는 합친 뒤 전체 검증의 회차 (팀마다의 회차는 팀 카드에)
+const roundLabel = (d, n) => `${d.teams?.length ? '전체 검증 ' : ''}${n}회차${n === d.maxRounds ? ' · 마지막' : ''}`;
 const liveCalls = (d) => (d.headline?.live || []).flatMap((l) => l.calls);
 
 /**
@@ -296,9 +300,9 @@ const liveCalls = (d) => (d.headline?.live || []).flatMap((l) => l.calls);
  * 린트는 시작 상태 린트(lintStart)와 결과 린트(lint)를 따로 본다: 시작 상태만 끝났으면 칩이 없고(결과 린트는 아직 남은 단계),
  * 린트 통과는 결과 린트가 끝나 회차 결과에 새 위반 0건이 실렸을 때만
  */
-function doneChip(k, steps, r) {
+function doneChip(k, steps, r, d) {
   const last = steps.at(-1);
-  const name = stageKo(k, r.round);
+  const name = stageKo(k, r.round, d);
   if (k === 'lint') {
     const start = steps.find((x) => x.role === 'lintStart');
     const lint = steps.find((x) => x.role === 'lint');
@@ -322,7 +326,11 @@ function doneChip(k, steps, r) {
  * 남은 단계는 단계 띠의 이번 회차(isCur: 진행 중 회차, 또는 다음 회차가 열리기 전의 예정 행)에만 — 끝난 회차는 실제 실행한 단계와 결과만
  */
 function roundChips(d, r, isCur) {
-  const live = liveCalls(d).filter((c) => d.calls.find((x) => x.n === c.n)?.round === r.round);
+  // 팀 호출은 전체 검증 회차의 칩이 아니다 (팀 카드·팀 단계 칩에)
+  const live = liveCalls(d).filter((c) => {
+    const row = d.calls.find((x) => x.n === c.n);
+    return row?.round === r.round && !row?.team;
+  });
   const nowKeys = new Set(live.map((c) => stageOf(c.role)));
   const by = new Map();
   for (const s of r.steps || []) {
@@ -334,7 +342,7 @@ function roundChips(d, r, isCur) {
     by.set(k, m);
   }
   const order = ['work', 'check', 'rev', 'med', 'lint'];
-  const doneChips = new Map(order.filter((k) => by.has(k)).map((k) => [k, doneChip(k, [...by.get(k).values()], r)]).filter(([, c]) => c));
+  const doneChips = new Map(order.filter((k) => by.has(k)).map((k) => [k, doneChip(k, [...by.get(k).values()], r, d)]).filter(([, c]) => c));
   const done = [...doneChips.values()].map(([label, bad]) => chip(esc(label), `done${bad ? ' bad' : ''}`));
   const now = order
     .filter((k) => nowKeys.has(k))
@@ -342,7 +350,7 @@ function roundChips(d, r, isCur) {
       const ls = live.filter((c) => stageOf(c.role) === k);
       const ms = Math.max(...ls.map((c) => c.elapsedMs ?? 0));
       // 시작 상태 린트가 도는 중이면 그것을(결과 린트는 남은 단계로)
-      const name = k === 'lint' && ls.every((c) => c.role === 'lintStart') ? '시작 상태 린트' : stageKo(k, r.round);
+      const name = k === 'lint' && ls.every((c) => c.role === 'lintStart') ? '시작 상태 린트' : ls.some((c) => c.role === 'resolve') ? '충돌 해결' : stageKo(k, r.round, d);
       return chip(`${esc(name)} 중 ${tickC(ms)}`, 'live');
     });
   if (!isCur) return [...done, ...now].join('');
@@ -352,7 +360,7 @@ function roundChips(d, r, isCur) {
   const todo = [];
   for (const p of r.planned ? ['work', 'check', 'rev', 'med'] : (r.pending || []).map(stageOf)) if (!seen.has(p) && !todo.includes(p)) todo.push(p);
   if (d.task?.lint && !seen.has('lint') && !todo.includes('lint')) todo.push('lint');
-  return [...done, ...now, ...todo.map((k) => chip(esc(stageKo(k, r.round)), 'todo'))].join('');
+  return [...done, ...now, ...todo.map((k) => chip(esc(stageKo(k, r.round, d)), 'todo'))].join('');
 }
 
 /**
@@ -382,8 +390,39 @@ export function stageStrip(d) {
   const cur = real.find((r) => r.current) || d.rounds.find((r) => r.planned);
   const shown = [...real.filter((r) => r !== cur), ...(cur ? [cur] : [])];
   const plan = planChips(d);
-  const groups = [...(plan ? [plan] : []), ...shown.map((r) => `<span class="rg"><span class="r">${esc(roundLabel(d, r.round))}</span>${roundChips(d, r, r === cur)}</span>`)];
+  const teams = teamStageChips(d);
+  const groups = [...(plan ? [plan] : []), ...(teams ? [teams] : []), ...shown.map((r) => `<span class="rg"><span class="r">${esc(roundLabel(d, r.round))}</span>${roundChips(d, r, r === cur)}</span>`)];
   return `<div class="strip" aria-label="진행 단계">${groups.join('<span class="sep"></span>')}</div>`;
+}
+
+const TEAM_TONE = { READY: 'ok', LIMIT: 'bad', BLOCKED: 'bad', RUNNING: 'run', ABORTED: 'none', WAIT: 'none' };
+/** 팀 단계 칩(팀 작업만): 팀마다 '이름 지금 단계'(도는 중) 또는 '이름 통합 준비됨'(끝남). 팀이 없으면 '' */
+function teamStageChips(d) {
+  if (!d.teams?.length) return '';
+  const chips = d.teams.map((t) => {
+    if (t.status === 'RUNNING') return chip(`${esc(t.name)} ${esc(t.calls?.length ? t.stage : t.now)}${t.elapsedMs != null ? ` ${tickC(t.elapsedMs)}` : ''}`, 'live');
+    return chip(esc(`${t.name} ${t.statusText}`), t.status === 'BLOCKED' || t.status === 'LIMIT' ? 'done bad' : t.status === 'READY' ? 'done' : 'todo');
+  });
+  return `<span class="rg"><span class="r">팀 단계</span>${chips.join('')}</span>`;
+}
+
+/**
+ * 팀 카드(팀 작업만): 팀마다 이름 · 상태 · 회차와 단계 · 지금 하는 일(진행 요약이 있으면 요약) · 맡은 조건 충족 수 · 비용 · 막힌 사유를 나란히.
+ * 팀이 없으면 ''
+ */
+export function teamCards(d) {
+  if (!d.teams?.length) return '';
+  const card = (t) => {
+    const tone = TEAM_TONE[t.status] || 'none';
+    const where = t.status === 'RUNNING' && t.calls?.length ? `${t.stage} 중` : t.round ? `${t.round}회차` : '시작 전';
+    const blocked = t.blocked ? `<div class="tblock small">${tag(t.blocked.label || '막힘', 'bad')} ${esc(cut(t.blocked.reason, 200))}</div>` : '';
+    return `<section class="teamcard ${tone}" data-team="${esc(t.name)}" aria-label="팀 ${esc(t.name)}"><div class="th"><b>팀 ${esc(t.name)}</b>${tag(t.statusText, tone)}<span class="push"></span><span class="small sub">${esc(money(t.usd))}</span></div>
+<div class="small">${esc(where)}${t.status === 'RUNNING' && t.elapsedMs != null ? ` ${tickC(t.elapsedMs)}` : ''}</div><div class="tnow" title="${esc(t.summary || t.now)}">${esc(t.summary || t.now)}</div>
+<div class="small sub">조건 충족 ${t.met} / ${t.total} · ${esc(t.conditions.join(' '))}</div>${blocked}</section>`;
+  };
+  const m = d.merge;
+  const merged = m ? `<div class="small sub mergeline">합치기 ${callLink(m.call, `호출 #${m.call}`)} · ${m.conflicts.length ? `충돌 ${m.conflicts.length}파일 (${esc(m.conflicts.map((x) => x.path).join(', '))})${m.resolve ? ` → 충돌 해결 ${callLink(m.resolve, `호출 #${m.resolve}`)}` : ''}` : '충돌 없음'} → 전체 검증</div>` : '';
+  return `<div class="teams" aria-label="팀 ${d.teams.length}개">${d.teams.map(card).join('')}</div>${merged}`;
 }
 
 // id 바로 뒤에 붙는 한국어 조사(F1을·F1과·F1에서·R2-3-1의): id와 함께 걷어낸다. 긴 것부터
@@ -461,7 +500,7 @@ function callBox(d, c, abort, open) {
   const shell = a.shell ?? row.kind === 'shell';
   const meta = shell ? '' : [modelName(row.model), row.effort].filter(Boolean).join(' · ');
   const stop = abort ? `<button type="button" class="quiet" data-act="action" data-op="abort" data-n="${c.n}">${esc(abort.label)}</button>` : '';
-  const head = `<div class="ch"><span class="who">${esc(DOING_KO[c.role] || `${ROLE_KO[c.role] || c.role} 중`)}</span>${tickC(c.elapsedMs)}${meta ? `<span class="sub">${esc(meta)}</span>` : ''}<span class="push"></span>${stop}</div>`;
+  const head = `<div class="ch"><span class="who">${row.team ? `팀 ${esc(row.team)} · ` : ''}${esc(DOING_KO[c.role] || `${ROLE_KO[c.role] || c.role} 중`)}</span>${tickC(c.elapsedMs)}${meta ? `<span class="sub">${esc(meta)}</span>` : ''}<span class="push"></span>${stop}</div>`;
   const full = `<a href="#" data-act="log">전체 로그 ▸</a>`;
   const idle = a.idleMs == null || !Number.isFinite(a.idleMs) ? '' : a.idleMs < 1000 ? '방금' : `${ago(a.idleMs)}에`;
   if (shell) {
@@ -583,7 +622,7 @@ function runAside(d, { open } = {}) {
   const rows = d.conditions.map((c) => {
     const at = basis != null ? c.rounds.find((x) => x.round === basis) : null;
     const [label, tone] = fixing.has(c.id) ? ['고치는 중', 'run'] : at ? V_KO[at.status] || ['판정 전', 'wait'] : ['판정 전', 'wait'];
-    return { id: c.id, name: c.name, text: c.text, label, tone, met: at?.status === 'met' };
+    return { id: c.id, name: c.name, text: c.text, label, tone, met: at?.status === 'met', team: c.team ?? null };
   });
   const total = rows.length;
   const met = rows.filter((r) => r.met).length;
@@ -595,7 +634,7 @@ function runAside(d, { open } = {}) {
   // 줄마다 번호 · 짧은 이름(전체 문장은 호버·펼침) · 상태(오른쪽). 진행 요약의 조건 한 줄이 있으면 이름 아래 흐린 글씨로 (판정 칸은 그대로 앱의 판정)
   const notes = d.condNotes?.items || {};
   const note = (id) => (notes[id] ? `<div class="cnote small" title="${esc(notes[id])}">${esc(notes[id])}</div>` : '');
-  const list = rows.map((r) => `<li><span class="id">${esc(r.id)}</span>${condCell(r, open)}<span class="v ${r.tone}">${esc(r.label)}</span>${note(r.id)}</li>`).join('');
+  const list = rows.map((r) => `<li><span class="id"${r.team ? ` title="팀 ${esc(r.team)}"` : ''}>${esc(r.id)}</span>${condCell(r, open)}<span class="v ${r.tone}">${esc(r.label)}</span>${note(r.id)}</li>`).join('');
   const hint = Object.keys(notes).length ? '<div class="cnote-hint small sub">조건 아래 흐린 줄은 작업 기록을 정리한 요약이며 판정이 아닙니다</div>' : '';
   // 진행 중에는 보류 지적이 있어도 지금 할 일은 없다: 보류 판단은 작업이 끝난 화면(결정 안내)에서 한다
   const decide = '<div class="decide"><b>지금은 하실 일 없음</b><div class="note">작업이 끝나면 결과를 가져올지 정하시면 됩니다.</div></div>';
@@ -660,7 +699,7 @@ export function conditionTable(d, { open } = {}) {
     .map((row) => {
       const key = `cond:${row.id}`;
       return `<details class="cond" data-key="${esc(key)}"${openAttr(open, key)}><summary class="row">
-<div class="id">${esc(row.id)}</div><div class="title" title="${esc(row.text)}">${esc(row.text)}</div>
+<div class="id">${esc(row.id)}</div><div class="title" title="${esc(row.text)}">${row.team ? `<span class="small sub">팀 ${esc(row.team)}</span> ` : ''}${esc(row.text)}</div>
 <div class="fc small sub">${row.findingCount ? `지적 ${row.findingCount}` : ''}</div><div class="st">${tag(...(SHOWN[row.shown] || [row.shown, 'none']))}</div>
 </summary>${story(d, row, { open })}</details>`;
     })
@@ -850,14 +889,14 @@ export function findingList(d, { open } = {}) {
   const main = fs.filter((f) => f.round === r);
   const labels = uniq(main.map((f) => nowLabel(d, f)));
   const common = labels.length === 1 ? labels[0] : null;
-  const items = main.map((f) => bullet(f.say, `finding:${f.id}`, open, { pre: sevTag(f), meta: [findingLink(f.id, f.ref), esc(f.condition ?? '조건 없음'), esc(f.location), goalTag(f), !common && tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')].filter(Boolean).join(' · ') }));
+  const items = main.map((f) => bullet(f.say, `finding:${f.id}`, open, { pre: sevTag(f), meta: [f.team && esc(`팀 ${f.team}`), findingLink(f.id, f.ref), esc(f.condition ?? '조건 없음'), esc(f.location), goalTag(f), !common && tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')].filter(Boolean).join(' · ') }));
   // 목표 영향 칸: 목표가 있는 작업이거나 목표 영향이 적힌 지적이 있을 때만
   const gi = !!d.goal || fs.some((f) => f.goalImpact);
   const mixed = fs.some((f) => f.round !== r); // 회차가 섞이면(제목의 회차와 다른 것이 있으면) 출처에 회차도
   const n = (s) => fs.filter((f) => f.severity === s).length;
   const rows = fs
     .map(
-      (f) => `<tr><td>${findingLink(f.id, mixed ? f.refRound : f.ref)}</td><td>${sevTag(f)}</td><td>${more(f.say, `findings:${f.id}`, open)}</td><td class="m">${esc(f.condition ?? '—')}</td><td class="m">${esc(f.location || '—')}</td>${gi ? `<td${f.goalWhy ? ` title="${esc(f.goalWhy)}"` : ''}>${goalTag(f) || '—'}</td>` : ''}<td>${tag(f.decisionLabel, 'none')}</td><td>${tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')}</td></tr>`,
+      (f) => `<tr><td>${f.team ? `<span class="small sub">팀 ${esc(f.team)}</span> ` : ''}${findingLink(f.id, mixed ? f.refRound : f.ref)}</td><td>${sevTag(f)}</td><td>${more(f.say, `findings:${f.id}`, open)}</td><td class="m">${esc(f.condition ?? '—')}</td><td class="m">${esc(f.location || '—')}</td>${gi ? `<td${f.goalWhy ? ` title="${esc(f.goalWhy)}"` : ''}>${goalTag(f) || '—'}</td>` : ''}<td>${tag(f.decisionLabel, 'none')}</td><td>${tag(nowLabel(d, f), NOW_TONE[f.now] || 'none')}</td></tr>`,
     )
     .join('');
   const head = gi
@@ -887,7 +926,7 @@ export function runningFold(d, { logs = {}, open } = {}) {
   const head = calls.length ? calls.map((c) => ROLE_KO[c.role] || c.role).join(' · ') : '없음';
   const sub = calls.map((c) => [c.kind === 'shell' ? '셸' : c.model, c.effort, `시작 ${clock(c.startedAt)}`].filter(Boolean).join(' · ')).join(' / ');
   const body = calls
-    .map((c) => `<div class="small sub">${callLink(c.n, `#${c.n} ${ROLE_KO[c.role]}`)} · ${c.round}회차</div><div class="log dark" data-log-for="${c.n}">${logLines((logs[c.n] || []).slice(-300), logPaths(c, d.home)) || '<div class="ln sub">출력 기다리는 중…</div>'}</div>`)
+    .map((c) => `<div class="small sub">${callLink(c.n, `#${c.n} ${c.team ? `팀 ${c.team} ` : ''}${ROLE_KO[c.role]}`)} · ${c.round}회차</div><div class="log dark" data-log-for="${c.n}">${logLines((logs[c.n] || []).slice(-300), logPaths(c, d.home)) || '<div class="ln sub">출력 기다리는 중…</div>'}</div>`)
     .join('');
   return `<details class="fold" data-key="running"${d.status === 'RUNNING' ? ' data-run' : ''}${openAttr(open, 'running')}><summary>지금 실행 중 · ${esc(head)} ${sub ? `<span class="m small sub">${esc(sub)}</span>` : ''}</summary>${body || '<div class="small sub">진행 중인 호출 없음</div>'}</details>`;
 }
@@ -896,7 +935,7 @@ export function historyFold(d, { open } = {}) {
   const rows = [...d.calls]
     .sort((a, b) => b.n - a.n)
     .map(
-      (c) => `<tr class="click" data-act="call" data-n="${c.n}"><td class="m">${esc(clock(c.startedAt))}</td><td>${c.round}회차</td><td>${esc(ROLE_KO[c.role] || c.role)}${c.attempt > 1 ? ` (재${c.attempt})` : ''}</td><td>${c.status === 'running' ? tag('진행 중', 'run') : c.status === 'ok' ? esc(c.brief) : tag(c.brief, 'bad')}</td><td>${esc(dur(c.ms))}</td><td>${c.usd != null ? esc(`$${c.usd.toFixed(2)}`) : c.kind === 'codex' ? '미상' : '—'}</td></tr>`,
+      (c) => `<tr class="click" data-act="call" data-n="${c.n}"><td class="m">${esc(clock(c.startedAt))}</td><td>${c.round}회차</td><td>${c.team ? `팀 ${esc(c.team)} · ` : ''}${esc(ROLE_KO[c.role] || c.role)}${c.attempt > 1 ? ` (재${c.attempt})` : ''}</td><td>${c.status === 'running' ? tag('진행 중', 'run') : c.status === 'ok' ? esc(c.brief) : tag(c.brief, 'bad')}</td><td>${esc(dur(c.ms))}</td><td>${c.usd != null ? esc(`$${c.usd.toFixed(2)}`) : c.kind === 'codex' ? '미상' : '—'}</td></tr>`,
     )
     .join('');
   return `<details class="fold" data-key="history"${d.status === 'RUNNING' ? ' data-run' : ''}${openAttr(open, 'history')}><summary>기록 <span class="small sub">호출 ${d.calls.length} · 시각순(최근 먼저)</span></summary>
@@ -1004,7 +1043,13 @@ function planContent(d, p, edits) {
     return `<b title="${esc(c?.text ?? '')}">${esc(id)}</b>`;
   };
   const steps = (p.steps || []).map((x) => `<tr><td class="m">${x.conditions.map(cond).join(' ')}</td><td class="pre">${esc(x.change)}</td><td class="pre">${esc(x.verify)}</td></tr>`).join('');
-  return `${questions}${size}${split}
+  // 팀 나누기(둘 이상의 팀일 때만): 팀마다 맡을 조건·바꿀 파일·나눈 이유. 승인 뒤에는 고른 것(팀대로 | 한 팀으로)
+  const ts = d.plan?.teams || [];
+  const chosen = d.plan?.teamsChoice === 'one' ? ' · 한 팀으로 승인함' : d.plan?.teamsChoice === 'plan' ? ' · 팀대로 승인함' : '';
+  const teams = ts.length
+    ? `<h3>팀 나누기 · 팀 ${ts.length}개<span class="small sub">${esc(chosen)}</span></h3><div class="small sub">팀마다 자기 사본에서 구현 → 검사 → 검증 2명 → 중재 → 수정을 동시에 돌고, 앱이 합쳐 전체를 다시 검사·검증한다. 비용은 팀 수만큼 는다</div>${scroll(`<table class="t planteams"><thead><tr><th style="width:12%">팀</th><th style="width:18%">맡을 조건</th><th style="width:30%">바꿀 파일</th><th style="width:40%">이렇게 나눈 이유</th></tr></thead><tbody>${ts.map((t) => `<tr data-team="${esc(t.name)}"><td><b>${esc(t.name)}</b></td><td class="m">${t.conditions.map(cond).join(' ')}</td><td class="m">${esc(t.files.join(', ') || '—')}</td><td class="pre">${esc(t.why)}</td></tr>`).join('')}</tbody></table>`)}`
+    : '';
+  return `${questions}${size}${split}${teams}
 <h3>고른 설계</h3><div class="approach">${esc(p.approach)}</div>
 <h3>버린 대안</h3>${ul((p.alternatives || []).map((a) => `<li><div class="bi"><span class="pre">${esc(a.shape)}</span><span class="sub">— ${esc(a.whyNot)}</span></div></li>`))}
 <h3>바꿀 파일 ${(p.files || []).length}개</h3>${ul((p.files || []).map((f) => `<li><span class="m">${esc(f.path)}</span>${f.why ? ` <span class="sub">— ${esc(f.why)}</span>` : ''}</li>`))}
@@ -1058,9 +1103,15 @@ export function afterApprove(edits, id) {
   return edits?.id === id ? null : edits;
 }
 
-/** 이 작업의 한도 칸에 보일 값: 고친 값(같은 작업일 때만) 아니면 제안값. 고정 항목은 null(입력 없음) */
+/** 팀 나누기 선택(계획이 둘 이상의 팀으로 나눴을 때): 고른 값(같은 작업일 때만) 아니면 plan(팀대로). 나누지 않은 계획은 null */
+const teamsShown = (d, edits) => (d.plan?.teams?.length ? (edits?.id === d.id && edits.values.teams === 'one' ? 'one' : 'plan') : null);
+
+/** 사용자가 고른 팀 나누기(plan | one): 한도·목표 입력과 같은 기억(값 키 teams) */
+export const editTeams = (edits, id, value) => editLimit(edits, id, 'teams', value);
+
+/** 이 작업의 한도 칸에 보일 값: 고친 값(같은 작업일 때만) 아니면 제안값(한 팀으로 고르면 한 팀 제안). 고정 항목은 null(입력 없음) */
 function limitInputs(d, edits) {
-  const sg = d.plan?.suggestion || {};
+  const sg = (teamsShown(d, edits) === 'one' ? d.plan?.suggestionOne : null) || d.plan?.suggestion || {};
   const mine = edits?.id === d.id ? edits.values : {};
   return LIMIT_ROWS.map(([k, label, unit, at]) => {
     const s = sg[k] || { value: d.task.limits[k], fixed: false, basis: '제안 없음 — 지금 값' };
@@ -1093,7 +1144,10 @@ export function approveBody(d, edits) {
   // 질문이 있으면 답(질문 순서, 빈 칸은 '' = 답 없음)을 보낸다. 질문이 없는 계획은 지금과 같은 본문
   const q = d.plan?.result?.questions || [];
   const answers = q.length ? { answers: q.map((_, i) => String(answerShown(d, edits, i)).trim()) } : {};
-  return goal ? { ok: true, limits, goal, ...answers } : { ok: true, limits, ...answers };
+  // 계획이 팀을 나눴으면 고른 것(plan | one)을 보낸다. 나누지 않은 계획은 지금과 같은 본문
+  const ts = teamsShown(d, edits);
+  const teams = ts ? { teams: ts } : {};
+  return goal ? { ok: true, limits, goal, ...answers, ...teams } : { ok: true, limits, ...answers, ...teams };
 }
 
 /** 오른쪽 열(계획 승인 대기): 한도 세 칸(제안값 또는 사용자가 고친 값을 채운 입력과 근거, 고정 항목은 값과 '작업 파일에 고정') · 승인하고 시작 · 중단 · 작업 정보 */
@@ -1105,7 +1159,13 @@ function planAside(d, { open, edits } = {}) {
     return `<div class="lim" data-key="${k}"><label class="k" for="${id}">${esc(label)}</label><span class="in">${k === 'maxUsd' ? `${esc(unit)} ${input}` : `${input} ${esc(unit)}`}</span><div class="basis small sub" title="${esc(s.basis)}">${esc(s.basis)}</div></div>`;
   }).join('');
   const abort = (d.headline?.actions || []).find((a) => a.op === 'abort');
-  return `<section class="limits" aria-label="한도"><h2>한도</h2>${rows}
+  // 팀 나누기 선택: 그대로(팀대로 동시에) 또는 한 팀으로. 고르면 한도 제안이 그에 맞게 바뀐다
+  const ts = teamsShown(d, edits);
+  const n = d.plan?.teams?.length ?? 0;
+  const pick = ts
+    ? `<div class="teampick" role="radiogroup" aria-label="팀 나누기"><h2>팀 나누기</h2><label><input type="radio" name="teams" data-teams="plan"${ts === 'plan' ? ' checked' : ''}> 팀대로 — 팀 ${n}개가 동시에</label><label><input type="radio" name="teams" data-teams="one"${ts === 'one' ? ' checked' : ''}> 한 팀으로 — 나누지 않고 차례로</label><div class="small sub">팀대로 하면 기다리는 시간이 줄지만 비용은 팀 수만큼 는다 (합친 뒤 전체 검증 포함)</div></div>`
+    : '';
+  return `${pick}<section class="limits" aria-label="한도"><h2>한도</h2>${rows}
 <div class="small sub raisenote">비용 한도에 막혀도 올려 다시 시도할 수 있음</div>
 <div class="actions"><button type="button" class="primary" data-act="approve">승인하고 시작</button>${abort ? `<button type="button" class="quiet" data-act="action" data-op="abort">${esc(abort.label)}</button>` : ''}</div></section>
 ${infoFold(d, { open })}`;
@@ -1119,8 +1179,10 @@ export function dashboardParts(d, { open, logs, edits } = {}) {
   if (d.status === 'PLANNED') return [header(d, { open }), stageStrip(d), planBody(d, { open, edits }), historyFold(d, { open })];
   // 승인된 계획은 접힌 칸으로 남긴다 (계획 단계가 없는 작업은 칸이 없다)
   const plan = planFold(d, { open });
-  if (d.status === 'RUNNING') return [header(d, { open }), stageStrip(d), nowBox(d, { open }), findingsLine(d, { open }), roundsLine(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
-  return [header(d, { open }), nowBox(d, { open, edits }), conditionTable(d, { open }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
+  // 팀 작업: 팀 카드를 지금 칸 앞에(진행 중), 끝난 상태는 상태 상자 뒤에
+  const teams = teamCards(d);
+  if (d.status === 'RUNNING') return [header(d, { open }), stageStrip(d), ...(teams ? [teams] : []), nowBox(d, { open }), findingsLine(d, { open }), roundsLine(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
+  return [header(d, { open }), nowBox(d, { open, edits }), ...(teams ? [teams] : []), conditionTable(d, { open }), remainingLists(d, { open }), findingList(d, { open }), roundList(d, { open }), ...(plan ? [plan] : []), runningFold(d, { logs, open }), historyFold(d, { open })];
 }
 export const dashboard = (d, opts) => dashboardParts(d, opts).join('\n');
 

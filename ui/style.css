@@ -342,3 +342,16 @@ ul.clist .cnote { grid-column: 2 / -1; color: var(--sub); line-height: 1.45; ove
 .limits .lim .k { color: var(--sub); }
 .limits .lim .basis { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .limits input { font: inherit; width: 88px; min-height: 30px; padding: 0 6px; border: 1px solid #d4d4ce; border-radius: 6px; }
+
+/* 팀 카드(계획이 작업을 팀으로 나눈 작업): 팀마다 칸 하나를 나란히, 좁으면 위아래 */
+.teams { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin: 8px 0; }
+.teamcard { border: 1px solid var(--line, #ddd); border-radius: 6px; padding: 8px 10px; min-width: 0; }
+.teamcard.run { border-color: #7aa7e0; }
+.teamcard.bad { border-color: #d99; }
+.teamcard .th { display: flex; align-items: center; gap: 6px; }
+.teamcard .th .push { flex: 1; }
+.teamcard .tnow { margin: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.teamcard .tblock { margin-top: 4px; }
+.mergeline { margin: -2px 0 8px; }
+.teampick { margin-bottom: 12px; }
+.teampick label { display: block; margin: 4px 0; }

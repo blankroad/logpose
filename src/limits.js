@@ -50,7 +50,11 @@ export function usableCall(c) {
  * 호출 시간: 이 작업의 역할(진행 요약 sum 제외) 모델들과 같은 모델의 지난 호출 중 가장 긴 시간 × 2를 분으로 올림, 최소 20분. 기록이 없으면 기본값.
  *   끊긴(interrupted) 호출은 종료 시각이 복구 시각이라 뺀다.
  */
-export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0 }) {
+export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0, teams }) {
+  // 팀 수: 주지 않으면 계획의 teams 수(없으면 1). 둘 이상이면 회차 루프가 팀마다 한 번 + 합친 뒤 전체 검증 한 번 돈다
+  const nTeams = Number.isInteger(teams) && teams > 0 ? teams : Array.isArray(plan?.teams) && plan.teams.length > 1 ? plan.teams.length : 1;
+  const loops = nTeams > 1 ? nTeams + 1 : 1;
+  const loopNote = nTeams > 1 ? ` × (팀 ${nTeams}개 + 합친 뒤 전체 검증 1)` : '';
   const fixed = new Set(task.limitsFixed || []);
   // 깨진 호출 항목(null·필드 타입이 다른 것)은 그 항목만 빼고, 같은 기록의 유효한 호출은 그대로 쓴다
   let badCalls = 0;
@@ -67,7 +71,8 @@ export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0 }
 
   // 회차
   const r = Number.isInteger(plan?.rounds) ? Math.min(6, Math.max(1, plan.rounds)) : DEFAULT_LIMITS.maxRounds;
-  out.maxRounds = { value: r, fixed: false, basis: Number.isInteger(plan?.rounds) ? `계획의 예상 회차 ${r}${plan.size ? ` (규모 ${plan.size})` : ''}` : `계획에 예상 회차가 없음 — 기본값 ${r}` };
+  const roundsNote = nTeams > 1 ? ` · 팀마다와 합친 뒤 전체 검증에서 따로 센다` : '';
+  out.maxRounds = { value: r, fixed: false, basis: (Number.isInteger(plan?.rounds) ? `계획의 예상 회차 ${r}${plan.size ? ` (규모 ${plan.size})` : ''}` : `계획에 예상 회차가 없음 — 기본값 ${r}`) + roundsNote };
   // 비용 계산에 쓰는 회차는 확정될 회차(고정이면 그 값)
   const rounds = fixed.has('maxRounds') ? task.limits.maxRounds : r;
 
@@ -103,11 +108,13 @@ export function suggestLimits({ task, plan, history = { tasks: [] }, spent = 0 }
     // 근거가 없으면 기본 구현 예산 + 이미 쓴 계획 비용 (비용 한도는 작업 전체 합이라 계획 비용을 빼먹으면 첫 구현 전에 막힌다)
     const why = roles.some(([, c]) => c.kind === 'claude') ? '지난 기록 없음' : 'claude 역할 없음';
     const sp = spent || 0;
-    out.maxUsd = { value: ceilCents(DEFAULT_LIMITS.maxUsd + sp), fixed: false, basis: [`${why} — 기본 구현 예산 ${money(DEFAULT_LIMITS.maxUsd)} + 계획 호출 ${money(sp)}`, ...tail].join(' · ') + brokenNote };
+    const budget = loops > 1 ? `기본 구현 예산 ${money(DEFAULT_LIMITS.maxUsd)}${loopNote}` : `기본 구현 예산 ${money(DEFAULT_LIMITS.maxUsd)}`;
+    out.maxUsd = { value: ceilCents(DEFAULT_LIMITS.maxUsd * loops + sp), fixed: false, basis: [`${why} — ${budget} + 계획 호출 ${money(sp)}`, ...tail].join(' · ') + brokenNote };
   } else {
-    const value = ceilCents(total + (spent || 0));
+    const value = ceilCents(total * loops + (spent || 0));
     const plus = spent ? [`계획 호출 ${money(spent)}`] : [];
-    out.maxUsd = { value: Math.max(0.01, value), fixed: false, basis: [parts.join(' + '), ...plus, ...tail].join(' · ') + brokenNote };
+    const head = loops > 1 ? `(${parts.join(' + ')})${loopNote}` : parts.join(' + ');
+    out.maxUsd = { value: Math.max(0.01, value), fixed: false, basis: [head, ...plus, ...tail].join(' · ') + brokenNote };
   }
 
   // 호출 시간

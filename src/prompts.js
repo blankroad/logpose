@@ -1,6 +1,8 @@
 // 역할별 지시문, 구조화 반환 스키마(DESIGN.md 4), 반환 검증·정규화.
 // 스키마는 codex --output-schema strict 모드에 맞춘다: 모든 필드 필수, 추가 필드 없음, 없는 값은 null.
+import path from 'node:path';
 import { shellNote } from './platform.js';
+import { DEFAULT_MAX_TEAMS } from './taskfile.js';
 
 const str = { type: 'string' };
 const strArr = { type: 'array', items: str };
@@ -67,6 +69,8 @@ export const SCHEMAS = {
     size: { type: 'string', enum: ['small', 'medium', 'large'] },
     rounds: { type: 'integer' },
     split: { type: ['string', 'null'] },
+    // 팀 나누기: 서로 기다리지 않고 따로 구현할 수 있을 때만 둘 이상, 아니면 한 팀(모든 review 조건)
+    teams: { type: 'array', items: obj({ name: str, conditions: strArr, files: strArr, why: str }) },
   }),
   // 진행 요약(선택 역할 sum, 도구 없음): 지금 하는 일·사정·지금까지 한 일·조건별 한 줄. 화면 표시용이고 판정·흐름에 쓰지 않는다
   sum: obj({
@@ -82,7 +86,7 @@ export const SCHEMAS = {
  * 에이전트 호출과 반환 검사가 같은 ctx로 부른다.
  */
 export const schemaFor = (role, ctx) =>
-  role === 'impl' || role === 'fix' ? SCHEMAS.work : role === 'med' ? SCHEMAS.med : role === 'plan' ? SCHEMAS.plan : ctx?.goal?.text ? SCHEMAS.reviewGoal : SCHEMAS.review;
+  role === 'impl' || role === 'fix' || role === 'resolve' ? SCHEMAS.work : role === 'med' ? SCHEMAS.med : role === 'plan' ? SCHEMAS.plan : ctx?.goal?.text ? SCHEMAS.reviewGoal : SCHEMAS.review;
 
 // ───────────── 검증 ─────────────
 
@@ -126,7 +130,7 @@ export function validateResult(role, out, ctx) {
   const blank = (v) => !String(v).trim();
 
   let value;
-  if (role === 'impl' || role === 'fix') {
+  if (role === 'impl' || role === 'fix' || role === 'resolve') {
     out.tests.forEach((t, i) => {
       if (!ids.has(t.condition)) e(`tests[${i}].condition: 작업 파일에 없는 조건 id (${JSON.stringify(t.condition)})`);
     });
@@ -173,8 +177,9 @@ export function validateResult(role, out, ctx) {
     value = {
       verdict: out.verdict,
       conditions: out.conditions.map(({ id, status, brief, evidence }) => ({ id, status, brief, evidence })),
+      // 팀 단계의 지적 id는 팀 이름을 앞에 붙인다(팀마다 회차 번호가 따로라 R1-1-1이 겹치지 않게)
       findings: out.findings.map((f, i) => ({
-        id: `R${ctx.reviewer}-${ctx.round}-${i + 1}`,
+        id: `${ctx.idPrefix ?? ''}R${ctx.reviewer}-${ctx.round}-${i + 1}`,
         agentId: f.id,
         condition: f.condition,
         severity: f.severity,
@@ -222,7 +227,8 @@ export function validateResult(role, out, ctx) {
     for (const c of ctx.task.conditions) if (!covered.has(c.id)) e(`steps: 조건 ${c.id}를 다루는 단계가 없음 (모든 조건 id가 어느 단계에든 한 번 이상)`);
     if (out.rounds < 1 || out.rounds > 6) e(`rounds: 1~6 정수여야 함 (받은 값 ${out.rounds})`);
     if (out.split !== null && blank(out.split)) e('split: 나누지 않으면 null, 나누면 이유');
-    const { goal, direction, notGoals, approach, alternatives, files, steps, risks, questions, size, rounds, split } = out;
+    for (const m of teamErrors(out.teams, ctx.task)) e(m);
+    const { goal, direction, notGoals, approach, alternatives, files, steps, risks, questions, size, rounds, split, teams } = out;
     value = {
       goal: goal.trim(),
       direction,
@@ -236,6 +242,7 @@ export function validateResult(role, out, ctx) {
       size,
       rounds,
       split,
+      teams: teams.map(({ name, conditions, files: fs, why }) => ({ name: name.trim(), conditions, files: fs, why })),
     };
   } else if (role === 'med') {
     const byId = new Map((ctx.findings || []).map((f) => [f.id, f]));
@@ -285,6 +292,70 @@ export function validateResult(role, out, ctx) {
   return errors.length ? { ok: false, errors } : { ok: true, value };
 }
 
+/**
+ * 팀 파일 경로 비교용 정규화(저장소 기준): 구분자 `/`, `.`·`..` 마디를 풀고 끝의 `/` 없이. `.`(저장소 전체)은 ''.
+ * 저장소 밖(절대 경로·드라이브 경로·풀었을 때 `..`로 시작)은 null
+ */
+export function teamPath(p) {
+  const s = String(p).trim().replace(/\\/g, '/');
+  if (s.startsWith('/') || /^[A-Za-z]:/.test(s)) return null;
+  const n = path.posix.normalize(s).replace(/\/+$/, '');
+  if (n === '..' || n.startsWith('../')) return null;
+  return n === '.' ? '' : n;
+}
+/** 두 경로가 겹치나: 같거나 한쪽이 다른 쪽의 상위 폴더 */
+const pathsOverlap = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`) || a === '' || b === '';
+/** 팀 이름: 비어 있지 않고 공백·':'·']' 없음(지시문 머리 team=이름, 수정 항목 이름 '팀:id'에 쓴다) */
+const TEAM_NAME = /^[^\s:\]]{1,40}$/;
+
+/**
+ * 계획의 팀 나누기 검사 → [오류 문장]. 팀은 하나 이상, 이름 유일, 팀 수 ≤ task.maxTeams(기본 DEFAULT_MAX_TEAMS),
+ * 모든 review 조건이 정확히 한 팀에 (check 조건·없는 id는 넣지 않는다), 두 팀의 파일이 겹치지 않는다(같은 경로·상위 폴더 포함)
+ */
+export function teamErrors(teams, task) {
+  const errs = [];
+  const max = task.maxTeams ?? DEFAULT_MAX_TEAMS;
+  if (!teams.length) errs.push('teams: 팀이 하나 이상 있어야 함 (나누지 않으면 모든 review 조건을 한 팀에)');
+  if (teams.length > max) errs.push(`teams: 팀은 ${max}개 이하여야 함 (받은 개수 ${teams.length}) — 작업 파일의 maxTeams가 상한`);
+  const byId = new Map(task.conditions.map((c) => [c.id, c]));
+  const owner = new Map();
+  const names = new Set();
+  // review 조건이 하나도 없는 작업(검사 조건만)은 나눌 것이 없다: conditions가 빈 팀 하나만 (지금 흐름 그대로 돈다)
+  const noReview = !task.conditions.some((c) => c.verify === 'review');
+  teams.forEach((t, i) => {
+    const p = `teams[${i}]`;
+    if (!TEAM_NAME.test(t.name.trim())) errs.push(`${p}.name: 비어 있지 않은 짧은 이름(공백·':'·']' 없이, 40자 이내)이어야 함 (${JSON.stringify(t.name)})`);
+    else if (names.has(t.name.trim())) errs.push(`${p}.name: 팀 이름 중복 (${t.name.trim()})`);
+    names.add(t.name.trim());
+    if (!t.conditions.length && !(noReview && teams.length === 1)) {
+      errs.push(noReview ? `${p}.conditions: review 조건이 없는 작업은 conditions가 빈 팀 하나로 둔다 (받은 팀 ${teams.length}개)` : `${p}.conditions: 맡을 review 조건이 하나 이상 있어야 함`);
+    }
+    t.conditions.forEach((id, j) => {
+      const c = byId.get(id);
+      if (!c) errs.push(`${p}.conditions[${j}]: 작업 파일에 없는 조건 id (${JSON.stringify(id)})`);
+      else if (c.verify !== 'review') errs.push(`${p}.conditions[${j}]: ${id}는 check 조건이라 팀에 넣지 않음 (모든 팀이 자기 사본에서 검사 명령을 돌린다)`);
+      else if (owner.has(id)) errs.push(`${p}.conditions[${j}]: ${id}가 두 팀(${owner.get(id)}, ${t.name})에 있음 — 조건은 정확히 한 팀에`);
+      else owner.set(id, t.name);
+    });
+    t.files.forEach((f, j) => {
+      if (!String(f).trim()) errs.push(`${p}.files[${j}]: 경로가 비어 있음`);
+      else if (teamPath(f) === null) errs.push(`${p}.files[${j}]: 저장소 밖 경로 (${JSON.stringify(f)}) — 저장소 안의 상대 경로로 쓴다`);
+    });
+  });
+  for (const c of task.conditions) if (c.verify === 'review' && !owner.has(c.id)) errs.push(`teams: review 조건 ${c.id}를 맡은 팀이 없음 (모든 review 조건이 정확히 한 팀에)`);
+  for (let i = 0; i < teams.length; i++) {
+    for (let j = i + 1; j < teams.length; j++) {
+      // 빈 경로·저장소 밖 경로는 위에서 따로 오류로
+      const norm = (t) => t.files.filter((f) => String(f).trim()).map(teamPath).filter((x) => x !== null);
+      for (const a of norm(teams[i])) {
+        const b = norm(teams[j]).find((x) => pathsOverlap(a, x));
+        if (b !== undefined) errs.push(`teams: 팀 ${teams[i].name}과 ${teams[j].name}의 파일이 겹침 (${a || '(전체)'} · ${b || '(전체)'}) — 두 팀이 같은 파일을 바꾸면 따로 구현할 수 없으니 한 팀으로 둔다`);
+      }
+    }
+  }
+  return errs;
+}
+
 // ───────────── 지시문 ─────────────
 
 const condTable = (task) => task.conditions.map((c) => `- ${c.id} [${c.verify}] ${c.text}`).join('\n');
@@ -328,7 +399,8 @@ function recheckPart(fixes, round) {
   if (!fixes.length) return ['', `## 지난 회차 수정 재확인\n${round > 1 ? '지난 회차 중재가 낸 수정 항목이 없다' : '1회차라 재확인할 수정 항목이 없다'}: rechecks는 빈 배열 []로 낸다.`];
   return [
     '',
-    `## 지난 회차 수정 재확인 (${round - 1}회차 중재의 수정 항목 ${fixes.length}건)`,
+    // 1회차에 수정 항목이 있으면 팀 단계에서 남은 수정(회차 한도에 닿은 팀, id는 '팀:id')
+    round > 1 ? `## 지난 회차 수정 재확인 (${round - 1}회차 중재의 수정 항목 ${fixes.length}건)` : `## 지난 회차 수정 재확인 (팀 단계에서 남은 수정 항목 ${fixes.length}건)`,
     '아래 수정 항목마다 rechecks에 정확히 한 항목을 낸다: fix(수정 id), status(fixed: 지시대로 고쳐져 원래 문제가 재현되지 않음 | unfixed: 아직 재현되거나 지시가 반영되지 않음 | unknown: 확인할 수 없음), evidence(확인한 근거 위치·명령). 빠진 id·없는 id·중복은 형식 오류로 돌려보낸다. 새로 찾은 다른 문제는 rechecks가 아니라 findings에 낸다.',
     json(fixes.map(({ id, findings, condition, instruction }) => ({ id, findings, condition, instruction }))),
   ];
@@ -388,11 +460,59 @@ function goalPart(goal, role) {
   const rule = WORK_ROLE(role) ? GOAL_RULE.work : role === 'med' ? GOAL_RULE.med : GOAL_RULE.rev;
   return ['## 목표 (사용자가 승인한 기준)', `목표: ${goal.text}`, `방향(우선할 것):\n${list(goal.direction)}`, `하지 않을 것:\n${list(goal.notGoals)}`, rule, ''];
 }
-const WORK_ROLE = (role) => role === 'impl' || role === 'fix';
+const WORK_ROLE = (role) => role === 'impl' || role === 'fix' || role === 'resolve';
 
 /** 계획 지시문의 언어 규칙: 사용자가 승인 화면에서 한국어로 읽는다 (다른 역할 지시문은 바꾸지 않는다) */
 export const PLAN_LANG =
   '언어: 사람이 읽는 글(goal, direction, notGoals, approach, alternatives, files.why, steps, risks, questions, split)은 한국어로 쓴다. 코드·파일 경로·식별자·명령은 원문 그대로 둔다.';
+
+/** 계획 지시문의 팀 나누기 규칙 */
+const TEAM_RULE = (task) => [
+  `팀 나누기: teams([{name, conditions, files, why}])로 이 작업을 몇 팀이 맡을지 정한다. 팀마다 자기 격리 사본에서 구현 → 검사 → 검증 2명 → 중재 → 수정 회차를 동시에 돌고, 모든 팀이 끝나면 앱이 결과를 합쳐 전체를 다시 검사·검증한다. 비용은 팀 수만큼 는다.`,
+  `서로 기다리지 않고 따로 구현할 수 있을 때만 나눈다(다른 팀의 결과가 있어야 시작할 수 있거나 같은 파일을 함께 바꿔야 하면 나누지 않는다). 아니면 한 팀으로 둔다: 팀 하나에 모든 review 조건. 팀은 ${task.maxTeams ?? DEFAULT_MAX_TEAMS}개 이하. review 조건이 하나도 없으면(검사 조건만) 나누지 않고 conditions가 빈 팀 하나로 둔다.`,
+  'name은 짧은 이름(공백·\':\' 없이, 예: api, ui), conditions는 그 팀이 맡을 review 조건 id(모든 review 조건이 정확히 한 팀에, check 조건은 넣지 않는다 — 모든 팀이 검사 명령을 돌린다), files는 그 팀이 바꿀 파일·폴더(두 팀의 파일이 겹치면 안 된다), why는 이렇게 나눈 이유(한국어). 어기면 형식 오류로 돌려보낸다.',
+];
+
+/**
+ * 팀 단계 지시문의 팀 절: 맡은 조건·파일과 다른 팀이 맡은 조건·파일. team: { name, conditions, files, count, others:[{ name, conditions:[{id, text}], files }] } | 없음(절 없음)
+ */
+function teamPart(team, role) {
+  if (!team) return [];
+  const files = (xs) => (xs?.length ? xs.join(', ') : '(정하지 않음)');
+  const who = { impl: '구현', fix: '수정', rev1: '검증 1', rev2: '검증 2', med: '중재' }[role] || role;
+  return [
+    '',
+    `## 팀 ${team.name} (팀 ${team.count}개가 동시에 일한다)`,
+    `이 작업은 승인된 계획대로 팀 ${team.count}개로 나뉘어, 팀마다 자기 격리 사본에서 동시에 진행된다. 너는 팀 ${team.name}의 ${who}다. 위 완료 조건은 이 팀이 맡은 review 조건과 모든 팀이 함께 보는 check 조건뿐이다.`,
+    `이 팀이 바꿀 파일: ${files(team.files)}`,
+    '다른 팀이 맡은 것 (고치지도 판정하지도 않는다. 지적의 condition은 위 조건 id만 쓰고 다른 팀 조건이면 범위 밖(null)으로 낸다. 모든 팀이 끝나면 앱이 합쳐 전체를 다시 검증한다):',
+    ...(team.others.length ? team.others.map((o) => `- 팀 ${o.name}: 조건 ${o.conditions.map((c) => `${c.id} ${c.text}`).join(' / ') || '(없음)'} · 파일 ${files(o.files)}`) : ['(없음)']),
+  ];
+}
+
+/** 팀 단계에서 남은 수정(회차 한도에 닿은 팀의 마지막 중재 수정 항목, id는 '팀:id') — 합친 뒤 1회차 중재 지시문 절 */
+function carriedPart(carried) {
+  if (!carried?.length) return [];
+  return [
+    '',
+    `## 팀 단계에서 남은 수정 ${carried.length}건 (회차 한도에 닿은 팀)`,
+    '아래는 팀 단계에서 회차 한도로 고치지 못하고 넘어온 수정 항목이다. 검증의 재확인(rechecks)과 지적을 보고, 아직 고쳐지지 않았으면 그 지적을 fix로 판정해 fixes에 넣는다.',
+    json(carried.map(({ id, findings, condition, instruction }) => ({ id, findings, condition, instruction }))),
+  ];
+}
+
+/** 합치기 충돌 해결 지시문의 본문. merge: { conflicts:[{ path, kind, teams }], teams:[{ name, conditions, summary, files }] } */
+function resolvePart(merge) {
+  const KIND = { content: '같은 곳을 다르게 바꿈', delete: '한 팀은 지우고 다른 팀은 바꿈', binary: '바이너리라 줄 단위로 합칠 수 없음', add: '두 팀이 같은 새 파일을 다르게 만듦', dir: '한 팀은 파일로, 다른 팀은 그 아래 경로를 둔 폴더로 씀 — 폴더 쪽을 두었다(파일 쪽 의도는 그 팀 요약을 보고 살린다)' };
+  return [
+    '## 할 일 (합치기 충돌 해결)',
+    `팀 ${merge.teams.length}개가 각자 격리 사본에서 한 변경을 앱이 파일 단위로 이 사본에 합쳤다. 아래 파일은 두 팀 이상이 같은 곳을 다르게 바꿔 자동으로 합쳐지지 않았다.`,
+    '충돌 파일 안의 표식(<<<<<<< · ||||||| · ======= · >>>>>>>)을 모두 없애고, 양쪽 팀의 의도를 함께 살리도록 고친다. 한쪽을 버리지 않는다. 충돌 파일 밖은 합치기 때문에 꼭 필요한 것만 고친다. 표식이 남으면 형식 오류로 돌려보낸다.',
+    `충돌 파일:\n${merge.conflicts.map((x) => `- ${x.path} — ${KIND[x.kind] || x.kind} (팀 ${x.teams.join(', ')})`).join('\n')}`,
+    `팀별 요약:\n${merge.teams.map((t) => `- 팀 ${t.name} (조건 ${t.conditions.join(', ')}): ${t.summary || '(요약 없음)'}\n  바꾼 파일: ${t.files.join(', ') || '(없음)'}`).join('\n')}`,
+    '반환 형식은 구현과 같다. changedFiles에는 이번에 고친 파일을 쓴다.',
+  ];
+}
 
 const BRIEF = (what) => `brief는 현황판에 원문 대신 보이는 요약이다: 한국어 한 줄, 60자 안팎, 파일 경로·코드 없이 ${what}. 자세한 내용은 다른 필드에 그대로 쓴다.`;
 
@@ -403,9 +523,13 @@ export function buildPrompt(role, ctx) {
   const { task, round, attempt = 1 } = ctx;
   const goal = role === 'plan' ? null : ctx.goal;
   // 검사 명령이 어느 셸에서 도는지: Windows 서버일 때만 구현·수정·검증 지시문에 (그 밖은 지시문이 지금과 같다)
-  const sh = ['impl', 'fix', 'rev1', 'rev2'].includes(role) ? shellNote(ctx.platform) : null;
-  const parts = [`[logpose role=${role} round=${round} attempt=${attempt}]`, ...goalPart(goal, role), common(task), ...(sh ? [sh] : []), ''];
-  if (role === 'impl') {
+  const sh = ['impl', 'fix', 'rev1', 'rev2', 'resolve'].includes(role) ? shellNote(ctx.platform) : null;
+  // 팀 단계 호출만 머리에 team=이름과 팀 절이 붙는다 (팀이 없는 작업의 지시문은 지금과 같다)
+  const tag = ctx.team ? ` team=${ctx.team.name}` : '';
+  const parts = [`[logpose role=${role} round=${round} attempt=${attempt}${tag}]`, ...goalPart(goal, role), common(task), ...(sh ? [sh] : []), ...teamPart(ctx.team, role), ''];
+  if (role === 'resolve') {
+    parts.push(...resolvePart(ctx.merge), BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
+  } else if (role === 'impl') {
     parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: brief, summary, changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
   } else if (role === 'plan') {
     parts.push(
@@ -415,8 +539,9 @@ export function buildPrompt(role, ctx) {
       '저장소를 읽고 설계안을 두세 가지 견준 뒤 하나를 고른다. 완료 조건마다 무엇을 바꾸고 어떻게 확인할지 단계로 쓴다. 사소한 작업이면 모든 필드를 짧게 쓴다.',
       ...(task.goal ? [`작업 파일의 목표: ${task.goal}`] : []),
       `먼저 목표와 방향을 세운다. 사용자가 승인하면 구현·검증·중재가 모두 이것을 기준으로 일한다: goal(다듬은 목표 한두 문장 — 왜 하는지, 성공하면 어떤 모습인지, 실제 사용 환경. ${task.goal ? '위 작업 파일의 목표를 바탕으로' : '목적에서 세운다'}), direction(우선할 것 2~5개), notGoals(이번에 좇지 않을 것 1개 이상 — 드문 입력, 목표에 필요 없는 방어·일반화 등).`,
-      '반환: goal, direction, notGoals, approach(고른 설계 한두 문단), alternatives([{shape, whyNot}] 버린 대안 하나 이상), files([{path, why}] 바꿀 것으로 예상하는 파일), steps([{conditions: [조건 id], change, verify}] — 모든 조건 id가 어느 단계에든 한 번 이상), risks(문자열 배열), questions(사용자에게 물을 것, 없으면 []), size(small | medium | large), rounds(예상 회차 1~6 정수), split(작업을 나누는 게 낫다면 그 이유, 아니면 null).',
+      '반환: goal, direction, notGoals, approach(고른 설계 한두 문단), alternatives([{shape, whyNot}] 버린 대안 하나 이상), files([{path, why}] 바꿀 것으로 예상하는 파일), steps([{conditions: [조건 id], change, verify}] — 모든 조건 id가 어느 단계에든 한 번 이상), risks(문자열 배열), questions(사용자에게 물을 것, 없으면 []), size(small | medium | large), rounds(예상 회차 1~6 정수), split(작업을 나누는 게 낫다면 그 이유, 아니면 null), teams(아래 팀 나누기).',
       '작업 파일에 없는 조건 id를 쓰거나 조건을 빠뜨리면 형식 오류로 돌려보낸다.',
+      ...TEAM_RULE(task),
       PLAN_LANG,
     );
   } else if (role === 'fix') {
@@ -463,6 +588,7 @@ export function buildPrompt(role, ctx) {
       `검사 결과: exit ${ctx.check?.exit} (${ctx.check?.pass ? '통과' : '실패'})`,
       `검증 1:\n${json(rv(ctx.reviews?.rev1))}`,
       `검증 2:\n${json(rv(ctx.reviews?.rev2))}`,
+      ...carriedPart(ctx.carried),
       '반환: brief, decisions(finding은 위 지적 id, decision, criterion, brief, reason), fixes(id, findings, condition, brief, instruction), summary.',
       BRIEF('이번 중재 결과가 무엇인지(맨 위 brief), 왜 그렇게 판정했는지(decisions), 무엇을 고칠지(fixes)'),
     );

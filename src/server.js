@@ -89,7 +89,7 @@ const noTask = (id) => new HttpError(404, { error: `작업 없음: ${id}` });
 
 /**
  * 요청 처리기. handler.runs: 이 프로세스가 백그라운드로 돌리는 작업(id → Promise).
- * handler.shutdown(): Windows 서버 종료 — 곧바로(첫 대기 전에) 새 요청·새 작업·새 호출을 막고 돌던 Runner에 알린 뒤, 시간 한도 안에 Runner가 끝나기를 기다리고
+ * handler.shutdown(): 서버 종료 — 곧바로(첫 대기 전에) 새 요청·새 작업·새 호출을 막고 돌던 Runner에 알린 뒤, 시간 한도 안에 Runner가 끝나기를 기다리고
  * 그래도 남은 진행 중 호출의 트리를 정리한다(stopRunningCalls)
  */
 export function createHandler({ dataDir } = {}) {
@@ -224,7 +224,8 @@ export function createHandler({ dataDir } = {}) {
         throw e;
       }
     }
-    // POST /api/tasks/:id/approve { limits?: { maxRounds?, maxUsd?, callTimeoutMin? }, goal?: 문자열, answers?: [문자열] }: PLANNED → 확정 한도·목표로 1회차 구현 시작
+    // POST /api/tasks/:id/approve { limits?: { maxRounds?, maxUsd?, callTimeoutMin? }, goal?: 문자열, answers?: [문자열], teams?: 'plan' | 'one' }: PLANNED → 확정 한도·목표로 1회차 구현 시작
+    // teams: 계획이 둘 이상의 팀으로 나눴을 때 그대로(plan, 기본) 또는 한 팀으로(one) 돌린다
     // goal은 생략만 계획의 goal(빈 글·null·문자열이 아닌 값은 400). answers는 계획 questions와 같은 순서·길이(빈 문자열은 답 없음). 검사는 엔진이 한다
     if (parts.length === 3 && method === 'POST' && parts[2] === 'approve') {
       load(id);
@@ -234,10 +235,12 @@ export function createHandler({ dataDir } = {}) {
         await E.recover({ dataDir: dir });
         guard();
         if (runs.has(id)) throw new E.UserError(`${id}는 이미 실행 중`);
-        const st = E.approveTask(id, { limits: body.limits, goal: body.goal, answers: body.answers }, { dataDir: dir });
+        const st = E.approveTask(id, { limits: body.limits, goal: body.goal, answers: body.answers, teams: body.teams }, { dataDir: dir });
         background(id);
         // 답을 보냈을 때만 응답에 answers (보내지 않은 승인의 응답은 지금과 같다)
-        return [202, { id, status: 'RUNNING', limits: st.task.limits, goal: st.plan.goal ?? null, ...(body.answers !== undefined ? { answers: st.plan.answers } : {}) }];
+        // 팀을 고르는 계획(둘 이상의 팀)이면 응답에 teams(plan | one)와 팀 수 (나누지 않은 계획의 응답은 지금과 같다)
+        const split = st.plan.teams ? { teams: st.plan.teams, teamCount: st.teams?.length ?? 1 } : {};
+        return [202, { id, status: 'RUNNING', limits: st.task.limits, goal: st.plan.goal ?? null, ...(body.answers !== undefined ? { answers: st.plan.answers } : {}), ...split }];
       } catch (e) {
         if (e instanceof E.ApproveError) throw new HttpError(400, { error: e.message });
         if (e instanceof E.UserError) throw new HttpError(409, { error: e.message });
@@ -381,7 +384,8 @@ export async function startServer({ dataDir, port = 4777, host = '127.0.0.1' } =
     url: `http://${host}:${actual}`,
     runs: handler.runs,
     /**
-     * Windows 서버 종료: 첫 대기 전에 수신을 닫기 시작하고(server.close) 새 요청·작업·호출을 막은 뒤(handler.shutdown), Runner 정리를 기다리고 연결을 닫는다.
+     * 서버 종료(모든 플랫폼의 serve 종료 신호): 첫 대기 전에 수신을 닫기 시작하고(server.close) 새 요청·작업·호출을 막은 뒤(handler.shutdown),
+     * Runner(팀으로 도는 작업은 모든 팀 Runner)가 진행 중 호출의 프로세스를 끝내고 상태(BLOCKED 재시작으로 끊김)를 저장하기를 기다리고 연결을 닫는다.
      * → 남은 호출 정리 결과 [{ id, n, pgid, gone }]
      */
     stop: (opts) => {

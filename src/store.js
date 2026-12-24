@@ -13,6 +13,8 @@ export const callPath = (d, id, n, ext) => path.join(callsDir(d, id), `${n}.${ex
 export const workDir = (d, id) => path.join(d, 'work', id);
 // 린트 관문의 시작 상태 사본 (격리 사본과 따로, 시작 상태 결과를 구하는 동안만 있다)
 export const lintStartDir = (d, id) => path.join(d, 'work', `${id}.lint-start`);
+// 팀 사본: 계획이 작업을 팀으로 나누면 팀마다 시작 상태에서 만든 자기 사본 (격리 사본 옆 `<id>.team-<k>`, k는 1부터)
+export const teamDir = (d, id, k) => path.join(d, 'work', `${id}.team-${k}`);
 export const abortPath = (d, id) => path.join(d, 'tasks', id, 'abort');
 
 /** 다음 작업 id를 배타적으로 확보한다 (tasks/<id> 폴더 생성으로) */
