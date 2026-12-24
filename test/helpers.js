@@ -6,6 +6,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateResult as validateRaw } from '../src/prompts.js';
 
+// 시험을 Herdr 안에서 돌려도 lp가 진짜 패인을 깨울 곳으로 등록하지 않게 한다
+for (const k of Object.keys(process.env)) if (k.startsWith('HERDR_')) delete process.env[k];
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const FAKE = path.join(here, 'fake-agent.js');
 export const BIN = path.join(here, '..', 'bin', 'logpose.js');

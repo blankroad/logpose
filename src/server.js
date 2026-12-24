@@ -10,6 +10,7 @@ import { callStart, killStale } from './proc.js';
 import * as S from './store.js';
 import { stopSummaries } from './summary.js';
 import * as V from './view.js';
+import { loadWake, waker } from './wake.js';
 
 export const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 export const BODY_MAX = 1024 * 1024;
@@ -92,8 +93,19 @@ const noTask = (id) => new HttpError(404, { error: `작업 없음: ${id}` });
  * handler.shutdown(): 서버 종료 — 곧바로(첫 대기 전에) 새 요청·새 작업·새 호출을 막고 돌던 Runner에 알린 뒤, 시간 한도 안에 Runner가 끝나기를 기다리고
  * 그래도 남은 진행 중 호출의 트리를 정리한다(stopRunningCalls)
  */
-export function createHandler({ dataDir } = {}) {
+export function createHandler({ dataDir, port, wakeRetryMs } = {}) {
   const dir = S.dataDir(dataDir);
+  const wake = waker({ dir, port, ...(wakeRetryMs ? { retryMs: wakeRetryMs } : {}) }); // 작업이 멈추면 맡긴 메인 에이전트의 Herdr 패인에 알린다
+  const waking = new Set(); // 보내는 중인 첫 시도 (서버 종료가 잠깐 기다린다)
+  const mute = new Map(); // 작업 id → 스스로 중단을 요청한 패인 (자기가 멈춘 것은 알리지 않는다)
+  const settle = (id) => {
+    const p = wake.settle(id, { except: mute.get(id) }).finally(() => waking.delete(p));
+    waking.add(p);
+  };
+  /** 끊긴 작업을 정리하고, 그래서 막힌 작업의 메인을 깨운다 */
+  const recover = async () => {
+    for (const id of await E.recover({ dataDir: dir })) settle(id);
+  };
   const runs = new Map();
   const life = E.lifecycle(); // 서버 종료 중이면 새 작업·호출을 시작하지 않는다
   const closing = () => new HttpError(503, { error: '서버 종료 중 — 새 작업·실행을 받지 않음' });
@@ -112,7 +124,10 @@ export function createHandler({ dataDir } = {}) {
     guard();
     const p = E.runTask(id, { dataDir: dir, life })
       .catch((e) => console.error(`logpose: ${id} 실행 오류: ${e.stack || e}`))
-      .finally(() => runs.delete(id));
+      .finally(() => {
+        runs.delete(id);
+        settle(id);
+      });
     runs.set(id, p);
   };
 
@@ -124,7 +139,7 @@ export function createHandler({ dataDir } = {}) {
       if (method === 'GET') {
         if (Date.now() - lastRecover > 5000) {
           lastRecover = Date.now();
-          await E.recover({ dataDir: dir });
+          await recover();
         }
         const now = Date.now();
         // 파싱할 수 없는 상태 기록은 목록에서 건너뛴다 (그 작업을 직접 조회하면 오류가 그대로 드러난다)
@@ -167,7 +182,8 @@ export function createHandler({ dataDir } = {}) {
         if (c.status === 'running') live[c.n] = clock.read(key, S.callPath(dir, id, c.n, 'log'), now, { root: roots(V.callRoot(st, c)), shell: c.kind === 'shell' });
         else clock.forget(key);
       }
-      return [200, V.taskDetail(st, { changes: changesOf(st), now, live })];
+      const w = loadWake(dir, id);
+      return [200, { ...V.taskDetail(st, { changes: changesOf(st), now, live }), ...(w ? { wake: w } : {}) }];
     }
     // /api/tasks/:id/diff
     if (parts.length === 3 && parts[2] === 'diff' && method === 'GET') {
@@ -232,7 +248,7 @@ export function createHandler({ dataDir } = {}) {
       const body = await readJson(req, {});
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, { error: '본문은 { limits?, goal?, answers? } 객체여야 함' });
       try {
-        await E.recover({ dataDir: dir });
+        await recover();
         guard();
         if (runs.has(id)) throw new E.UserError(`${id}는 이미 실행 중`);
         const st = E.approveTask(id, { limits: body.limits, goal: body.goal, answers: body.answers, teams: body.teams }, { dataDir: dir });
@@ -247,21 +263,37 @@ export function createHandler({ dataDir } = {}) {
         throw e;
       }
     }
+    // POST /api/tasks/:id/wake { session, pane }: 작업이 멈추면 알릴 메인 에이전트의 Herdr 패인 등록 → { ok, session, pane, agent, status } | { ok: false, reason, status }
+    if (parts.length === 3 && method === 'POST' && parts[2] === 'wake') {
+      load(id);
+      const r = await wake.register(id, await readJson(req, {}));
+      return [200, { ...r, status: load(id).status }];
+    }
     // POST /api/tasks/:id/{abort|retry|import}
     if (parts.length === 3 && method === 'POST' && ['abort', 'retry', 'import'].includes(parts[2])) {
       load(id);
       const op = parts[2];
       try {
         if (op === 'abort') {
-          await readBody(req);
-          const st = await E.abortTask(id, { dataDir: dir });
+          // 본문 { herdr?: { session, pane } }: 중단을 요청한 에이전트의 패인. 그 패인에는 중단됨을 알리지 않는다
+          const by = (await readJson(req, {}))?.herdr;
+          const running = runs.has(id);
+          let st;
+          try {
+            if (by) mute.set(id, by);
+            st = await E.abortTask(id, { dataDir: dir });
+            if (running) await runs.get(id);
+            else settle(id); // 돌던 작업은 실행이 끝날 때 알린다
+          } finally {
+            mute.delete(id);
+          }
           return [200, { ...V.listItem(st), imported: st.imported ?? null }];
         }
         // retry { limits?: { maxUsd?, callTimeoutMin? } }: 한도를 주면 올린 뒤(엔진이 검사, 잘못되면 400·BLOCKED 그대로) 막힌 단계부터
         if (op === 'retry') {
           const body = await readJson(req, {});
           if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, { error: '본문은 { limits? } 객체여야 함' });
-          await E.recover({ dataDir: dir });
+          await recover();
           guard();
           let st = load(id);
           if (st.status !== 'BLOCKED') throw new E.UserError(`${id}는 ${st.status} 상태라 다시 시도할 수 없음 (BLOCKED만)`);
@@ -321,11 +353,18 @@ export function createHandler({ dataDir } = {}) {
   };
   handler.runs = runs;
   handler.life = life;
+  handler.wake = wake;
+  handler.settle = settle;
   handler.shutdown = async ({ timeoutMs = 20_000, platform = process.platform, ops } = {}) => {
     E.beginShutdown(life); // 동기: 이 줄 뒤로 새 작업·새 호출은 시작되지 않는다
     let timer;
     await Promise.race([Promise.allSettled([...runs.values()]), new Promise((r) => (timer = setTimeout(r, timeoutMs)))]);
     clearTimeout(timer);
+    // 끊긴 작업의 메인을 깨우는 첫 시도까지만 잠깐 기다린다 (못 보낸 것은 다음 시작 때 보낸다)
+    let wt;
+    await Promise.race([Promise.allSettled([...waking]), new Promise((r) => (wt = setTimeout(r, 5000)))]);
+    clearTimeout(wt);
+    wake.close();
     // 시간 안에 끝나지 않은 Runner의 진행 중 호출: 같은 생성 시각일 때만 트리를 끝낸다(상태는 그대로 — 다음 시작의 재시작 정리가 확인한다)
     return stopRunningCalls({ dataDir: dir, platform, ops, life });
   };
@@ -363,10 +402,11 @@ export async function stopRunningCalls({ dataDir, platform = process.platform, o
 }
 
 /** 재시작 처리(E.recover) 뒤 127.0.0.1에 연다. → { server, port, url, runs, close() } */
-export async function startServer({ dataDir, port = 4777, host = '127.0.0.1' } = {}) {
+export async function startServer({ dataDir, port = 4777, host = '127.0.0.1', wakeRetryMs } = {}) {
   const dir = S.dataDir(dataDir);
-  await E.recover({ dataDir: dir });
-  const handler = createHandler({ dataDir: dir });
+  const cut = await E.recover({ dataDir: dir });
+  let actual = null;
+  const handler = createHandler({ dataDir: dir, port: () => actual, wakeRetryMs });
   const server = http.createServer((req, res) => {
     handler(req, res);
   });
@@ -377,7 +417,10 @@ export async function startServer({ dataDir, port = 4777, host = '127.0.0.1' } =
       resolve();
     });
   });
-  const actual = server.address().port;
+  actual = server.address().port;
+  // 앞 서버와 함께 끊긴 작업과 못 보낸 알림: 메인을 깨운다
+  for (const id of cut) handler.settle(id);
+  handler.wake.sweep();
   return {
     server,
     port: actual,
@@ -401,6 +444,7 @@ export async function startServer({ dataDir, port = 4777, host = '127.0.0.1' } =
     close: () =>
       new Promise((resolve) => {
         stopSummaries(); // 진행 요약 프로세스는 서버와 함께 끝낸다 (본 호출은 지금처럼 재시작 정리에 맡김)
+        handler.wake.close();
         server.close(() => resolve());
         server.closeAllConnections?.();
       }),

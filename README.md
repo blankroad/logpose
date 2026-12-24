@@ -54,6 +54,15 @@ node bin\logpose.js serve          # http://127.0.0.1:4777, 끝낼 때는 Ctrl+C
 - 검사·린트 명령은 `cmd.exe`에서 돈다: `npm test`, `msbuild /p:Configuration=Release`, `powershell -File .\t.ps1`처럼 cmd 터미널에 친 것과 같이 적는다(sh 문법이 아님). 명령을 찾을 수 없음(exit 9009)은 "검사 실행 불가"로 BLOCKED, 그 밖의 실패 코드는 검사 실패다. 구현·검증 지시문에도 이 셸을 알린다.
 - 중단·시간 초과·서버 종료(Ctrl+C·창 닫기) 때 띄운 프로세스와 그 자손을 `taskkill /PID <pid> /T /F`로 끝내고, 프로세스 목록(PowerShell `Get-CimInstance Win32_Process`)으로 끝난 것을 확인한 뒤에만 정리된 것으로 본다. 확인하지 못하면 결과(종료 코드 0·유효한 반환·시간 초과 포함)를 쓰지 않고 BLOCKED(`reap`), 다시 시도는 남은 프로세스를 먼저 다시 확인한다. 재시작·종료 정리는 띄운 직후 조회한 생성 시각이 정확히 같은 프로세스만 끝내 번호가 재사용된 다른 프로세스를 건드리지 않는다. 서버 종료가 시작되면 새 요청·작업·호출을 받지 않고, 진행 중이던 호출은 결과를 쓰지 않고 BLOCKED(재시작으로 끊김)로 남긴다(다시 시도로 이어 간다). 에이전트·검사 명령은 콘솔 창 없이 돈다.
 
+## 메인 에이전트 깨우기
+
+Herdr 패인의 에이전트가 `lp create`·`approve`·`retry`를 하면 서버가 그 패인을 기억한다(`lp wake <id>`로 직접 등록할 수도 있다). 작업이 멈추면(계획 승인 대기·통합 준비됨·한도 도달·막힘·중단됨) 서버가 `herdr agent prompt`로 그 패인에 한 줄을 보내므로, 에이전트는 기다리지 않고 턴을 끝내도 이어 간다.
+
+- 글에는 작업 id·상태·조건 충족 수만 넣고, 사용자의 결정이 아니라고 밝힌다. 작업 제목이나 에이전트가 쓴 글은 넣지 않는다.
+- 에이전트가 승인·질문 창에 있거나 Herdr가 응답하지 않으면 15초마다 다시 보낸다(12시간까지). 서버가 꺼져 못 보낸 것은 다음 시작 때 보낸다. 그 사이 작업 상태가 바뀌었으면 보내지 않는다. 패인의 터미널이 바뀌었으면 보내지 않고 `알림 못 보냄`으로 남긴다.
+- 스스로 `lp abort`한 패인에는 중단됨을 알리지 않는다. 서버와 Herdr는 같은 기기에 있어야 하고, 서버의 PATH에 `herdr`가 있어야 한다.
+- Herdr 밖에서는 전과 같다: `lp wait`를 에이전트의 백그라운드 명령으로 건다.
+
 ## 데스크톱 앱
 
 Ubuntu에 둔 저장소·logpose 서버·에이전트를 Windows에서 앱 창으로 볼 때(원격 모드)의 구성이다. Windows 저장소는 [Windows 로컬 서버](#windows-로컬-서버)로 그 기기에서 돌린다.
@@ -269,6 +278,7 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 | `GET /api/tasks/:id/calls/:n` | `{call, prompt, result, raw, lines}` (`lines`: 로그 끝 64KiB) |
 | `GET /api/tasks/:id/diff[?file=]` | `{files: [{path, status, add, del, conditions}], add, del, tree, file, patch, truncated}` (시작 상태 대비, 마지막으로 저장된 회차까지). 정리한 작업은 410 `{error: "정리한 작업이라 diff를 볼 수 없습니다(격리 사본을 지움)", cleaned}` |
 | `POST /api/tasks/:id/approve` `{limits?: {maxRounds?, maxUsd?, callTimeoutMin?}, answers?, goal?}` | PLANNED → 202 `{id, status: "RUNNING", limits, goal}`(answers를 보냈으면 `answers`도. 확정 한도, 적지 않은 항목은 제안값. 확정 목표: 본문 goal, 생략하면 계획의 goal. answers: 계획 questions와 같은 순서·길이의 문자열 배열, 빈 문자열은 답 없음, 생략하면 모두 답 없음). 고정 항목을 바꾸려 하거나 잘못된 값, 빈 글·`null`·문자열이 아닌 goal, 길이가 다르거나 문자열이 아닌 값이 섞인 answers는 400(PLANNED 그대로), PLANNED가 아니면 409 |
+| `POST /api/tasks/:id/wake` `{session, pane}` | 작업이 멈추면 알릴 에이전트의 Herdr 패인 등록 → 200 `{ok: true, session, pane, agent, status}` 또는 `{ok: false, reason, status}`(그 패인에 에이전트가 없거나 Herdr에 물어볼 수 없음). 등록한 작업의 상세에는 `wake: {to, last}`가 붙는다 |
 | `POST /api/tasks/:id/abort` | RUNNING·PLANNED·BLOCKED → 200 목록 한 줄. `status`는 중단 처리 뒤의 실제 상태: BLOCKED·PLANNED는 바로 ABORTED, RUNNING은 엔진이 멈춘 뒤의 상태(보통 ABORTED, 프로세스 정리를 확인하지 못하면 BLOCKED(`reap`), 그 사이 끝났으면 그 상태) |
 | `POST /api/tasks/:id/retry` `{limits?: {maxUsd?, callTimeoutMin?}}` | BLOCKED → 202 `{id, status: "RUNNING"}`(limits를 주면 올린 뒤 막힌 단계부터, 응답에 올린 뒤의 `limits`도). 지금 값보다 작거나 같은 값, 쓴 비용보다 작은 비용 한도, `maxRounds`·알 수 없는 한도는 400(BLOCKED 그대로), BLOCKED가 아니면 409 |
 | `POST /api/tasks/:id/import` `{mode: "patch" \| "branch"}` | READY·LIMIT → 200 목록 한 줄 + `imported` |
@@ -282,6 +292,7 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 ```
 <데이터 폴더>/
   tasks/<id>.json                 작업 상태(작업 파일, 회차, 호출 요약과 구조화 반환, 조건 스냅숏, 막힌 사유, 가져오기)
+  tasks/<id>/wake.json            깨울 메인 에이전트의 Herdr 패인과 마지막 알림 (Herdr에서 맡긴 작업만)
   tasks/<id>/calls/<n>.prompt.txt 보낸 지시 (검사는 명령)
   tasks/<id>/calls/<n>.log        실시간 출력 원문 (claude stream-json · codex JSONL · 검사 출력)
   tasks/<id>/calls/<n>.json       구조화 반환 (해석 실패면 원문)

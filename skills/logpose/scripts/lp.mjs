@@ -20,6 +20,8 @@
 //   diff <id> [파일]              시작 상태 대비 바뀐 파일(조건 표시), 파일을 주면 그 파일의 diff
 //   call <id> <n>                호출 n의 역할·모델·시간·비용·토큰·오류·구조화 반환·출력 끝
 //   url [id]                     화면 주소
+//   wake <id>                    작업이 멈추면 깨울 곳을 지금 이 Herdr 패인의 에이전트로 (create·approve·retry는 저절로 등록한다)
+// Herdr 안의 에이전트가 create·approve·retry를 하면, 작업이 멈출 때(승인 대기·통합 준비됨·한도 도달·막힘·중단됨) 서버가 그 패인에 알린다
 // 종료 코드: 0 성공, 1 서버 거부·연결 실패·사용법 오류, 2 wait 시간 초과
 import fs from 'node:fs';
 import path from 'node:path';
@@ -229,6 +231,9 @@ function showPlan(d) {
   return out;
 }
 
+/** 마지막 알림: 보냄 | 못 보냄·기다리는 중(사유) */
+const wakeLast = (l) => (l ? ` · ${{ sent: '알림 보냄', waiting: '알림 못 보냄, 다시 시도 중', failed: '알림 못 보냄' }[l.result] || l.result}${l.reason ? ` (${l.reason})` : ''}` : '');
+
 /** 작업 상세 → 터미널 글: 머리, 완료 조건 표, 남은 것 두 목록, 지적, 할 수 있는 동작 */
 function show(d) {
   const out = [];
@@ -254,6 +259,7 @@ function show(d) {
     }
   }
   if (h.next) out.push(`다음: ${h.next}`);
+  if (d.wake) out.push(`깨우기: ${d.wake.to.agent || '에이전트'} (Herdr ${d.wake.to.session} ${d.wake.to.pane})${wakeLast(d.wake.last)}`);
   // 팀으로 나눠 도는 작업: 팀마다 상태·회차·지금·맡은 조건 충족·비용 (팀이 없는 작업은 이 절이 없다)
   if (d.teams?.length) {
     out.push('', `팀 ${d.teams.length}개 — ${TEAM_PHASE[d.phase] || ''}`);
@@ -333,6 +339,22 @@ function readTask(arg) {
 
 const need = (v, what) => v || die(`${what}가 필요함`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** 이 명령을 실행한 Herdr 패인 { session, pane } | null */
+function herdrPane() {
+  const { HERDR_ENV, HERDR_PANE_ID, HERDR_SESSION } = process.env;
+  return HERDR_ENV === '1' && HERDR_PANE_ID ? { session: HERDR_SESSION || 'default', pane: HERDR_PANE_ID } : null;
+}
+
+/** 작업이 멈추면 이 패인의 에이전트를 깨우게 등록 → { ok, text } (Herdr 밖이면 null) */
+async function registerWake(id) {
+  const me = herdrPane();
+  if (!me) return null;
+  const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/wake`, me, { quiet: true });
+  if (!r.ok) return { ok: false, text: `깨우기: 등록 못 함 — ${r.reason || r.error}. lp wait ${id}를 네 백그라운드 명령으로 건다(다른 터미널·Loom 패인에서 돌리면 끝나도 네가 모른다)` };
+  if (END.has(r.status)) return { ok: true, text: `이미 멈춤 (${r.status}) — lp status ${id}` };
+  return { ok: true, text: `깨우기: 작업이 멈추면 logpose가 이 패인(${r.agent || '에이전트'}, ${r.session} ${r.pane})에 알린다 — 기다리지 말고 턴을 끝낸다` };
+}
+
 const clock = () => new Date().toTimeString().slice(0, 8);
 
 const [cmd, ...rest] = args;
@@ -353,7 +375,8 @@ switch (cmd) {
   }
   case 'create': {
     const r = await api('POST', '/api/tasks', readTask(rest[0]));
-    console.log(`만듦: ${r.id} (${r.status})\n화면: ${screen(r.id)}\n다음: lp wait ${r.id}`);
+    const w = await registerWake(r.id);
+    console.log(`만듦: ${r.id} (${r.status})\n화면: ${screen(r.id)}\n${w?.ok ? w.text : `다음: lp wait ${r.id}${w ? `\n${w.text}` : ''}`}`);
     break;
   }
   case 'wait': {
@@ -393,14 +416,17 @@ switch (cmd) {
     // 답의 개수·형식은 서버(엔진)가 검사하고 거부 사유를 그대로 보인다
     const body = { limits, ...(goalFlag !== undefined ? { goal: goalFlag } : {}), ...(answerFlags ? { answers: answerFlags } : {}), ...(oneTeam ? { teams: 'one' } : {}) };
     const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/approve`, body);
+    const w = await registerWake(id);
     const start = r.teams === 'plan' && r.teamCount > 1 ? `팀 ${r.teamCount}개가 동시에 1회차 구현 시작` : r.teams === 'one' ? '한 팀으로 1회차 구현 시작' : '1회차 구현 시작';
-    console.log(`${id} 승인 — 한도 ${LIMIT.map(([k, , f]) => f(r.limits[k])).join(' · ')}, ${start} (${r.status}) — lp wait ${id}`);
+    console.log(`${id} 승인 — 한도 ${LIMIT.map(([k, , f]) => f(r.limits[k])).join(' · ')}, ${start} (${r.status})${w?.ok ? '' : ` — lp wait ${id}`}`);
     if (r.goal) console.log(`목표: ${one(r.goal)}`);
+    if (w) console.log(w.text);
     break;
   }
   case 'abort': {
     const id = need(rest[0], '작업 id');
-    const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/abort`);
+    const me = herdrPane();
+    const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/abort`, me ? { herdr: me } : undefined);
     console.log(`${id} ${r.statusText}`);
     break;
   }
@@ -418,7 +444,17 @@ switch (cmd) {
     const raised = Object.keys(limits).length > 0;
     const r = await api('POST', `/api/tasks/${encodeURIComponent(id)}/retry`, raised ? { limits } : undefined);
     const lim = raised && r.limits ? ` — 한도 ${LIMIT.filter(([k]) => k in limits).map(([k, , f]) => f(r.limits[k])).join(' · ')}로 올림` : '';
-    console.log(`${id} 다시 시도 (${r.status})${lim} — lp wait ${id}`);
+    const w = await registerWake(id);
+    console.log(`${id} 다시 시도 (${r.status})${lim}${w?.ok ? '' : ` — lp wait ${id}`}`);
+    if (w) console.log(w.text);
+    break;
+  }
+  case 'wake': {
+    const id = need(rest[0], '작업 id');
+    const w = await registerWake(id);
+    if (!w) die('Herdr 패인이 아님 (HERDR_ENV·HERDR_PANE_ID가 없음) — lp wait를 네 백그라운드 명령으로 건다');
+    if (!w.ok) die(w.text);
+    console.log(w.text);
     break;
   }
   case 'import': {
@@ -484,5 +520,5 @@ switch (cmd) {
     console.log(screen(rest[0]));
     break;
   default:
-    die(`알 수 없는 명령: ${cmd ?? '(없음)'}\n명령: status [id] | create <파일|-> | wait <id> | approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]… | abort <id> | retry <id> [--usd x] [--min m] | import <id> patch|branch | cleanup <id> | cleanup --done <저장소> | diff <id> [파일] | call <id> <n> | url [id]`);
+    die(`알 수 없는 명령: ${cmd ?? '(없음)'}\n명령: status [id] | create <파일|-> | wait <id> | approve <id> [--rounds n] [--usd x] [--min m] [--goal "…"] [--answer "…"]… | abort <id> | wake <id> | retry <id> [--usd x] [--min m] | import <id> patch|branch | cleanup <id> | cleanup --done <저장소> | diff <id> [파일] | call <id> <n> | url [id]`);
 }
