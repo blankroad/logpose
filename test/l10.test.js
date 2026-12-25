@@ -199,6 +199,8 @@ test('C8(b)·C4·C5: approve(한도 수정) → 확정 한도를 기록하고 �
   // 중재는 설계까지 받아 계획을 뒤집는 지적을 가려낸다. 검증에는 설계를 주지 않는다
   const med = args.find((a) => a.role === 'med').prompt;
   assert.match(med, /## 승인된 계획과 지적[^]*계획대로 한 동작도 그 문장에 맞다고 읽을 수 있는가\?[^]*"approach"[^]*\n반환: brief/);
+  // 두 읽기가 다 성립하면 목표로 정하고, 목표로도 정해지지 않을 때만 보류한다
+  assert.match(med, /읽을 수 있다[^\n]*확정 목표[^\n]*문장을 찾는다[^\n]*\n[^\n]*지적의 결과를 요구한다[^\n]*fix[^\n]*인용한다\.\n[^\n]*계획의 결과를 요구하거나[^\n]*record\.\n[^\n]*그런 문장이 없고[^\n]*hold/);
   for (const r of ['rev1', 'rev2']) assert.doesNotMatch(args.find((a) => a.role === r).prompt, /"approach"/, r);
   // 수정 지시문에도 계획이 들어간다
   const fix = buildPrompt('fix', { task: st.task, round: 2, fixes: [], plan: st.plan.result });
