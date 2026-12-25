@@ -864,6 +864,10 @@ export function taskDetail(saved, { changes: given = null, now = Date.now(), liv
   const owner = new Map((st.teams || []).flatMap((t) => t.conditions.map((id) => [id, t.name])));
   const conditions = st.teams?.length ? conditionRows(mv, changes).map((r) => ({ ...r, team: owner.get(r.id) ?? null })) : conditionRows(st, changes);
   // 지적: 팀 단계의 지적(id에 팀 이름, team)과 전체 검증의 지적(team null)
+  // 조건 밖으로 남는 것: 팀 작업은 팀 단계 것(stage 'team', 전체 검증 중재가 다시 판정한 지적은 빼고) + 전체 검증 것(stage 'all').
+  // 팀이 없는 작업은 지금 그대로
+  const judged = st.teams?.length ? new Set(D.findingLives(mv).map((l) => l.id)) : null;
+  const outside = judged ? [...D.teamOutside(st).filter((l) => !judged.has(l.id)), ...left.outside.map((l) => ({ ...l, team: l.team ?? null, stage: 'all' }))] : left.outside;
   const findings = st.teams?.length
     ? [...st.teams.flatMap((t) => findingRows(D.teamView(st, t)).map((f) => ({ ...f, ...settled(mv, f), team: t.name, sourceLabel: `팀 ${t.name} ${f.sourceLabel}`, refRound: `팀 ${t.name} ${f.refRound}` }))), ...findingRows(mv).filter((f) => !f.team).map((f) => ({ ...f, team: null }))]
     : findingRows(st);
@@ -886,7 +890,7 @@ export function taskDetail(saved, { changes: given = null, now = Date.now(), liv
     teams: st.teams?.length ? teamRows(st, { now }) : null,
     // 합치기 기록 { call, conflicts:[{ path, kind, teams }], at, resolve(충돌 해결 호출 번호|null) } | null
     merge: st.merge ? { ...st.merge, resolve: st.rounds[0]?.work != null && st.rounds[0].work !== st.merge.call ? st.rounds[0].work : null } : null,
-    remaining: { ...left, toReady: { ...left.toReady, openFixes: left.toReady.openFixes.map(withSay) }, outside: left.outside.map(withSay) },
+    remaining: { ...left, toReady: { ...left.toReady, openFixes: left.toReady.openFixes.map(withSay) }, outside: outside.map(withSay) },
     lint: lintSummary(st),
     plan: planView(st),
     // 다시 시도 때 올린 한도 기록 [{ at, from, to }] (없으면 [])

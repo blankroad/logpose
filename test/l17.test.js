@@ -2,12 +2,17 @@
 // 에이전트는 가짜(test/fake-agent.js) — 실제 LLM을 부르지 않는다. 합치기 시험은 실제 git과 파일 시스템으로 본다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as D from '../src/derive.js';
 import * as E from '../src/engine.js';
 import * as G from '../src/git.js';
 import { runProcess } from '../src/proc.js';
 import { buildPrompt, validateResult } from '../src/prompts.js';
+import { startServer } from '../src/server.js';
+import { load, save } from '../src/store.js';
 import * as V from '../src/view.js';
 import * as R from '../ui/render.js';
 import { alive, allMet, finding, git, implOk, makeRepo, medNone, setupFake, taskFile, tmpdir } from './helpers.js';
@@ -355,4 +360,120 @@ test('팀마다 다르게 생긴 검사 산출물은 충돌로 보지 않고 뺀
 test('계획 지시문: 검사가 여러 팀의 결과를 함께 필요로 하면 나누지 않는다', () => {
   const task = { ...taskFile('/x', { conditions: COND }), nonScope: [], maxTeams: 3 };
   assert.match(buildPrompt('plan', { task, round: 0 }), /검사가 여러 팀의 결과가 함께 있어야만 통과하면[^\n]*C 펌웨어[^\n]*나누지 않는다/);
+});
+
+// ───────────── 팀 안에서 남은 보류·기록 지적 ─────────────
+
+const LP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'logpose', 'scripts', 'lp.mjs');
+function lp(port, ...argv) {
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [LP, '--port', String(port), ...argv], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    p.stdout.on('data', (x) => (out += x));
+    p.stderr.on('data', (x) => (err += x));
+    p.on('close', (code) => resolve({ code, out, err }));
+  });
+}
+const gi = (f, goalImpact) => ({ ...f, goalImpact, goalWhy: '이유' });
+const dec = (finding, decision, reason) => ({ finding, decision, criterion: null, brief: reason, reason });
+/** 중재가 판정하지 않은 지적을 만든다(중재 반환에서 그 판정을 뺀 저장 상태 — 판정이 없어도 되던 이전 기록) */
+function undecide(st, team, ids) {
+  const c = st.calls.find((x) => x.team === team && x.role === 'med' && x.status === 'ok');
+  c.result.decisions = c.result.decisions.filter((d) => !ids.includes(d.finding));
+}
+/** 팀 a 1회차: 차단 둘(보류·기록), 비차단·범위 밖 하나씩(기록 — 시험에서 판정을 빼 판정 없는 것으로). 팀 b 1회차: 비차단 하나(보류). 전체 1회차: 비차단 하나(기록) */
+const leftovers = () =>
+  scenario({
+    'rev1:a': met(['C1', 'C3'], { verdict: 'changes', findings: [gi(finding('h', 'C1', 'blocking', '보류할 것'), 'breaks'), gi(finding('r', 'C1', 'blocking', '기록할 것'), 'breaks'), gi(finding('n', 'C1', 'nonblocking', '작은 것'), 'minor')] }),
+    'rev2:a': met(['C1', 'C3'], { findings: [gi({ ...finding('o', null, 'outOfScope', '다른 모듈'), criterion: null }, 'none')] }),
+    'med:a': { result: { brief: '보류·기록', decisions: [dec('a:R1-1-1', 'hold', '사용자 결정'), dec('a:R1-1-2', 'record', '기록만'), dec('a:R1-1-3', 'record', '작다'), dec('a:R2-1-1', 'record', '범위 밖')], fixes: [], summary: '보류 1·기록 3' } },
+    'rev1:b': met(['C2', 'C3'], { findings: [gi(finding('m', 'C2', 'nonblocking', 'b 작은 것'), 'minor')] }),
+    'med:b': { result: { ...medNone(), decisions: [dec('b:R1-1-1', 'hold', 'b 결정')] } },
+    rev2: met(['C1', 'C2', 'C3'], { findings: [gi(finding('w', 'C2', 'nonblocking', '전체 작은 것'), 'minor')] }),
+    med: { result: { ...medNone(), decisions: [dec('R2-1-1', 'record', '전체 기록')] } },
+  });
+const cols = (o) => o.map((l) => [l.id, l.why, l.team, l.stage, l.round, l.source]);
+
+test('L17 C1: 팀 중재의 보류·기록과 판정 없는 비차단·범위 밖 지적이 남은 것(조건 밖)에 팀·단계와 함께 나오고, lp status 표에서 출처로 구분된다', async () => {
+  const { st: ran1, dataDir, id } = await ran(leftovers());
+  assert.equal(ran1.status, 'READY', JSON.stringify(ran1.blocked));
+  // 판정한 것: 보류·기록이 팀 이름·단계와 함께, 전체 검증 것은 stage 'all'
+  const d1 = V.taskDetail(ran1);
+  assert.deepEqual(cols(d1.remaining.outside), [
+    ['a:R1-1-1', 'hold', 'a', 'team', 1, 'rev1'],
+    ['a:R1-1-2', 'record', 'a', 'team', 1, 'rev1'],
+    ['a:R1-1-3', 'record', 'a', 'team', 1, 'rev1'],
+    ['a:R2-1-1', 'record', 'a', 'team', 1, 'rev2'],
+    ['b:R1-1-1', 'hold', 'b', 'team', 1, 'rev1'],
+    ['R2-1-1', 'record', null, 'all', 1, 'rev2'],
+  ]);
+  // 중재가 판정하지 않은 비차단·범위 밖 지적(판정을 뺀 저장 상태)
+  const st = load(dataDir, id);
+  undecide(st, 'a', ['a:R1-1-3', 'a:R2-1-1']);
+  save(dataDir, st);
+  const d = V.taskDetail(st);
+  assert.deepEqual(cols(d.remaining.outside), [
+    ['a:R1-1-1', 'hold', 'a', 'team', 1, 'rev1'],
+    ['a:R1-1-2', 'record', 'a', 'team', 1, 'rev1'],
+    ['a:R1-1-3', 'nonblocking', 'a', 'team', 1, 'rev1'],
+    ['a:R2-1-1', 'outOfScope', 'a', 'team', 1, 'rev2'],
+    ['b:R1-1-1', 'hold', 'b', 'team', 1, 'rev1'],
+    ['R2-1-1', 'record', null, 'all', 1, 'rev2'],
+  ]);
+  assert.equal(d.remaining.outside[0].say.full, '보류할 것', '짝(withSay)도 붙는다');
+  assert.equal(d.remaining.outside[0].decision.say.full, '사용자 결정');
+  // C3: now·toReady는 전체 검증 보기 그대로
+  const left = D.remaining(D.mainView(st));
+  assert.deepEqual(d.remaining.now, left.now);
+  assert.deepEqual({ ...d.remaining.toReady, openFixes: [] }, { ...left.toReady, openFixes: [] });
+  assert.deepEqual(d.remaining.toReady.openFixes.map((l) => l.id), left.toReady.openFixes.map((l) => l.id));
+  const srv = await startServer({ port: 0, dataDir });
+  try {
+    const a = await lp(srv.port, 'status', id);
+    assert.equal(a.code, 0, a.err);
+    const sec = a.out.slice(a.out.indexOf('남은 것 — 조건 밖으로 남는 것'));
+    assert.match(sec, /a:R1-1-1\s+C1\s+보류\s+팀 a 1회차 검증1\s+보류할 것/);
+    assert.match(sec, /a:R1-1-2\s+C1\s+기록만\s+팀 a 1회차 검증1\s+기록할 것/);
+    assert.match(sec, /a:R1-1-3\s+C1\s+비차단\s+팀 a 1회차 검증1\s+작은 것/);
+    assert.match(sec, /a:R2-1-1\s+-\s+범위 밖\s+팀 a 1회차 검증2\s+다른 모듈/);
+    assert.match(sec, /b:R1-1-1\s+C2\s+보류\s+팀 b 1회차 검증1\s+b 작은 것/);
+    assert.match(sec, /\nR2-1-1\s+C2\s+기록만\s+전체 1회차 검증2\s+전체 작은 것/);
+  } finally {
+    srv.close();
+  }
+});
+
+test('L17 C2: 팀에서 수정으로 넘어온 지적은 전체 검증 중재의 판정으로만 한 번 — 팀에서 fix로 판정된 것은 팀 항목으로 나오지 않는다', async () => {
+  const twice = carried({
+    'rev1:1': met(['C1', 'C2', 'C3'], unfixed), 'rev2:1': met(['C1', 'C2', 'C3'], unfixed),
+    'med:1': { result: { brief: '보류', decisions: [{ finding: 'a:R1-1-1', decision: 'hold', criterion: 'a', reason: '사용자 결정' }], fixes: [], summary: '보류' } },
+  });
+  const { st, dataDir, id } = await ran(twice, oneRound);
+  assert.deepEqual(st.teams.map((t) => t.outcome), ['LIMIT', 'READY']);
+  const out = V.taskDetail(st).remaining.outside;
+  assert.deepEqual(cols(out.filter((l) => l.id === 'a:R1-1-1')), [['a:R1-1-1', 'hold', 'a', 'all', 1, 'rev1']]);
+  assert.equal(out.length, 1);
+  const srv = await startServer({ port: 0, dataDir });
+  try {
+    const a = await lp(srv.port, 'status', id);
+    assert.equal(a.code, 0, a.err);
+    assert.match(a.out.slice(a.out.indexOf('남은 것 — 조건 밖으로 남는 것')), /a:R1-1-1\s+C1\s+보류\s+전체 1회차 검증1 \(팀 a 지적\)/);
+  } finally {
+    srv.close();
+  }
+  // 전체 중재도 fix로 다시 내면 남은 수정이고, 조건 밖에는 없다(팀의 fix 판정도 팀 항목으로 나오지 않는다)
+  const re = await ran(carried({ 'rev1:1': met(['C1', 'C2', 'C3'], unfixed), 'rev2:1': met(['C1', 'C2', 'C3'], unfixed), 'med:1': refix }), oneRound);
+  const d = V.taskDetail(re.st);
+  assert.deepEqual(d.remaining.toReady.openFixes.map((l) => l.id), ['a:R1-1-1']);
+  assert.deepEqual(d.remaining.outside, []);
+  assert.deepEqual(D.teamOutside(re.st), [], '팀에서 fix로 판정된 지적은 팀 항목이 아니다');
+});
+
+test('L17 C3: 팀이 없는 작업의 조건 밖 항목에는 team·stage가 없고 출처는 지금 그대로', async () => {
+  const { st } = await runScenario(held(), { check: 'true' });
+  const d = V.taskDetail(st);
+  assert.ok(d.remaining.outside.length > 0);
+  for (const l of d.remaining.outside) assert.deepEqual(['team', 'stage'].filter((k) => k in l), []);
+  assert.deepEqual(D.teamOutside(st), []);
 });

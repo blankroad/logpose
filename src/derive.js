@@ -339,6 +339,15 @@ export function teamView(st, team) {
   return { ...st, task: scopedTask(st.task, team), rounds: team.rounds || [], calls: st.calls.filter((c) => c.team === team.name), teams: undefined, merge: undefined };
 }
 
+/**
+ * 팀 단계에서 조건 밖으로 남는 것: 팀마다 remaining(teamView).outside(같은 규칙 — fix가 아닌 판정, 또는 판정 없는 비차단)에
+ * team(팀 이름)·stage 'team'을 붙여 팀 순서·회차 순서로. 팀이 없으면 [].
+ * teamView는 작업 전체 상태(st.status)를 그대로 쓰지만 outside는 상태와 무관하다 — now·toReady는 쓰지 않는다
+ */
+export function teamOutside(st) {
+  return (st.teams || []).flatMap((t) => remaining(teamView(st, t)).outside.map((l) => ({ ...l, team: t.name, stage: 'team' })));
+}
+
 /** 합친 뒤 전체 검증의 보기: 팀 호출을 뺀 상태 사본(회차 번호가 팀 회차와 섞이지 않게)에 팀 단계의 남은 지적(carried)을 붙인다. 팀이 없는 작업은 그대로 */
 export const mainView = (st) => (st.teams?.length ? { ...st, calls: st.calls.filter((c) => !c.team), carried: carriedFindings(st) } : st);
 
