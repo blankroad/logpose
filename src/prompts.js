@@ -441,9 +441,15 @@ export const NO_ANSWER = '답 없음 — 계획의 기본안';
  * 구현·수정 지시문의 승인된 계획 절 (계획 단계가 있는 작업만).
  * 계획에 질문이 있으면 승인 때 받은 답(plan.answers, 질문과 같은 순서)과 짝으로 '계획의 질문과 사용자 답' 절을 붙인다. 빈 답은 NO_ANSWER
  */
-function planPart(plan) {
+function planPart(plan, team = null) {
   if (!plan) return [];
-  const { approach, files, steps, risks } = plan;
+  const { approach, risks } = plan;
+  // 팀에는 자기 몫과 공용만: 다른 팀의 파일·단계까지 주면 그것까지 만든다 (claude-haiku-5-5가 다른 팀 파일을 만들어 합칠 때 충돌했다)
+  const norm = (x) => String(x).trim().replace(/^\.\//, '').replace(/\/+$/, '');
+  const theirs = (team?.others || []).flatMap((o) => o.files || []).map(norm);
+  const theirIds = new Set((team?.others || []).flatMap((o) => o.conditions.map((c) => c.id)));
+  const files = (plan.files || []).filter((f) => !theirs.some((t) => norm(f.path) === t || norm(f.path).startsWith(`${t}/`)));
+  const steps = (plan.steps || []).filter((x) => !x.conditions?.length || x.conditions.some((id) => !theirIds.has(id)));
   const qs = Array.isArray(plan.questions) ? plan.questions : [];
   const answer = (i) => {
     const a = plan.answers?.[i];
@@ -456,6 +462,7 @@ function planPart(plan) {
     '',
     '## 승인된 계획',
     '사용자가 아래 계획을 읽고 승인했다. 이 계획대로 한다. 계획에 없는 파일을 바꿔야 하면 summary에 그 파일과 이유를 쓴다.',
+    ...(team ? [`설계(approach)는 작업 전체의 것이고, 바꿀 파일과 단계는 팀 ${team.name}의 몫과 공용만 남겼다. 설계에 나오는 다른 팀의 파일은 이 사본에 없어도 만들지 않는다.`] : []),
     json({ approach, files, steps, risks }),
     ...qa,
   ];
@@ -588,9 +595,9 @@ export function buildPrompt(role, ctx) {
   const tag = ctx.team ? ` team=${ctx.team.name}` : '';
   const parts = [`[logpose role=${role} round=${round} attempt=${attempt}${tag}]`, ...goalPart(goal, role), common(task), ...(sh ? [sh] : []), ...teamPart(ctx.team, role), ''];
   if (role === 'resolve') {
-    parts.push(...resolvePart(ctx.merge), BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
+    parts.push(...resolvePart(ctx.merge), BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan, ctx.team));
   } else if (role === 'impl') {
-    parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason, brief, summary.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
+    parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason, brief, summary.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan, ctx.team));
   } else if (role === 'plan') {
     parts.push(
       '## 할 일 (계획)',
@@ -630,7 +637,7 @@ export function buildPrompt(role, ctx) {
         '```',
       );
     }
-    parts.push('반환 형식은 구현과 같다.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
+    parts.push('반환 형식은 구현과 같다.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan, ctx.team));
   } else if (role === 'rev1' || role === 'rev2') {
     parts.push(
       `## 할 일 (독립 검증 ${role === 'rev1' ? 1 : 2}, ${round}회차)`,

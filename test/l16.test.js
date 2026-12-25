@@ -1186,3 +1186,20 @@ test('C2: 지난 팀 작업의 회차는 팀마다 따로 센다 — 회차당 �
   const s = suggestLimits({ task, plan: { rounds: 1, size: 'small' }, history: { tasks: [{ id: 'T-1', calls: [call('a', 'impl'), call('b', 'impl'), call(null, 'resolve'), call(null, 'fix')] }] } });
   assert.match(s.maxUsd.basis, /× 1회\/회차/);
 });
+
+test('C3: 팀 구현 지시문의 계획에는 자기 몫과 공용 파일만 — 다른 팀의 파일·단계는 뺀다. 한 팀이면 전부', async () => {
+  const plan = planOk({
+    files: [{ path: 'a.txt', why: 'C1' }, { path: 'b.txt', why: 'C2' }, { path: 'CHANGELOG.md', why: '공용' }],
+    steps: [{ conditions: ['C1'], change: 'a를 쓴다', verify: 'x' }, { conditions: ['C2'], change: 'b를 쓴다', verify: 'x' }, { conditions: ['C1', 'C2', 'C3'], change: '함께 확인', verify: 'x' }],
+  });
+  const s = await ran(scenario({ plan: { result: plan } }));
+  assert.equal(s.st.status, 'READY', JSON.stringify(s.st.blocked));
+  const p = readArgs(s.env).find((a) => a.role === 'impl' && a.team === 'a').prompt.split('## 승인된 계획')[1];
+  assert.match(p, /"a\.txt"[^]*"CHANGELOG\.md"[^]*a를 쓴다[^]*함께 확인/);
+  assert.doesNotMatch(p, /"b\.txt"|b를 쓴다/);
+  assert.match(p, /다른 팀의 파일은 이 사본에 없어도 만들지 않는다/);
+  const one = await ran(scenario({ plan: { result: plan }, impl: { result: implOk() } }), { approve: { teams: 'one' } });
+  const q = readArgs(one.env).find((a) => a.role === 'impl').prompt.split('## 승인된 계획')[1];
+  assert.match(q, /"b\.txt"[^]*b를 쓴다/);
+  assert.doesNotMatch(q, /다른 팀의 파일/);
+});
