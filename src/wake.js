@@ -30,8 +30,9 @@ function saveWake(dir, id, w) {
   fs.renameSync(tmp, p);
 }
 
-/** herdr 명령 하나 → { result } | { error: { code, message } }. 셸을 거치지 않는다. LOGPOSE_HERDR_BIN은 시험용(.js·.mjs면 지금 node로) */
-export function herdr(session, args, { timeoutMs = 15_000 } = {}) {
+/** herdr 명령 하나 → { result } | { error: { code, message } }. 셸을 거치지 않는다. LOGPOSE_HERDR_BIN은 시험용(.js·.mjs면 지금 node로).
+ *  silent: 성공하면 아무것도 내지 않는 명령(pane run) — 종료 코드 0이면 { result: {} } */
+export function herdr(session, args, { timeoutMs = 15_000, silent = false } = {}) {
   const bin = process.env.LOGPOSE_HERDR_BIN || 'herdr';
   const script = /\.m?js$/.test(bin);
   const argv = [...(script ? [bin] : []), '--session', session, ...args];
@@ -44,6 +45,7 @@ export function herdr(session, args, { timeoutMs = 15_000 } = {}) {
           if (j?.result) return resolve({ result: j.result });
         } catch {}
       }
+      if (silent && !err) return resolve({ result: {} });
       resolve({ error: { code: err?.code === 'ENOENT' ? 'herdr_not_found' : err?.killed ? 'herdr_timeout' : 'herdr_failed', message: String(err?.message || '응답을 읽을 수 없음').split('\n')[0] } });
     });
   });

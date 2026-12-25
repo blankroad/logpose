@@ -16,6 +16,7 @@ npm test                                  # 시험 (가짜 에이전트 + 임시
 - 작업을 만들고 기다리고 중단·다시 시도·가져오기 하는 일은 에이전트가 서버를 거쳐 `lp`로 한다([운전 스킬](skills/logpose/SKILL.md)의 명령 표). 중단·다시 시도·가져오기는 화면에서도 된다.
 - 서버는 npm 의존성 없이 돈다([데스크톱 앱](#데스크톱-앱)의 창만 선택 의존성 하나를 쓴다). Node 20 이상(확인은 Node 25.6.1). git 필요. 작업 파일의 역할에 쓴 CLI(`claude`, `codex`)가 설치·로그인돼 있어야 한다.
 - 데이터 폴더: `LOGPOSE_DATA`(기본 **실행한 폴더의** `./data`).
+- Herdr 패인에서 돌리지 않기: `LOGPOSE_PANES=off`.
 - 실행 파일 바꾸기: `LOGPOSE_CLAUDE_BIN`, `LOGPOSE_CODEX_BIN`(시험은 이것으로 가짜 바이너리를 쓴다).
 - `install`은 `~/.local/bin/logpose`를 만들고(PATH에 없으면 안내만) `~/.claude/skills/logpose`와 `~/.codex/skills/logpose`를 이 저장소의 `skills/logpose`로 잇는다. 이미 다른 파일·링크·폴더가 있으면 건드리지 않고 "건너뜀"과 종료 코드 1. 저장소를 옮겼으면 그것들을 지우고 다시 실행한다. Windows는 아래 [Windows 로컬 서버](#windows-로컬-서버).
 
@@ -53,6 +54,21 @@ node bin\logpose.js serve          # http://127.0.0.1:4777, 끝낼 때는 Ctrl+C
 - `install`은 `%USERPROFILE%\.local\bin\logpose.cmd`를 만들고(PATH에 없으면 사용자 PATH에 더하는 PowerShell 한 줄을 안내만), 스킬 링크는 관리자 권한이 필요 없는 junction으로 만든다. 이미 다른 것이 있으면 macOS·Linux처럼 건너뛴다.
 - 검사·린트 명령은 `cmd.exe`에서 돈다: `npm test`, `msbuild /p:Configuration=Release`, `powershell -File .\t.ps1`처럼 cmd 터미널에 친 것과 같이 적는다(sh 문법이 아님). 명령을 찾을 수 없음(exit 9009)은 "검사 실행 불가"로 BLOCKED, 그 밖의 실패 코드는 검사 실패다. 구현·검증 지시문에도 이 셸을 알린다.
 - 중단·시간 초과·서버 종료(Ctrl+C·창 닫기) 때 띄운 프로세스와 그 자손을 `taskkill /PID <pid> /T /F`로 끝내고, 프로세스 목록(PowerShell `Get-CimInstance Win32_Process`)으로 끝난 것을 확인한 뒤에만 정리된 것으로 본다. 확인하지 못하면 결과(종료 코드 0·유효한 반환·시간 초과 포함)를 쓰지 않고 BLOCKED(`reap`), 다시 시도는 남은 프로세스를 먼저 다시 확인한다. 재시작·종료 정리는 띄운 직후 조회한 생성 시각이 정확히 같은 프로세스만 끝내 번호가 재사용된 다른 프로세스를 건드리지 않는다. 서버 종료가 시작되면 새 요청·작업·호출을 받지 않고, 진행 중이던 호출은 결과를 쓰지 않고 BLOCKED(재시작으로 끊김)로 남긴다(다시 시도로 이어 간다). 에이전트·검사 명령은 콘솔 창 없이 돈다.
+
+## Herdr 패인에서 보기
+
+Herdr 안에서 `serve`를 켜면(또는 작업을 맡긴 에이전트가 Herdr에 있으면) 에이전트와 검사 명령이 뒤에 숨지 않고 Herdr 패인의 포그라운드에서 돈다. 작업마다 워크스페이스 `logpose <id>` 하나, 팀마다 탭 하나이고, 탭 안은 이렇게 나뉜다.
+
+| 왼쪽 | 오른쪽 |
+| --- | --- |
+| 계획·구현·수정·중재, 검사·린트 명령의 전체 출력 | 위 검증 1, 아래 검증 2 |
+
+- 보기 위한 것이다. 흐름·판정·비용·시간 한도는 숨겨서 돌릴 때와 같고, 도는 에이전트에게 말을 걸 수는 없다. 원문은 전처럼 `calls/<n>.log`에 남는다.
+- 보던 화면의 초점은 옮기지 않는다. 같은 역할은 같은 패인을 다시 쓰므로 위로 올리면 앞 회차가 있다.
+- 패인을 닫거나 Ctrl+C를 누르면 그 호출은 정리되고 막힘이 된다. 다시 시도하면 그 단계부터 새 패인에서 이어 간다.
+- 가져오거나 중단하면 워크스페이스를 닫는다(이름을 바꿨으면 둔다). 승인 대기·통합 준비됨·한도 도달·막힘에서는 남겨 둔다.
+- 패인을 쓸 수 없으면(Herdr 밖, Windows, 20초 안에 시작하지 않는 패인) 전처럼 숨겨서 돌리고 `lp status`의 `패인:` 줄과 화면 머리에 이유를 보인다. 아예 쓰지 않으려면 `LOGPOSE_PANES=off`로 서버를 켠다.
+- 진행 요약(`roles.sum`)은 짧은 보조 호출이라 패인에 띄우지 않는다.
 
 ## 메인 에이전트 깨우기
 
@@ -293,6 +309,7 @@ DONE·ABORTED → 정리 (격리 사본과 원본에 합쳐진 가져오기 브�
 <데이터 폴더>/
   tasks/<id>.json                 작업 상태(작업 파일, 회차, 호출 요약과 구조화 반환, 조건 스냅숏, 막힌 사유, 가져오기)
   tasks/<id>/wake.json            깨울 메인 에이전트의 Herdr 패인과 마지막 알림 (Herdr에서 맡긴 작업만)
+  tasks/<id>/panes.json           이 작업의 Herdr 워크스페이스·패인, 숨겨서 돌린 이유
   tasks/<id>/calls/<n>.prompt.txt 보낸 지시 (검사는 명령)
   tasks/<id>/calls/<n>.log        실시간 출력 원문 (claude stream-json · codex JSONL · 검사 출력)
   tasks/<id>/calls/<n>.json       구조화 반환 (해석 실패면 원문)

@@ -260,6 +260,8 @@ function show(d) {
   }
   if (h.next) out.push(`다음: ${h.next}`);
   if (d.wake) out.push(`깨우기: ${d.wake.to.agent || '에이전트'} (Herdr ${d.wake.to.session} ${d.wake.to.pane})${wakeLast(d.wake.last)}`);
+  if (d.panes?.hidden) out.push(`패인: 숨겨서 돌림 — ${d.panes.hidden}`);
+  else if (d.panes?.workspace) out.push(`패인: Herdr 워크스페이스 "${d.panes.label}" (${d.panes.session} ${d.panes.workspace})`);
   // 팀으로 나눠 도는 작업: 팀마다 상태·회차·지금·맡은 조건 충족·비용 (팀이 없는 작업은 이 절이 없다)
   if (d.teams?.length) {
     out.push('', `팀 ${d.teams.length}개 — ${TEAM_PHASE[d.phase] || ''}`);

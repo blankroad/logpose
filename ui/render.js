@@ -191,7 +191,14 @@ export function header(d, { open } = {}) {
   const where = d.status === 'RUNNING' ? [] : [tag(d.statusText, STATUS_TONE[d.status] || 'none'), d.phase === 'plan' ? '계획' : PHASE_KO[d.phase] ?? `${d.phase === 'all' ? '전체 검증 ' : ''}${d.round}/${d.maxRounds}회차`];
   const meta = [esc(d.id), ...where, `경과 ${esc(dur(d.elapsedMs))}`, esc(taskMoney(d))].join(' · ');
   const cleaned = d.cleaned ? `<div class="cleaned small"><span class="s none">정리함 · ${esc(stamp(d.cleaned.at))}</span> <span class="sub">${esc(cleanedText(d.cleaned))}</span></div>` : '';
-  return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div>${goalLine(d, open)}${cleaned}</div>`;
+  return `<div class="head"><h1>${esc(d.title)}</h1><div class="sub small">${meta}</div>${goalLine(d, open)}${panesLine(d)}${cleaned}</div>`;
+}
+
+/** 에이전트가 도는 곳: Herdr 워크스페이스 이름, 숨겨서 돌리면 그 이유. 기록이 없거나 닫혔으면 '' */
+function panesLine(d) {
+  const p = d.panes;
+  if (p?.hidden) return `<div class="sub small">Herdr 패인 없이 숨겨서 돌림 — ${esc(p.hidden)}</div>`;
+  return p?.workspace ? `<div class="sub small">Herdr 워크스페이스 <b>${esc(p.label)}</b>에서 돌림</div>` : '';
 }
 
 /** 줄바꿈(과 그 앞뒤 공백)을 공백 하나로: 여러 줄 오류 메시지도 한 줄에 */

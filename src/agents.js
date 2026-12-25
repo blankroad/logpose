@@ -109,7 +109,7 @@ export function parseCodex(text, outText) {
 }
 
 /**
- * 호출 하나. files: { log, schema, out } (codex는 schema·out 파일을 쓴다)
+ * 호출 하나. run: 프로세스를 돌리는 함수(기본 runProcess, Herdr 패인에서 돌릴 때 paneHost의 것 — 같은 값을 돌려준다). files: { log, schema, out } (codex는 schema·out 파일을 쓴다)
  * → { exit, timedOut, aborted, reaped, failed(프로세스 실패 문장|null), output(해석한 객체|undefined), raw(해석 전 원문), usd, tokens, sessionId }
  */
 /**
@@ -127,7 +127,7 @@ export function agentCommand({ kind, role, model, effort, cwd, schema, files, pl
   return { bin: found.bin, args: [...found.pre, ...codexArgs({ role, model, effort, cwd, schemaFile: files.schema, outFile: files.out })] };
 }
 
-export async function runAgent({ kind, role, model, effort, cwd, prompt, schema, files, timeoutMs, signal, onSpawn, onTrack, platform = process.platform, gitBash = null, env = process.env, base = process.cwd(), ops }) {
+export async function runAgent({ kind, role, model, effort, cwd, prompt, schema, files, timeoutMs, signal, onSpawn, onTrack, platform = process.platform, gitBash = null, env = process.env, base = process.cwd(), ops, run = runProcess }) {
   const cmd = agentCommand({ kind, role, model, effort, cwd, schema, files, platform, gitBash, env, base });
   const r0 = { exit: null, timedOut: false, aborted: false, reaped: true, failed: null, output: undefined, raw: '', usd: null, tokens: null, sessionId: null };
   if (cmd.error) return { ...r0, failed: cmd.error };
@@ -136,9 +136,10 @@ export async function runAgent({ kind, role, model, effort, cwd, prompt, schema,
     fs.writeFileSync(files.schema, JSON.stringify(schema, null, 2));
     fs.rmSync(files.out, { force: true });
   }
-  const p = await runProcess({ bin, args, cwd, input: prompt, logFile: files.log, timeoutMs, signal, onSpawn, ...(platform === 'win32' ? { platform, env: cmd.env, onTrack, ...(ops ? { ops } : {}) } : {}) });
+  const p = await run({ bin, args, cwd, input: prompt, logFile: files.log, timeoutMs, signal, onSpawn, ...(platform === 'win32' ? { platform, env: cmd.env, onTrack, ...(ops ? { ops } : {}) } : {}) });
   const r = { exit: p.code, timedOut: !!p.timedOut, aborted: !!p.aborted, reaped: p.reaped, failed: null, output: undefined, raw: '', usd: null, tokens: null, sessionId: null };
   if (p.spawnError) return { ...r, failed: `${kind} 실행 실패: ${p.spawnError}` };
+  if (p.interrupted && !r.aborted) return { ...r, failed: p.interrupted };
   if (kind === 'claude') {
     const c = parseClaude(p.out);
     Object.assign(r, { sessionId: c.sessionId, usd: c.usd, tokens: c.tokens });

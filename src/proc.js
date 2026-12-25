@@ -6,6 +6,7 @@
 // 외부 호출(PowerShell·taskkill)은 시간 한도가 있고, 확인하지 못하면(조회 실패·시간 초과) 사라짐이 아니다. 판정은 procOps(platform, { run })로 바꿔 시험한다.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -85,6 +86,7 @@ export function groupGone(pgid, start, { platform = process.platform, ops, track
 /**
  * 띄우고 끝날 때까지 기다린다. stdout·stderr는 logFile에 이어 쓴다(다른 프로세스가 읽을 수 있음).
  * → { code, signal(신호로 끝났으면 그 이름, 아니면 null), timedOut, aborted, reaped, out(stdout 전체), tail(출력 끝 4000자), spawnError }
+ * onData(조각, 'out'|'err'): 출력이 오는 대로 (POSIX — 패인 실행기가 화면에 낸다)
  * capture면 stdout·stderr 전체를 바이트로 모아 끝에 UTF-8로 풀어 stdoutAll·stderrAll로도 준다(조각 경계에서 글자가 깨지지 않게).
  * platform이 win32면 runProcessWin (ops: procOps('win32')를 바꿔 시험). onSpawn은 POSIX에서 (pgid), Windows에서 (pid, null) 뒤 (pid, 조회한 생성 시각 ms)
  */
@@ -104,7 +106,7 @@ export function spawnOptions(platform, { cwd, env, windowsVerbatimArguments } = 
   return { ...base, windowsHide: true, ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) };
 }
 
-function runPosix({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal, onSpawn, graceMs = 1500, closeWaitMs = 2000, capture = false }) {
+function runPosix({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal, onSpawn, graceMs = 1500, closeWaitMs = 2000, capture = false, onData }) {
   return new Promise((resolve) => {
     const fd = logFile ? fs.openSync(logFile, 'a') : null;
     let out = '';
@@ -116,9 +118,15 @@ function runPosix({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal,
     let killTimer = null;
     let closeTimer = null;
     const bufs = { out: [], err: [] };
-    const write = (d) => {
+    // 한글이 조각 경계에서 잘려 깨지지 않게 이어 푼다
+    const dec = { out: new StringDecoder('utf8'), err: new StringDecoder('utf8') };
+    const take = (d, from) => {
+      if (capture) bufs[from].push(d);
       if (fd !== null) fs.writeSync(fd, d);
-      tail = (tail + d).slice(-4000);
+      const s = dec[from].write(d);
+      if (from === 'out') out += s;
+      tail = (tail + s).slice(-4000);
+      onData?.(d, from);
     };
     let child;
     try {
@@ -172,15 +180,8 @@ function runPosix({ bin, args, cwd, input = '', env, logFile, timeoutMs, signal,
         closeWaitMs + (aborted ? graceMs : 0),
       );
     });
-    child.stdout.on('data', (d) => {
-      if (capture) bufs.out.push(d);
-      out += d;
-      write(d);
-    });
-    child.stderr.on('data', (d) => {
-      if (capture) bufs.err.push(d);
-      write(d);
-    });
+    child.stdout.on('data', (d) => take(d, 'out'));
+    child.stderr.on('data', (d) => take(d, 'err'));
     child.stdin.on('error', () => {});
     child.on('error', (e) => finish({ code: null, spawnError: e.message }));
     child.on('close', (code, sig) => finish({ code, signal: sig ?? null }));

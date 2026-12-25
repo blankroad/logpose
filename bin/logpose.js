@@ -10,7 +10,8 @@ const USAGE = `사용법:
                                         SSH 터널로 원격 서버의 현황판을 여는 앱
   logpose app [--local] [--port N]      이 기기에 떠 있는 서버의 현황판을 여는 앱
   logpose install                       logpose 명령과 Claude·Codex 스킬 링크 만들기 (macOS·Linux·Windows)
-데이터 폴더: LOGPOSE_DATA (기본 ./data)`;
+데이터 폴더: LOGPOSE_DATA (기본 ./data)
+Herdr 안에서 켜면 에이전트와 검사를 작업별 Herdr 워크스페이스의 패인에서 돌린다 (끄기: LOGPOSE_PANES=off)`;
 
 async function main(argv) {
   const [cmd, ...rest] = argv;
@@ -29,7 +30,7 @@ async function main(argv) {
       }
       const { dataDir } = await import('../src/store.js');
       const { startServer } = await import('../src/server.js');
-      const srv = await startServer({ dataDir: dataDir(), port });
+      const srv = await startServer({ dataDir: dataDir(), port, panes: process.env.LOGPOSE_PANES !== 'off' });
       console.log(`logpose: ${srv.url}`);
       await new Promise((resolve) => {
         if (process.platform === 'win32') {

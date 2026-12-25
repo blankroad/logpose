@@ -7,6 +7,7 @@ import { approveLimits, suggestLimits } from './limits.js';
 import { compareLint, violationLines } from './lint.js';
 import * as G from './git.js';
 import { cantRun, findGitBash, shellCommand, toSlash } from './platform.js';
+import { ROLE_KO } from './view.js';
 import { callStart, groupGone, killStale, leaderStart, processAlive, runProcess } from './proc.js';
 import { buildPrompt, schemaFor, validateResult } from './prompts.js';
 import * as S from './store.js';
@@ -160,13 +161,14 @@ class Runner {
    * base: 상대 실행 파일 경로를 풀 서버 기준 폴더, sumTiming: 진행 요약 간격 { gapMs, firstMs, pollMs, timeoutMs } (시험 전용 — 서버는 넘기지 않아 기본 60초 이상),
    * sumRun: 진행 요약 실행 함수(시험 전용 가짜 — 기본 runAgent)
    */
-  constructor(dir, st, signal, { platform = process.platform, env = process.env, ops = null, life = null, base = process.cwd(), sumTiming = null, sumRun = null } = {}, { team = null } = {}) {
+  constructor(dir, st, signal, { platform = process.platform, env = process.env, ops = null, life = null, base = process.cwd(), sumTiming = null, sumRun = null, panes = null } = {}, { team = null } = {}) {
     this.dir = dir;
     this.st = st;
     // 범위: 팀 Runner는 그 팀의 사본·회차·맡은 조건에서 같은 회차 루프를 돈다. 팀이 없으면(null) 작업 전체(지금과 같다).
     // 상태 기록(st)·호출 기록·중단 신호·비용 합계는 모든 Runner가 함께 쓴다
     this.team = team;
-    this.opts = { platform, env, ops, life, base, sumTiming, sumRun };
+    this.opts = { platform, env, ops, life, base, sumTiming, sumRun, panes };
+    this.panes = panes; // Herdr 패인 담당(paneHost). 없으면 숨겨서 돌린다
     this.teamRunners = [];
     this.signal = signal;
     this.timeoutMs = st.task.limits.callTimeoutMin * 60_000;
@@ -183,6 +185,15 @@ class Runner {
 
   get win() {
     return this.platform === 'win32';
+  }
+
+  /** 이 호출을 Herdr 패인에서 돌릴 실행 함수 (패인을 쓰지 않으면 runProcess) */
+  runner(c, cwd) {
+    if (!this.panes) return runProcess;
+    const role = `${ROLE_KO[c.role] || c.role}${c.model ? ` · ${c.model}` : ''}`;
+    const title = `호출 #${c.n}${this.team ? ` · 팀 ${this.team.name}` : ''}${c.round ? ` · ${c.round}회차` : ''} ${role}`;
+    const meta = { n: c.n, team: this.team?.name ?? null, slot: c.role === 'rev1' || c.role === 'rev2' ? c.role : 'main', cwd, title, kind: c.kind };
+    return (opts) => this.panes.run(meta, opts);
   }
 
   /** 이 Runner의 회차 배열: 팀이면 그 팀의 회차, 아니면 작업의 회차 */
@@ -521,6 +532,7 @@ class Runner {
           timeoutMs: this.timeoutMs,
           signal: this.signal,
           onSpawn: (pgid, start) => this.spawned(c, pgid, start),
+          run: this.runner(c, this.ws),
           ...(this.win ? { ...this.procOpts(), onTrack: (ids) => this.trackedIds(c, ids), gitBash: this.gitBash, env: this.env, base: this.base } : {}),
         });
       } finally {
@@ -762,7 +774,7 @@ class Runner {
     fs.writeFileSync(this.file(c.n, 'prompt.txt'), command);
     // 셸: POSIX /bin/sh -c, Windows cmd.exe /d /s /c (shellCommand)
     const sh = shellCommand(command, { platform: this.platform, env: this.env });
-    const p = await runProcess({
+    const p = await this.runner(c, cwd)({
       bin: sh.bin,
       args: sh.args,
       cwd,
@@ -784,7 +796,9 @@ class Runner {
     this.settle(c, { aborted: p.aborted, reaped: p.reaped, timedOut: p.timedOut, note: cleanErr }, round, role);
     // 린트는 신호로 끝난 실행도 실행 불가로 본다(출력이 잘렸을 수 있어 판정에 쓰지 않는다). 시간 초과·중단은 afterProcess가 먼저 가린다
     // Windows는 cmd.exe가 표준 오류에 낸 "명령이 아님" 진단도 근거로 (종료 코드 1이어도)
-    const cant = p.spawnError
+    const cant = p.interrupted
+      ? p.interrupted
+      : p.spawnError
       ? `${what}을 띄울 수 없음: ${p.spawnError}`
       : cantRun(p.code, this.platform, { command, stderr: p.stderrRaw })
         ? `${what}을 실행할 수 없음 (exit ${p.code}): ${p.tail.slice(-500)}`
@@ -1232,7 +1246,7 @@ export function beginShutdown(life) {
  * 작업을 끝(READY·LIMIT·BLOCKED·ABORTED)까지 돌린다. 중단 요청 파일을 200ms마다 본다. → 최종 상태.
  * platform·env·ops: 시험용 플랫폼 분기, life: 서버 수명(lifecycle), base: 상대 실행 파일 경로의 기준 폴더(기본 서버 작업 폴더)
  */
-export async function runTask(id, { dataDir, platform, env, ops, life, base, sumTiming, sumRun } = {}) {
+export async function runTask(id, { dataDir, platform, env, ops, life, base, sumTiming, sumRun, panes } = {}) {
   const dir = S.dataDir(dataDir);
   const st = mustLoad(dir, id);
   const ctl = new AbortController();
@@ -1241,7 +1255,7 @@ export async function runTask(id, { dataDir, platform, env, ops, life, base, sum
   Object.assign(st, { status: 'RUNNING', blocked: null, runner: { pid: process.pid, startedAt: now() } });
   S.save(dir, st);
   const poll = setInterval(() => fs.existsSync(abortFile) && ctl.abort(), 200);
-  const R = new Runner(dir, st, ctl.signal, { platform, env, ops, life, base, sumTiming, sumRun });
+  const R = new Runner(dir, st, ctl.signal, { platform, env, ops, life, base, sumTiming, sumRun, panes });
   life?.runners.add(ctl);
   life?.live?.set(id, R); // 서버 종료 정리가 이 Runner의 상태 기록에 새로 확인한 신원을 더해 저장한다(덮어쓰지 않게)
   try {

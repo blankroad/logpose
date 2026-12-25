@@ -10,6 +10,7 @@ import { callStart, killStale } from './proc.js';
 import * as S from './store.js';
 import { stopSummaries } from './summary.js';
 import * as V from './view.js';
+import { closePanes, loadPanes, paneHost } from './panes.js';
 import { loadWake, waker } from './wake.js';
 
 export const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -93,7 +94,7 @@ const noTask = (id) => new HttpError(404, { error: `작업 없음: ${id}` });
  * handler.shutdown(): 서버 종료 — 곧바로(첫 대기 전에) 새 요청·새 작업·새 호출을 막고 돌던 Runner에 알린 뒤, 시간 한도 안에 Runner가 끝나기를 기다리고
  * 그래도 남은 진행 중 호출의 트리를 정리한다(stopRunningCalls)
  */
-export function createHandler({ dataDir, port, wakeRetryMs } = {}) {
+export function createHandler({ dataDir, port, wakeRetryMs, panes = false } = {}) {
   const dir = S.dataDir(dataDir);
   const wake = waker({ dir, port, ...(wakeRetryMs ? { retryMs: wakeRetryMs } : {}) }); // 작업이 멈추면 맡긴 메인 에이전트의 Herdr 패인에 알린다
   const waking = new Set(); // 보내는 중인 첫 시도 (서버 종료가 잠깐 기다린다)
@@ -120,9 +121,12 @@ export function createHandler({ dataDir, port, wakeRetryMs } = {}) {
     if (!st) throw noTask(id);
     return st;
   };
+  /** 끝난 작업(가져옴·중단됨)의 Herdr 워크스페이스를 닫는다. 못 닫아도 작업에는 영향이 없다 */
+  const donePanes = (id) => closePanes(dir, id).catch((e) => console.error(`logpose: ${id} Herdr 워크스페이스 닫기 오류: ${e.message}`));
   const background = (id) => {
     guard();
-    const p = E.runTask(id, { dataDir: dir, life })
+    const p = E.runTask(id, { dataDir: dir, life, ...(panes ? { panes: paneHost({ dir, id }) } : {}) })
+      .then((st) => st.status === 'ABORTED' && donePanes(id))
       .catch((e) => console.error(`logpose: ${id} 실행 오류: ${e.stack || e}`))
       .finally(() => {
         runs.delete(id);
@@ -183,7 +187,8 @@ export function createHandler({ dataDir, port, wakeRetryMs } = {}) {
         else clock.forget(key);
       }
       const w = loadWake(dir, id);
-      return [200, { ...V.taskDetail(st, { changes: changesOf(st), now, live }), ...(w ? { wake: w } : {}) }];
+      const pn = loadPanes(dir, id);
+      return [200, { ...V.taskDetail(st, { changes: changesOf(st), now, live }), ...(w ? { wake: w } : {}), ...(pn ? { panes: { session: pn.session, workspace: pn.workspace, label: pn.label, hidden: pn.hidden?.reason ?? null } } : {}) }];
     }
     // /api/tasks/:id/diff
     if (parts.length === 3 && parts[2] === 'diff' && method === 'GET') {
@@ -283,7 +288,10 @@ export function createHandler({ dataDir, port, wakeRetryMs } = {}) {
             if (by) mute.set(id, by);
             st = await E.abortTask(id, { dataDir: dir });
             if (running) await runs.get(id);
-            else settle(id); // 돌던 작업은 실행이 끝날 때 알린다
+            else {
+              await donePanes(id);
+              settle(id); // 돌던 작업은 실행이 끝날 때 알린다
+            }
           } finally {
             mute.delete(id);
           }
@@ -307,6 +315,7 @@ export function createHandler({ dataDir, port, wakeRetryMs } = {}) {
         const mode = body && typeof body === 'object' ? body.mode : undefined;
         if (mode !== 'patch' && mode !== 'branch') throw new HttpError(400, { error: `mode는 patch | branch (${JSON.stringify(mode)})` });
         const st = await E.importTask(id, mode, { dataDir: dir });
+        await donePanes(id);
         return [200, { ...V.listItem(st), imported: st.imported }];
       } catch (e) {
         if (e instanceof E.ApproveError) throw new HttpError(400, { error: e.message });
@@ -402,11 +411,11 @@ export async function stopRunningCalls({ dataDir, platform = process.platform, o
 }
 
 /** 재시작 처리(E.recover) 뒤 127.0.0.1에 연다. → { server, port, url, runs, close() } */
-export async function startServer({ dataDir, port = 4777, host = '127.0.0.1', wakeRetryMs } = {}) {
+export async function startServer({ dataDir, port = 4777, host = '127.0.0.1', wakeRetryMs, panes = false } = {}) {
   const dir = S.dataDir(dataDir);
   const cut = await E.recover({ dataDir: dir });
   let actual = null;
-  const handler = createHandler({ dataDir: dir, port: () => actual, wakeRetryMs });
+  const handler = createHandler({ dataDir: dir, port: () => actual, wakeRetryMs, panes });
   const server = http.createServer((req, res) => {
     handler(req, res);
   });
