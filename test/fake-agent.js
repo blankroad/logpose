@@ -4,7 +4,7 @@
 // 팀 호출이면 `역할:팀:회차:attempt` → `역할:팀:회차` → `역할:팀`을 먼저, 그다음(팀 없는 호출도) `역할:회차:attempt` → `역할:회차` → `역할` 순으로 응답을 찾는다.
 // 진행 요약이 아닌 호출은 끝날 때 FAKE_ARGS 옆 `<FAKE_ARGS>.times`에 { role, team, round, attempt, start, end, pid } 한 줄을 남긴다(동시 실행 시험용).
 // 계획 반환에 teams가 빠져 있으면 모든 review 조건을 맡은 한 팀으로 채운다(팀 나누기 전 시나리오를 그대로 쓰게).
-// 응답: { result, raw, write:{상대경로:내용}, writeAbs:{절대경로:내용}, child:pid기록경로, sleepMs, delayStartMs, usd, exit, isError, noBrief,
+// 응답: { result, raw, write:{상대경로:내용}, writeAbs:{절대경로:내용}, child:pid기록경로, sleepMs, delayStartMs, usd, exit, isError, subtype, errors, noBrief,
 //        tryWrite:{상대경로:내용}(실패해도 계속), tryShell:셸 명령(하위 프로세스, 실패해도 계속), ls(호출 기록에 cwd의 항목 목록),
 //        ticks:[{ afterMs, text?, bash?:{ command, description?, out?, error? } }](시간을 두고 내는 활동) }
 // 진행 요약(role=sum)은 '작업 중' 메시지를 내지 않고, 호출 기록에 시작 시각(t)·pid를, 끝날 때 { role:'sum', end, pid } 줄을 남긴다.
@@ -120,7 +120,8 @@ if (codex) {
 } else {
   out({
     type: 'result',
-    subtype: entry.isError ? 'error_during_execution' : 'success',
+    subtype: entry.subtype ?? (entry.isError ? 'error_during_execution' : 'success'),
+    ...(entry.errors ? { errors: entry.errors } : {}),
     is_error: !!entry.isError,
     result: text, // 실제 claude도 --json-schema일 때 result에 같은 JSON 글을 넣는다 (test/fixtures/claude-stream.jsonl)
     structured_output: entry.raw !== undefined ? undefined : result,

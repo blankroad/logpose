@@ -149,6 +149,9 @@ test('C1: 작업 파일 maxTeams — 양의 정수만, 적으면 작업에 기�
   assert.match(p, /아니면 한 팀으로 둔다: 팀 하나에 모든 review 조건\..* 팀은 2개 이하/);
   assert.match(p, /teams\(\[\{name, conditions, files, why\}\]\)/);
   assert.match(buildPrompt('plan', { task: { ...validateTask(teamTask(repo)).task, nonScope: [] }, round: 0 }), /팀은 3개 이하/);
+  // 직접 적은 maxTeams(2 이상)는 나누라는 뜻: 작은 작업이라고 한 팀으로 두지 않게 (Luna가 요청을 maxTeams로만 옮겼을 때 계획이 한 팀으로 뒀다)
+  const told = (n) => /나눠서 동시에 하기를 원한다는 뜻/.test(buildPrompt('plan', { task: { ...validateTask(teamTask(repo, n ? { maxTeams: n } : {})).task, nonScope: [] }, round: 0 }));
+  assert.deepEqual([told(2), told(1), told(null)], [true, false, false]);
 });
 
 test('C1: 계획의 팀 나누기가 틀리면 형식 오류로 한 번 다시, 두 번 연속이면 BLOCKED(형식 오류)', async () => {

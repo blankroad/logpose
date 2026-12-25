@@ -36,19 +36,19 @@ function reviewSchema(withGoal) {
 }
 
 // brief: 화면이 원문 대신 보이는 한 줄 요약. 길이는 검사하지 않는다(화면이 자른다)
+// 긴 글(summary)은 맨 뒤: 앞에 두면 claude-haiku-5-5가 그 끝에 다음 항목을 태그째 섞어 써서 항목 누락으로 자주 실패한다(같은 지시문 8번 중 5번 → 0번)
 const WORK_FIELDS = {
-  brief: str,
-  summary: str,
   changedFiles: strArr,
   tests: { type: 'array', items: obj({ condition: str, file: str, name: str }) },
   outOfScope: strArr,
   blocked: { type: 'boolean' },
   blockedReason: str,
 };
+const WORK_TEXT = { brief: str, summary: str };
 export const SCHEMAS = {
-  work: obj(WORK_FIELDS),
+  work: obj({ ...WORK_FIELDS, ...WORK_TEXT }),
   // 합치기 충돌 해결: 구현 반환 + 충돌 파일마다 어떻게 풀었는지 (표식이 없는 충돌도 아무 결정 없이 지나가지 않게)
-  resolve: obj({ ...WORK_FIELDS, resolutions: { type: 'array', items: obj({ path: str, how: str }) } }),
+  resolve: obj({ ...WORK_FIELDS, resolutions: { type: 'array', items: obj({ path: str, how: str }) }, ...WORK_TEXT }),
   review: reviewSchema(false),
   // 확정 목표가 있는 작업의 검증 반환: 지적마다 목표 영향(goalImpact)과 그 이유(goalWhy)가 필수
   reviewGoal: reviewSchema(true),
@@ -498,7 +498,7 @@ export const PLAN_LANG =
 /** 계획 지시문의 팀 나누기 규칙 */
 const TEAM_RULE = (task) => [
   `팀 나누기: teams([{name, conditions, files, why}])로 이 작업을 몇 팀이 맡을지 정한다. 팀마다 자기 격리 사본에서 구현 → 검사 → 검증 2명 → 중재 → 수정 회차를 동시에 돌고, 모든 팀이 끝나면 앱이 결과를 합쳐 전체를 다시 검사·검증한다. 비용은 팀 수만큼 는다.`,
-  `서로 기다리지 않고 따로 구현할 수 있을 때만 나눈다(다른 팀의 결과가 있어야 시작할 수 있거나 같은 함수·모듈의 내용을 함께 바꿔야 하면 나누지 않는다). 아니면 한 팀으로 둔다: 팀 하나에 모든 review 조건. 팀마다 자기 몫만 든 사본에서 검사 명령을 그대로 돌리므로, 검사가 여러 팀의 결과가 함께 있어야만 통과하면(예: 한 팀의 함수를 다른 팀이 불러 함께 있어야 빌드·링크되는 C 펌웨어, 두 기능을 한꺼번에 보는 시험) 나누지 않는다. 사용자가 작업 파일에 나누기를 원한다고 적었으면, 따로 구현할 수 있는 한 나눈다. 팀은 ${task.maxTeams ?? DEFAULT_MAX_TEAMS}개 이하. review 조건이 하나도 없으면(검사 조건만) 나누지 않고 conditions가 빈 팀 하나로 둔다.`,
+  `서로 기다리지 않고 따로 구현할 수 있을 때만 나눈다(다른 팀의 결과가 있어야 시작할 수 있거나 같은 함수·모듈의 내용을 함께 바꿔야 하면 나누지 않는다). 아니면 한 팀으로 둔다: 팀 하나에 모든 review 조건. 팀마다 자기 몫만 든 사본에서 검사 명령을 그대로 돌리므로, 검사가 여러 팀의 결과가 함께 있어야만 통과하면(예: 한 팀의 함수를 다른 팀이 불러 함께 있어야 빌드·링크되는 C 펌웨어, 두 기능을 한꺼번에 보는 시험) 나누지 않는다. ${task.maxTeams > 1 ? `사용자가 작업 파일에 maxTeams ${task.maxTeams}를 직접 적었다: 나눠서 동시에 하기를 원한다는 뜻이다. 따로 구현할 수 있으면 나눈다 — 작업이 작다거나 비용이 는다는 이유로 한 팀으로 두지 않는다. ` : '사용자가 작업 파일에 나누기를 원한다고 적었으면, 따로 구현할 수 있는 한 나눈다. '}팀은 ${task.maxTeams ?? DEFAULT_MAX_TEAMS}개 이하. review 조건이 하나도 없으면(검사 조건만) 나누지 않고 conditions가 빈 팀 하나로 둔다.`,
   '공용 파일(변경 기록·README·목록·설정처럼 기능마다 한두 줄씩 더하는 파일)을 여러 팀이 고치는 것은 나누지 않을 이유가 아니다: 앱이 줄 단위로 합치고, 같은 줄이 부딪치면 구현 담당이 양쪽을 살려 해결한다. 이런 파일은 어느 팀의 files에도 넣지 않고 계획의 files에만 적는다.',
   'name은 짧은 이름(공백·\':\' 없이, 예: api, ui), conditions는 그 팀이 맡을 review 조건 id(모든 review 조건이 정확히 한 팀에, check 조건은 넣지 않는다 — 모든 팀이 검사 명령을 돌린다), files는 그 팀이 바꿀 파일·폴더(두 팀의 파일이 겹치면 안 된다), why는 이렇게 나눈 이유(한국어). 어기면 형식 오류로 돌려보낸다.',
 ];
@@ -590,7 +590,7 @@ export function buildPrompt(role, ctx) {
   if (role === 'resolve') {
     parts.push(...resolvePart(ctx.merge), BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
   } else if (role === 'impl') {
-    parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: brief, summary, changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
+    parts.push('## 할 일 (구현)', '완료 조건을 모두 구현한다. 조건마다 확인 시험을 먼저 쓰고 구현한다. 검사 명령이 통과하게 만든다.', '반환: changedFiles, tests(조건 id·파일·시험 이름), outOfScope(소유 대상 밖에 필요한 변경), 진행할 수 없으면 blocked=true와 blockedReason, brief, summary.', BRIEF('이번에 무엇을 했는지'), ...planPart(ctx.plan));
   } else if (role === 'plan') {
     parts.push(
       '## 할 일 (계획)',

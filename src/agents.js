@@ -77,8 +77,9 @@ export function parseClaude(text) {
   p.tokens = { input: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), output: u.output_tokens || 0 };
   p.isError = !!res.is_error;
   p.subtype = res.subtype ?? null;
-  if (p.isError) p.errorText = String(res.result || '');
-  else if (res.structured_output !== undefined && res.structured_output !== null) p.output = res.structured_output;
+  if (p.isError || res.errors?.length) p.errorText = [res.result, ...(Array.isArray(res.errors) ? res.errors : [])].filter(Boolean).join(' / ');
+  if (p.isError) return p;
+  if (res.structured_output !== undefined && res.structured_output !== null) p.output = res.structured_output;
   else p.raw = String(res.result ?? '');
   return p;
 }
@@ -144,6 +145,9 @@ export async function runAgent({ kind, role, model, effort, cwd, prompt, schema,
     const c = parseClaude(p.out);
     Object.assign(r, { sessionId: c.sessionId, usd: c.usd, tokens: c.tokens });
     if (r.timedOut || r.aborted) return r;
+    // CLI가 반환 형식을 여러 번 고쳐 받다 그만둠: 에이전트 고장이 아니라 형식 오류 — 앱이 형식 오류로 한 번 다시 부른다
+    if (c.found && c.subtype === 'error_max_structured_output_retries') return { ...r, raw: c.errorText || c.subtype };
+    if (p.code !== 0 && c.found && c.isError) return { ...r, failed: `claude 오류 (exit ${p.code}, ${c.subtype}): ${c.errorText.slice(0, 1500)}` };
     if (p.code !== 0) return { ...r, failed: `claude 비정상 종료 (exit ${p.code}): ${p.tail.slice(-1500)}` };
     if (!c.found) return { ...r, failed: 'claude 출력에 result 이벤트가 없음' };
     if (c.isError) return { ...r, failed: `claude 오류 (${c.subtype}): ${c.errorText.slice(0, 1500)}` };

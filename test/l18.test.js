@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from '../src/engine.js';
+import { SCHEMAS } from '../src/prompts.js';
 import { closePanes, loadPanes, paneHost } from '../src/panes.js';
 import { runProcess } from '../src/proc.js';
 import { startServer } from '../src/server.js';
@@ -231,4 +232,25 @@ test('출력 조각 경계에서 잘린 한글도 깨지지 않는다', async ()
   const seen = [];
   const r = await runProcess({ bin: process.execPath, args: ['-e', code], cwd: tmpdir(), onData: (d) => seen.push(d.length) });
   assert.deepEqual([r.out, r.tail, seen], ['가나다', '가나다', [4, 5]]);
+});
+
+test('형식: CLI가 반환 형식을 못 맞추고 끝나면 형식 오류로 한 번 다시 부르고, 두 번이면 읽을 수 있는 사유로 막힌다', async () => {
+  const bad = { result: null, isError: true, subtype: 'error_max_structured_output_retries', errors: ["Failed to provide valid structured output — must have required property 'changedFiles'"], exit: 1 };
+  const s = setup(base({ 'impl:1:1': bad }));
+  const st = await E.runTask(s.id, { dataDir: s.dir });
+  assert.equal(st.status, 'READY', JSON.stringify(st.blocked));
+  assert.deepEqual(st.calls.slice(0, 2).map((c) => [c.role, c.status]), [['impl', 'invalid'], ['impl', 'ok']]);
+  const s2 = setup(base({ impl: bad }));
+  const st2 = await E.runTask(s2.id, { dataDir: s2.dir });
+  assert.equal(st2.blocked.code, 'format');
+  assert.match(st2.blocked.reason, /must have required property 'changedFiles'/);
+  // 다른 CLI 오류는 전처럼 에이전트 진행 불가, 사유는 출력 끝의 JSON이 아니라 오류 글
+  const s3 = setup(base({ impl: { result: null, raw: 'usage limit reached', isError: true, exit: 1 } }));
+  const st3 = await E.runTask(s3.id, { dataDir: s3.dir });
+  assert.equal(st3.blocked.code, 'agent');
+  assert.match(st3.blocked.reason, /^claude 오류 \(exit 1, error_during_execution\): usage limit reached$/);
+});
+
+test('형식: 구현 반환의 긴 글(summary)은 맨 뒤 항목이다', () => {
+  for (const k of ['work', 'resolve']) assert.equal(Object.keys(SCHEMAS[k].properties).at(-1), 'summary');
 });
