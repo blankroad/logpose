@@ -301,8 +301,14 @@ function show(d) {
   // 린트 새 위반 원문: 린트 출력 줄 그대로 (사용자에게 인용할 때는 이 절을 쓴다)
   if (d.lint?.lines.length) out.push('', `린트 새 위반 원문 (${d.lint.round}회차)`, ...d.lint.lines);
   const WHY = { hold: '보류', record: '기록만', nonblocking: '비차단', outOfScope: '범위 밖', blocking: '차단(중재 전)' };
-  // 출처: 팀 작업은 단계(stage)까지 — 팀 단계 '팀 a 2회차 검증1', 전체 검증 '전체 1회차 검증2'(팀에서 넘어온 지적은 뒤에 팀). 팀이 없는 작업은 '1회차 검증1'
-  const from = (l) => `${l.stage === 'team' ? `팀 ${l.team} ` : l.stage === 'all' ? '전체 ' : ''}${l.round}회차 ${ROLE[l.source] || l.source}${l.stage === 'all' && l.team ? ` (팀 ${l.team} 지적)` : ''}`;
+  // 출처: 팀이 없는 작업은 '1회차 검증1', 팀 작업은 단계까지 — '팀 a 2회차 검증1', '전체 1회차 검증2'.
+  // 팀에서 넘어와 전체 중재가 판정한 지적은 찾은 곳(지적 표의 출처와 같다)과 판정한 곳을 나눠: '팀 a 2회차 검증2 → 전체 1회차 중재'
+  const from = (l) => {
+    const by = `${l.round}회차 ${ROLE[l.source] || l.source}`;
+    if (l.stage === 'team') return `팀 ${l.team} ${by}`;
+    if (l.stage !== 'all') return by;
+    return l.team ? `${d.findings.find((f) => f.id === l.id)?.sourceLabel ?? `팀 ${l.team}`} → 전체 ${l.round}회차 중재` : `전체 ${by}`;
+  };
   out.push('', '남은 것 — 조건 밖으로 남는 것');
   out.push(R.outside.length ? table(['지적', '조건', '구분', '출처', '내용'], R.outside.map((l) => [l.id, l.condition ?? '-', WHY[l.why] || l.why, from(l), one(l.text)])) : '(없음)');
 

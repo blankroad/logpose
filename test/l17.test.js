@@ -458,7 +458,7 @@ test('L17 C2: 팀에서 수정으로 넘어온 지적은 전체 검증 중재의
   try {
     const a = await lp(srv.port, 'status', id);
     assert.equal(a.code, 0, a.err);
-    assert.match(a.out.slice(a.out.indexOf('남은 것 — 조건 밖으로 남는 것')), /a:R1-1-1\s+C1\s+보류\s+전체 1회차 검증1 \(팀 a 지적\)/);
+    assert.match(a.out.slice(a.out.indexOf('남은 것 — 조건 밖으로 남는 것')), /a:R1-1-1\s+C1\s+보류\s+팀 a 1회차 검증1 → 전체 1회차 중재/);
   } finally {
     srv.close();
   }
@@ -468,6 +468,28 @@ test('L17 C2: 팀에서 수정으로 넘어온 지적은 전체 검증 중재의
   assert.deepEqual(d.remaining.toReady.openFixes.map((l) => l.id), ['a:R1-1-1']);
   assert.deepEqual(d.remaining.outside, []);
   assert.deepEqual(D.teamOutside(re.st), [], '팀에서 fix로 판정된 지적은 팀 항목이 아니다');
+});
+
+test('L17: 팀 2회차 검증2가 찾은 지적을 전체 1회차 중재가 보류하면 출처에 찾은 곳과 판정한 곳이 나뉘어 나오고, 지적 표의 출처와 같다', async () => {
+  const late = { result: { decisions: [{ finding: 'a:R2-2-1', decision: 'fix', criterion: 'a', reason: '늦은 누락' }], fixes: [{ id: 'F1', findings: ['a:R2-2-1'], condition: 'C1', instruction: 'a.txt에 줄을 더한다' }], summary: '1건' } };
+  const { st, dataDir, id } = await ran(carried({
+    'fix:a': impl('a 수정', { 'a.txt': 'a\nb\n' }),
+    'rev1:a:2': met(['C1', 'C3'], { rechecks: [{ fix: 'F1', status: 'fixed', evidence: '고침' }] }),
+    'rev2:a:2': met(['C1', 'C3'], { verdict: 'changes', findings: [F], rechecks: [{ fix: 'F1', status: 'fixed', evidence: '고침' }] }),
+    'med:a:2': late,
+    'rev1:1': met(['C1', 'C2', 'C3'], unfixed), 'rev2:1': met(['C1', 'C2', 'C3'], unfixed),
+    'med:1': { result: { brief: '보류', decisions: [{ finding: 'a:R2-2-1', decision: 'hold', criterion: 'a', reason: '사용자 결정' }], fixes: [], summary: '보류' } },
+  }), { approve: { limits: { maxRounds: 2 } } });
+  assert.equal(st.status, 'READY', JSON.stringify(st.blocked));
+  const srv = await startServer({ port: 0, dataDir });
+  try {
+    const a = await lp(srv.port, 'status', id);
+    const [left, table] = a.out.slice(a.out.indexOf('남은 것 — 조건 밖으로 남는 것')).split('\n지적\n');
+    assert.match(left, /a:R2-2-1\s+C1\s+보류\s+팀 a 2회차 검증2 → 전체 1회차 중재/);
+    assert.match(table, /a:R2-2-1\s.*팀 a 2회차 검증2/);
+  } finally {
+    srv.close();
+  }
 });
 
 test('L17 C3: 팀이 없는 작업의 조건 밖 항목에는 team·stage가 없고 출처는 지금 그대로', async () => {
