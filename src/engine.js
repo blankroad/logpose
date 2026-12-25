@@ -428,9 +428,9 @@ class Runner {
     // 확정 목표: 구현·수정·검증·중재 지시문 맨 앞과 반환 검사의 기준 (없으면 지금과 같다)
     const goal = role === 'plan' ? null : goalOf(st);
     if (goal) ctx.goal = goal;
-    // 승인된 계획: 구현·수정 지시문에 계획, 검증 지시문에 계획의 파일 목록
+    // 승인된 계획: 구현·수정·중재 지시문에 계획, 검증 지시문에 계획의 파일 목록
     // 구현·수정 지시문은 계획의 질문과 승인 때 받은 답(plan.answers)을 짝으로 넣는다
-    if (st.plan?.approvedAt && ['impl', 'fix', 'rev1', 'rev2', 'resolve'].includes(role)) ctx.plan = { ...st.plan.result, answers: st.plan.answers ?? [] };
+    if (st.plan?.approvedAt && role !== 'plan') ctx.plan = { ...st.plan.result, answers: st.plan.answers ?? [] };
     if (role === 'resolve') ctx.merge = this.mergeCtx();
     if (role === 'fix') {
       const prev = rounds[round.n - 2];

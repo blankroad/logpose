@@ -131,7 +131,7 @@ test('C2: 승인 answers — 정상이면 plan.answers 기록, 길이 다름·�
   assert.deepEqual(E.approveTask(b.id, {}, { dataDir: b.dataDir }).plan.answers, ['', '', '']);
 });
 
-test('C2: 구현·수정 지시문의 계획 부분에 질문과 답이 짝으로, 빈 답은 "답 없음 — 계획의 기본안". 질문 없는 계획·검증·중재 지시문은 지금과 같다', async () => {
+test('C2: 구현·수정 지시문의 계획 부분에 질문과 답이 짝으로, 빈 답은 "답 없음 — 계획의 기본안". 중재도 받고, 질문 없는 계획·검증 지시문은 지금과 같다', async () => {
   const { env, dataDir, id } = await planned();
   E.approveTask(id, { answers: ['핀은 그대로', '', '남긴다'] }, { dataDir });
   const st = await E.runTask(id, { dataDir });
@@ -148,7 +148,9 @@ test('C2: 구현·수정 지시문의 계획 부분에 질문과 답이 짝으�
    답: 남긴다`));
   assert.equal(NO_ANSWER, '답 없음 — 계획의 기본안');
   assert.ok(impl.indexOf('## 승인된 계획') < impl.indexOf('## 계획의 질문과 사용자 답'));
-  for (const role of ['rev1', 'rev2', 'med', 'plan']) assert.doesNotMatch(args.find((a) => a.role === role).prompt, /계획의 질문과 사용자 답/, role);
+  for (const role of ['rev1', 'rev2', 'plan']) assert.doesNotMatch(args.find((a) => a.role === role).prompt, /계획의 질문과 사용자 답/, role);
+  // 중재도 사용자가 정한 답을 받는다 (답을 뒤집는 지적을 가려낸다)
+  assert.match(args.find((a) => a.role === 'med').prompt, /계획의 질문과 사용자 답[^]*답: 핀은 그대로/);
   // 수정 지시문도 같은 절
   const fix = buildPrompt('fix', { task: TASK, round: 2, fixes: [], plan: { ...planOk(), answers: ['a', '', ''] } });
   assert.match(fix, /1\. 질문: GPIO 핀 번호를 바꿔도 되나\?\n {3}답: a\n2\. 질문: UART 속도는 115200으로 두나\?\n {3}답: 답 없음 — 계획의 기본안/);

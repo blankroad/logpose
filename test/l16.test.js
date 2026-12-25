@@ -1198,6 +1198,9 @@ test('C3: 팀 구현 지시문의 계획에는 자기 몫과 공용 파일만 �
   assert.match(p, /"a\.txt"[^]*"CHANGELOG\.md"[^]*a를 쓴다[^]*함께 확인/);
   assert.doesNotMatch(p, /"b\.txt"|b를 쓴다/);
   assert.match(p, /다른 팀의 파일은 이 사본에 없어도 만들지 않는다/);
+  const m = readArgs(s.env).find((a) => a.role === 'med' && a.team === 'a').prompt.split('## 승인된 계획과 지적')[1];
+  assert.match(m, /팀 a의 몫과 공용만[^]*"a\.txt"/);
+  assert.doesNotMatch(m, /"b\.txt"|b를 쓴다/);
   const one = await ran(scenario({ plan: { result: plan }, impl: { result: implOk() } }), { approve: { teams: 'one' } });
   const q = readArgs(one.env).find((a) => a.role === 'impl').prompt.split('## 승인된 계획')[1];
   assert.match(q, /"b\.txt"[^]*b를 쓴다/);

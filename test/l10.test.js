@@ -196,7 +196,10 @@ test('C8(b)·C4·C5: approve(한도 수정) → 확정 한도를 기록하고 �
     const p = args.find((a) => a.role === role).prompt;
     assert.match(p, /## 승인된 계획의 바꿀 파일\n- c1\.txt — C1 결과\n이 목록에 없는 파일이 바뀌었으면 그 파일과 이유를 지적\(findings\)으로 낸다/);
   }
-  assert.doesNotMatch(args.find((a) => a.role === 'med').prompt, /승인된 계획/);
+  // 중재는 설계까지 받아 계획을 뒤집는 지적을 가려낸다. 검증에는 설계를 주지 않는다
+  const med = args.find((a) => a.role === 'med').prompt;
+  assert.match(med, /## 승인된 계획과 지적[^]*계획대로 한 동작도 그 문장에 맞다고 읽을 수 있는가\?[^]*"approach"[^]*\n반환: brief/);
+  for (const r of ['rev1', 'rev2']) assert.doesNotMatch(args.find((a) => a.role === r).prompt, /"approach"/, r);
   // 수정 지시문에도 계획이 들어간다
   const fix = buildPrompt('fix', { task: st.task, round: 2, fixes: [], plan: st.plan.result });
   assert.match(fix, /## 승인된 계획[\s\S]*설계 A/);

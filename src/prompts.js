@@ -443,6 +443,17 @@ export const NO_ANSWER = '답 없음 — 계획의 기본안';
  */
 function planPart(plan, team = null) {
   if (!plan) return [];
+  return [
+    '',
+    '## 승인된 계획',
+    '사용자가 아래 계획을 읽고 승인했다. 이 계획대로 한다. 계획에 없는 파일을 바꿔야 하면 summary에 그 파일과 이유를 쓴다.',
+    ...(team ? [`설계(approach)는 작업 전체의 것이고, 바꿀 파일과 단계는 팀 ${team.name}의 몫과 공용만 남겼다. 설계에 나오는 다른 팀의 파일은 이 사본에 없어도 만들지 않는다.`] : []),
+    ...planBody(plan, team),
+  ];
+}
+
+/** 계획 본문(JSON)과 '계획의 질문과 사용자 답' 절. 팀이면 바꿀 파일과 단계는 그 팀 몫과 공용만 */
+function planBody(plan, team) {
   const { approach, risks } = plan;
   // 팀에는 자기 몫과 공용만: 다른 팀의 파일·단계까지 주면 그것까지 만든다 (claude-haiku-5-5가 다른 팀 파일을 만들어 합칠 때 충돌했다)
   const norm = (x) => String(x).trim().replace(/^\.\//, '').replace(/\/+$/, '');
@@ -458,13 +469,24 @@ function planPart(plan, team = null) {
   const qa = qs.length
     ? ['', '## 계획의 질문과 사용자 답', '계획이 남긴 질문에 사용자가 승인 때 답했다. 답을 따른다. 답이 없는 질문은 계획의 기본안대로 한다.', ...qs.map((q, i) => `${i + 1}. 질문: ${q}\n   답: ${answer(i)}`)]
     : [];
+  return [json({ approach, files, steps, risks }), ...qa];
+}
+
+/**
+ * 중재 지시문의 승인된 계획 절 (계획 단계가 있는 작업만). 검증에는 설계를 주지 않아(계획의 실수를 따라가지 않게) 계획과 반대로 읽은 지적이 나올 수 있다.
+ * 중재가 계획을 모르면 사용자가 승인한 해석이 조용히 뒤집힌다 (gpt-6.1-terra가 맞던 반올림 순서를 뒤집었다)
+ */
+function planMedPart(plan, team = null) {
+  if (!plan) return [];
   return [
     '',
-    '## 승인된 계획',
-    '사용자가 아래 계획을 읽고 승인했다. 이 계획대로 한다. 계획에 없는 파일을 바꿔야 하면 summary에 그 파일과 이유를 쓴다.',
-    ...(team ? [`설계(approach)는 작업 전체의 것이고, 바꿀 파일과 단계는 팀 ${team.name}의 몫과 공용만 남겼다. 설계에 나오는 다른 팀의 파일은 이 사본에 없어도 만들지 않는다.`] : []),
-    json({ approach, files, steps, risks }),
-    ...qa,
+    '## 승인된 계획과 지적',
+    '사용자가 아래 계획을 읽고 승인했다. 검증은 이 설계를 보지 않고 판정했다. 지적마다 계획이 정한 동작을 바꾸라는 것인지 먼저 본다. 아니면(계획에 없거나, 계획대로 되지 않은 결함) 위 기준대로 판정한다.',
+    '계획이 정한 동작을 바꾸라는 지적이면, 지적의 인용을 믿지 말고 규격 원문(완료 조건, 그 조건이 가리키는 헤더·문서)을 직접 읽고 한 가지를 묻는다: 계획대로 한 동작도 그 문장에 맞다고 읽을 수 있는가?',
+    '- 읽을 수 없다(문장이 결과를 못박았고 계획의 결과는 그것과 다르다): 계획이 틀렸다. 규격이 계획보다 먼저이므로 hold로 미루지 않고 위 기준대로 fix. 계획대로 해서 검사가 실패하거나 데이터가 손실되는 것도 같다.',
+    '- 읽을 수 있다(문장이 순서·기준·경우를 적지 않아 계획의 읽기도 성립한다): hold. 지적의 읽기가 더 그럴듯하거나 goalImpact가 breaks여도 사용자가 정한다. reason에 계획의 문장과 지적이 읽은 뜻을 나란히 쓴다.',
+    ...(team ? [`바꿀 파일과 단계는 팀 ${team.name}의 몫과 공용만 남겼다.`] : []),
+    ...planBody(plan, team),
   ];
 }
 
@@ -665,12 +687,16 @@ export function buildPrompt(role, ctx) {
     parts.push(
       `## 할 일 (중재, ${round}회차)`,
       '두 검증 결과를 대조해 지적마다 판정한다: fix(이번에 고친다), hold(보류, 사용자 판단), record(기록만). 모든 지적에 판정을 낸다. fix 판정 지적은 모두 fixes 항목에 넣고, 항목마다 구현이 그대로 따를 지시를 쓴다. 차단 기준에 해당하지 않는 지적은 fix로 하지 않는다.',
+      // 재현 사례만 적으면 그 값만 고친다 (gpt-6-luna가 63비트만 고치고 54~62비트를 남겼다)
+      '수정 지시(instruction)에는 재현 사례만이 아니라 원인과, 같은 원인이 닿는 범위(다른 값·길이·분기·호출하는 곳)를 함께 쓴다. 원인이 다른 새 요구는 더하지 않는다.',
       CRITERIA,
       `검사 결과: exit ${ctx.check?.exit} (${ctx.check?.pass ? '통과' : '실패'})`,
       ...(ctx.check && !ctx.check.pass && !ctx.team ? ['검사가 실패한 회차는 통합 준비됨이 되지 않는다. 원인을 짚은 지적이 있으면 fix로 판정한다. 고칠 것을 남기지 않으면 앱이 검사 실패를 다음 회차 수정으로 넘긴다.'] : []),
       `검증 1:\n${json(rv(ctx.reviews?.rev1))}`,
       `검증 2:\n${json(rv(ctx.reviews?.rev2))}`,
       ...carriedPart(ctx.carried, ctx.carriedFindings),
+      ...planMedPart(ctx.plan, ctx.team),
+      ...(ctx.plan ? [''] : []),
       '반환: brief, decisions(finding은 위 지적 id, decision, criterion, brief, reason), fixes(id, findings, condition, brief, instruction), summary.',
       BRIEF('이번 중재 결과가 무엇인지(맨 위 brief), 왜 그렇게 판정했는지(decisions), 무엇을 고칠지(fixes)'),
     );
